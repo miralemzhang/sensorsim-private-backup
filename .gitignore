@@ -23,4 +23,3 @@ build/
 logs/
 lightning_logs/
 wandb/
-patient_file_index.json

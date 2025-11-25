@@ -1,1 +1,2 @@
 .json filter=lfs diff=lfs merge=lfs -text
+patient_file_index.json filter=lfs diff=lfs merge=lfs -text
