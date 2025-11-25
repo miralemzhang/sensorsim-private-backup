@@ -167,7 +167,7 @@ class MyAccelDataset(Dataset):
             x_min = x.min(axis=0, keepdims=True)
             x_max = x.max(axis=0, keepdims=True)
             span = x_max - x_min
-            scale = np.where(span < 1e-6, 0.0, 8.0 / span)
+            scale = np.where(span < 1e-6, 0.0, 8.0 / np.maximum(span, 1e-10))
             offset = np.where(span < 1e-6, 0.0, x_min)
             x = (x - offset) * scale - 4.0
             flat_mask = span < 1e-6
