@@ -16,7 +16,7 @@ from src.callback.patch_mask import random_masking
 from src.callback.core import Callback
 from src.metrics import *
 # from src.basics import set_device  # Commented out - causes NVML issues on SLURM nodes
-from dataloader_simple import get_dataloaders
+from dataloader import get_dataloaders
 
 import argparse
 
@@ -202,7 +202,6 @@ def main():
     train_loader, val_loader, train_ds, val_ds = get_dataloaders(
         manifest_csv=args.split_csv,
         data_root=args.data_root,
-        window_size=args.context_points,
         patch_len=args.patch_len,
         stride=args.stride,
         batch_size=args.batch_size,
