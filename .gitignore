@@ -1,6 +1,7 @@
 # SLURM scripts
 melp_pretrain.sh
 patchtst_pretrain.sh
+patchtst_pretrain_lightning.sh
 
 # Python cache
 __pycache__/
@@ -17,3 +18,9 @@ build/
 # IDE
 .vscode/
 .idea/
+
+# Folders named logs
+logs/
+lightning_logs/
+wandb/
+patient_file_index.json

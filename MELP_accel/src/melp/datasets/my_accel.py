@@ -44,10 +44,10 @@ class MyAccelDataset(Dataset):
         self.standardize = standardize
         self.transforms = transforms
         
-        # File cache to avoid re-reading same files
-        self.file_cache = {}
-        self.cache_hits = 0
-        self.cache_misses = 0
+        # CACHING DISABLED: File cache to avoid re-reading same files
+        # self.file_cache = {}
+        # self.cache_hits = 0
+        # self.cache_misses = 0
 
         # Build (patient_id, file_path, window_idx) tuples
         # Each 10-min file will be split into 10 separate 1-min windows
@@ -110,42 +110,47 @@ class MyAccelDataset(Dataset):
         return df.iloc[:, :3].to_numpy(dtype=np.float32)
 
     # ------------------------------------------------------------------
-    def _load_file_cached(self, file_path: Path) -> np.ndarray:
-        """Load a single file with caching"""
-        file_str = str(file_path)
-        if file_str in self.file_cache:
-            self.cache_hits += 1
-            return self.file_cache[file_str]
-        
-        self.cache_misses += 1
-        df = pd.read_parquet(file_path)
-        x = self._select_xyz(df)
-        
-        # Cache the file (limit cache size to avoid OOM)
-        # Each 10-min file is ~12k samples × 3 channels × 4 bytes = ~144KB
-        if len(self.file_cache) < 100000:  # Cache up to 100k files (~14GB RAM)
-            self.file_cache[file_str] = x
-        
-        return x
-    
-    def get_cache_stats(self):
-        """Return cache statistics"""
-        total_accesses = self.cache_hits + self.cache_misses
-        hit_rate = self.cache_hits / total_accesses if total_accesses > 0 else 0
-        return {
-            'cache_size': len(self.file_cache),
-            'cache_hits': self.cache_hits,
-            'cache_misses': self.cache_misses,
-            'hit_rate': hit_rate
-        }
+    # CACHING DISABLED: Cached loading methods
+    # def _load_file_cached(self, file_path: Path) -> np.ndarray:
+    #     """Load a single file with caching"""
+    #     file_str = str(file_path)
+    #     if file_str in self.file_cache:
+    #         self.cache_hits += 1
+    #         return self.file_cache[file_str]
+    #     
+    #     self.cache_misses += 1
+    #     df = pd.read_parquet(file_path)
+    #     x = self._select_xyz(df)
+    #     
+    #     # Cache the file (limit cache size to avoid OOM)
+    #     # Each 10-min file is ~12k samples × 3 channels × 4 bytes = ~144KB
+    #     if len(self.file_cache) < 100000:  # Cache up to 100k files (~14GB RAM)
+    #         self.file_cache[file_str] = x
+    #     
+    #     return x
+    # 
+    # def get_cache_stats(self):
+    #     """Return cache statistics"""
+    #     total_accesses = self.cache_hits + self.cache_misses
+    #     hit_rate = self.cache_hits / total_accesses if total_accesses > 0 else 0
+    #     return {
+    #         'cache_size': len(self.file_cache),
+    #         'cache_hits': self.cache_hits,
+    #         'cache_misses': self.cache_misses,
+    #         'hit_rate': hit_rate
+    #     }
 
     # ------------------------------------------------------------------
     def __getitem__(self, idx: int):
         pid, file_path, window_idx = self.samples[idx]
         pid_idx = self._pid_map[pid]
 
-        # Load file with caching
-        x = self._load_file_cached(file_path)
+        # NO CACHING: Load file directly each time to avoid memory overhead
+        df = pd.read_parquet(file_path)
+        x = self._select_xyz(df)
+        
+        # CACHING VERSION (commented out):
+        # x = self._load_file_cached(file_path)
         
         # Extract the 1-minute window (1,200 samples) from the 10-minute file
         start_idx = window_idx * self.window_size

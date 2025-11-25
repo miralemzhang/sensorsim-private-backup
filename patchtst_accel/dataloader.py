@@ -9,6 +9,33 @@ from torch.utils.data import Dataset, DataLoader
 from pathlib import Path
 from typing import List
 from sklearn.preprocessing import StandardScaler
+from tqdm import tqdm
+from torch.utils.data import Sampler
+import random
+
+
+class PatientShuffleSampler(Sampler):
+    """
+    Sampler that shuffles at patient level, NOT at sample level.
+    Memory efficient - only shuffles patient order, yields samples sequentially within each patient.
+    """
+    def __init__(self, dataset):
+        self.dataset = dataset
+        self.num_patients = len(dataset.patient_ids)
+        
+    def __iter__(self):
+        # Shuffle patient order (only ~12k patients, not 132M samples)
+        patient_order = list(range(self.num_patients))
+        random.shuffle(patient_order)
+        
+        # Yield samples from each patient sequentially (no shuffling within patient)
+        for patient_idx in patient_order:
+            start_idx, num_samples = self.dataset.patient_sample_ranges[patient_idx]
+            for sample_idx in range(start_idx, start_idx + num_samples):
+                yield sample_idx
+    
+    def __len__(self):
+        return len(self.dataset)
 
 
 class NHANESAccelDataset(Dataset):
@@ -54,51 +81,51 @@ class NHANESAccelDataset(Dataset):
         self.cache_misses = 0
         
         # Load manifest and filter by split
+        print(f"📋 Loading manifest from {manifest_csv}...")
         manifest = pd.read_csv(manifest_csv)
         manifest = manifest[manifest['split'] == split]
         
         if manifest.empty:
             raise ValueError(f"No patients found for split '{split}'")
         
-        # Build list of (patient_id, file_path, window_idx) tuples
-        # Each 10-min file will be split into 10 separate 1-min windows
-        self.samples: List[tuple] = []
-        unique_pids = {}
+        # Load pre-built file index
+        import json
+        index_path = Path(__file__).parent.parent / "patient_file_index.json"
+        print(f"📁 Loading file index from {index_path}...")
+        with open(index_path) as f:
+            self.file_index_raw = json.load(f)
+        print(f"   ✅ Loaded index for {len(self.file_index_raw):,} patients")
         
-        for _, row in manifest.iterrows():
-            pid = str(row['patient_id'])
-            
-            # Search for patient in all data roots
-            found_files = []
-            for data_root in self.data_roots:
-                pid_dir = data_root / pid
-                if pid_dir.exists():
-                    files = sorted(pid_dir.glob(f"NHANES_{pid}_*.parquet"))
-                    if files:
-                        found_files = files
-                        break
-            
-            if not found_files:
-                continue
-            
-            if pid not in unique_pids:
-                unique_pids[pid] = len(unique_pids)
-            
-            # Split each 10-min file into 10 separate 1-min windows
-            for f in found_files:
-                n_windows = 10  # 10 minutes / 1 minute per window
-                for window_idx in range(n_windows):
-                    self.samples.append((pid, f, window_idx))
+        # Will convert string paths to Path objects lazily on first access
+        self.file_index_converted = {}
         
-        if not self.samples:
-            raise RuntimeError(f"No data found for split '{split}'")
+        # Store just patient IDs
+        self.patient_ids = manifest['patient_id'].astype(str).tolist()
+        self.n_windows = 10  # 10 windows per 10-min file
         
-        self._pid_map = unique_pids
-        print(f"✅ Loaded {len(self.samples):,} 1-min windows from {len(unique_pids)} "
-              f"participants for split '{split}' (searched {len(self.data_roots)} data roots).")
+        # Build patient index for quick lookup: patient_idx -> (start_sample_idx, num_samples)
+        print(f"   Building sample index...")
+        self.patient_sample_ranges = []
+        self.patient_start_indices = []  # For binary search
+        cumulative_samples = 0
+        
+        for pid in self.patient_ids:
+            files = self.file_index_raw.get(pid, [])
+            num_samples = len(files) * self.n_windows
+            self.patient_sample_ranges.append((cumulative_samples, num_samples))
+            self.patient_start_indices.append(cumulative_samples)
+            cumulative_samples += num_samples
+        
+        self.total_samples = cumulative_samples
+        
+        print(f"✅ Manifest loaded: {len(self.patient_ids):,} patients for split '{split}'")
+        print(f"   Total samples: {self.total_samples:,}")
+        
+        # Patient ID to index mapping for contrastive learning
+        self._pid_map = {pid: idx for idx, pid in enumerate(self.patient_ids)}
     
     def __len__(self):
-        return len(self.samples)
+        return self.total_samples
     
     def _load_file_cached(self, file_path: Path) -> np.ndarray:
         """Load a single file with caching"""
@@ -144,12 +171,42 @@ class NHANESAccelDataset(Dataset):
             'hit_rate': hit_rate
         }
     
+    def _find_patient_files(self, pid: str):
+        """Find all files for a patient using pre-built index"""
+        # Convert paths lazily on first access
+        if pid not in self.file_index_converted:
+            if pid in self.file_index_raw:
+                self.file_index_converted[pid] = [Path(p) for p in self.file_index_raw[pid]]
+            else:
+                self.file_index_converted[pid] = []
+        
+        return self.file_index_converted[pid]
+    
     def __getitem__(self, idx: int):
         """
         Returns:
             torch.Tensor: [num_patch, 3, patch_len] patched accelerometer data
         """
-        pid, file_path, window_idx = self.samples[idx]
+        # Binary search to find which patient this sample belongs to
+        import bisect
+        patient_idx = bisect.bisect_right(self.patient_start_indices, idx) - 1
+        start_idx, num_samples = self.patient_sample_ranges[patient_idx]
+        local_idx = idx - start_idx
+        
+        pid = self.patient_ids[patient_idx]
+        files = self._find_patient_files(pid)
+        
+        # Map local_idx to (file_idx, window_idx)
+        file_idx = local_idx // self.n_windows
+        window_idx = local_idx % self.n_windows
+        
+        # Get the specific file
+        if file_idx >= len(files):
+            file_idx = file_idx % len(files) if files else 0
+        file_path = files[file_idx] if files else None
+        
+        if file_path is None:
+            raise RuntimeError(f"No files found for patient {pid}")
         
         # Load file with caching
         x = self._load_file_cached(file_path)
@@ -170,8 +227,11 @@ class NHANESAccelDataset(Dataset):
         
         # Create patches
         x_patches = self._create_patches(x)  # [num_patch, 3, patch_len]
+        x_tensor = torch.FloatTensor(x_patches)
         
-        return torch.FloatTensor(x_patches)
+        # For masked autoencoding, return (input, target) where both are the same
+        # The masking callback will handle masking the input
+        return x_tensor, x_tensor
 
 
 def get_dataloaders(
@@ -201,12 +261,15 @@ def get_dataloaders(
         stride=stride,
     )
     
+    # Use custom sampler to avoid creating 132M shuffle indices
+    train_sampler = PatientShuffleSampler(train_dataset)
+    
     train_loader = DataLoader(
         train_dataset,
         batch_size=batch_size,
-        shuffle=True,
+        sampler=train_sampler,  # Custom sampler replaces shuffle=True
         num_workers=num_workers,
-        pin_memory=True,
+        pin_memory=False,
         drop_last=True,
     )
     
@@ -215,7 +278,7 @@ def get_dataloaders(
         batch_size=batch_size,
         shuffle=False,
         num_workers=num_workers,
-        pin_memory=True,
+        pin_memory=False,  # Disabled for huge dataset
     )
     
     return train_loader, val_loader, train_dataset, val_dataset

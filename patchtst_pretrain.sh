@@ -2,8 +2,8 @@
 #SBATCH --job-name=nhanes_patchtst_pretrain
 #SBATCH --output=/u/sarahhjiang/logs/patchtst_pretrain_%j.out
 #SBATCH --error=/u/sarahhjiang/logs/patchtst_pretrain_%j.err
-#SBATCH --time=24:00:00
-#SBATCH --partition=gpuA100x4
+#SBATCH --time=4:00:00
+#SBATCH --partition=gpuA40x4
 #SBATCH --account=besp-delta-gpu
 #SBATCH --gres=gpu:1
 #SBATCH --nodes=1
