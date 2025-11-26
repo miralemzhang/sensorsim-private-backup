@@ -1,9 +1,9 @@
 #!/bin/bash
-#SBATCH --job-name=melp_1min_128
-#SBATCH --output=/u/sarahhjiang/logs/melp_1min_128_%j.out
-#SBATCH --error=/u/sarahhjiang/logs/melp_1min_128_%j.err
-#SBATCH --time=4:00:00
-#SBATCH --partition=gpuA40x4
+#SBATCH --job-name=melp_1min_512
+#SBATCH --output=/u/sarahhjiang/logs/melp_1min_512_%j.out
+#SBATCH --error=/u/sarahhjiang/logs/melp_1min_512_%j.err
+#SBATCH --time=24:00:00
+#SBATCH --partition=gpuA100x4
 #SBATCH --account=besp-delta-gpu
 #SBATCH --gres=gpu:4
 #SBATCH --nodes=1
@@ -36,7 +36,7 @@ DATA_ROOT_1="/scratch/besp/shared_data/NHANES/patient_data_final"
 DATA_ROOT_2="/scratch/besp/shared_data/NHANES_v2/patient_data_final"
 DATA_ROOT="${DATA_ROOT_1},${DATA_ROOT_2}"  # Comma-separated for dataloader
 RUN_ID=$(date +%Y%m%d_%H%M%S)
-OUTPUT_DIR="/u/sarahhjiang/pretraining/logs/melp_1min_bs128_${RUN_ID}"
+OUTPUT_DIR="/u/sarahhjiang/pretraining/logs/melp_1min_bs512_${RUN_ID}"
 
 echo "Manifest:      ${MANIFEST_PATH}"
 echo "Data root 1:   ${DATA_ROOT_1}"
@@ -83,14 +83,14 @@ srun python -u -m scripts.accel.pretrain \
     --output-dir "${OUTPUT_DIR}" \
     --seed 42 \
     --max-epochs 50 \
-    --devices 1 \
-    --batch-size 128 \
-    --num-workers 0 \
+    --devices 4 \
+    --batch-size 1024 \
+    --num-workers 12 \
     --lr 2e-4 \
     --model-size tiny \
     --precision 32 \
-    --ssl-jitter-max 25 \
-    --ssl-mask-prob 0.5 --ssl-mask-width 50 --ssl-mask-count 2 \
+    --ssl-channel-mask-prob 0.3 \
+    --ssl-timestamp-mask-prob 0.5 --ssl-timestamp-mask-ratio 0.15 \
     --conv-feature-layers "[(256, 10, 5), (256, 3, 2), (128, 3, 2)]" 
 
 echo "Training job completed successfully at $(date)."

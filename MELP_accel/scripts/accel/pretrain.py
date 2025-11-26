@@ -19,6 +19,7 @@ from src.melp.datasets.accel_datamodule import AccelPretrainDataModule
 from src.melp.models.ecgfm_accel import ECGFMAccel
 
 warnings.filterwarnings("ignore", category=FutureWarning)
+warnings.filterwarnings("ignore", category=RuntimeWarning, message="divide by zero encountered")
 
 
 class ContrastiveTwoCrop:
@@ -31,12 +32,18 @@ class ContrastiveTwoCrop:
         mask_prob: float = 0.0,
         mask_width: int = 0,
         mask_count: int = 1,
+        channel_mask_prob: float = 0.0,  # NEW: probability to mask entire channel (X/Y/Z)
+        timestamp_mask_prob: float = 0.0,  # NEW: probability to mask random timestamps
+        timestamp_mask_ratio: float = 0.15,  # NEW: ratio of timestamps to mask
     ):
         self.crop_size = crop_size
         self.jitter_max = max(0, jitter_max)
         self.mask_prob = max(0.0, mask_prob)
         self.mask_width = max(0, mask_width)
         self.mask_count = max(1, mask_count)
+        self.channel_mask_prob = max(0.0, channel_mask_prob)
+        self.timestamp_mask_prob = max(0.0, timestamp_mask_prob)
+        self.timestamp_mask_ratio = max(0.0, min(1.0, timestamp_mask_ratio))
 
     def _sample(self, x: torch.Tensor) -> torch.Tensor:
         if self.crop_size is None or self.crop_size >= x.size(-1):
@@ -74,11 +81,43 @@ class ContrastiveTwoCrop:
             end = min(T, start + effective_width)
             x[..., start:end] = 0
         return x
+    
+    def _channel_mask(self, x: torch.Tensor) -> torch.Tensor:
+        """Randomly mask one entire channel (X, Y, or Z axis)"""
+        if self.channel_mask_prob <= 0.0:
+            return x
+        
+        if torch.rand(1).item() <= self.channel_mask_prob:
+            x = x.clone()
+            # Randomly select one of the 3 channels (X=0, Y=1, Z=2)
+            channel_to_mask = torch.randint(0, 3, (1,), device=x.device).item()
+            x[channel_to_mask, :] = 0
+        
+        return x
+    
+    def _timestamp_mask(self, x: torch.Tensor) -> torch.Tensor:
+        """Randomly mask individual timestamps across all channels"""
+        if self.timestamp_mask_prob <= 0.0:
+            return x
+        
+        if torch.rand(1).item() <= self.timestamp_mask_prob:
+            x = x.clone()
+            T = x.size(-1)
+            num_mask = int(T * self.timestamp_mask_ratio)
+            
+            if num_mask > 0:
+                # Randomly select timestamps to mask
+                mask_indices = torch.randperm(T, device=x.device)[:num_mask]
+                x[:, mask_indices] = 0
+        
+        return x
 
     def _augment(self, x: torch.Tensor) -> torch.Tensor:
         view = self._sample(x)
         view = self._temporal_jitter(view)
         view = self._time_mask(view)
+        view = self._channel_mask(view)  # NEW
+        view = self._timestamp_mask(view)  # NEW
         return view
 
     def __call__(self, x: torch.Tensor) -> torch.Tensor:
@@ -122,6 +161,12 @@ def parse_args() -> argparse.Namespace:
                         help="Width (in samples) for each temporal mask.")
     parser.add_argument("--ssl-mask-count", type=int, default=1,
                         help="Number of mask attempts per view.")
+    parser.add_argument("--ssl-channel-mask-prob", type=float, default=0.0,
+                        help="Probability to mask entire channel (X/Y/Z axis).")
+    parser.add_argument("--ssl-timestamp-mask-prob", type=float, default=0.0,
+                        help="Probability to mask random timestamps.")
+    parser.add_argument("--ssl-timestamp-mask-ratio", type=float, default=0.15,
+                        help="Ratio of timestamps to mask when timestamp masking is applied.")
 
     # --- Model ---
     parser.add_argument("--model-size", choices=["tiny", "small", "base", "large"], default="small")
@@ -150,6 +195,9 @@ def main() -> None:
         mask_prob=args.ssl_mask_prob,
         mask_width=args.ssl_mask_width,
         mask_count=args.ssl_mask_count,
+        channel_mask_prob=args.ssl_channel_mask_prob,
+        timestamp_mask_prob=args.ssl_timestamp_mask_prob,
+        timestamp_mask_ratio=args.ssl_timestamp_mask_ratio,
     )
     datamodule = AccelPretrainDataModule(
         data_root=args.data_root,
@@ -170,7 +218,7 @@ def main() -> None:
 
     # ---- Logging and checkpoints ----
     timestamp = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
-    run_name = f"accel_ecgfm_3conv_bs16_{timestamp}"
+    run_name = f"accel_melp_1min_bs512_{timestamp}"
     ckpt_dir = Path(args.output_dir) / run_name / "checkpoints"
     ckpt_dir.mkdir(parents=True, exist_ok=True)
     
@@ -183,8 +231,8 @@ def main() -> None:
             dirpath=str(ckpt_dir),
             monitor="val/loss",
             mode="min",
-            save_top_k=2,
-            save_last=True,
+            every_n_epochs=1,
+            save_top_k=-1,
         ),
     ]
 

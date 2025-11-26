@@ -169,7 +169,8 @@ def main():
     checkpoint_callback = ModelCheckpoint(
         dirpath='checkpoints',
         filename='patchtst-{epoch:02d}-{val_loss:.4f}',
-        save_top_k=3,
+        every_n_epochs=1,
+        save_top_k=-1,
         monitor='val_loss',
         mode='min',
     )
