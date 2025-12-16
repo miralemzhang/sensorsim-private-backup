@@ -5,12 +5,13 @@ PyTorch Lightning version for multi-GPU training
 import torch
 import torch.nn as nn
 from torch.optim import Adam
+from torch.optim.lr_scheduler import LinearLR, SequentialLR, CosineAnnealingLR
 import pytorch_lightning as pl
 from pytorch_lightning.callbacks import ModelCheckpoint, LearningRateMonitor
 from pytorch_lightning.loggers import WandbLogger
 import argparse
 
-from dataloader import get_dataloaders
+from datamodule_lightning import NHANESDataModule
 from src.models.patchTST_accel import PatchTST_Accel
 
 
@@ -73,6 +74,15 @@ class PatchTSTLightning(pl.LightningModule):
             head_dropout=0.2,
             head_type='pretrain',
         )
+    
+    def on_train_epoch_start(self):
+        """Update sampler epoch for proper shuffling in DDP"""
+        # Access the dataloader's sampler and update epoch
+        train_dataloader = self.trainer.train_dataloader
+        if train_dataloader and hasattr(train_dataloader, 'sampler'):
+            sampler = train_dataloader.sampler
+            if hasattr(sampler, 'set_epoch'):
+                sampler.set_epoch(self.current_epoch)
         
     def forward(self, x):
         return self.model(x)
@@ -112,8 +122,53 @@ class PatchTSTLightning(pl.LightningModule):
         return loss
     
     def configure_optimizers(self):
-        optimizer = Adam(self.parameters(), lr=self.args.lr)
-        return optimizer
+        optimizer = Adam(self.parameters(), lr=self.args.lr, weight_decay=0.01, betas=(0.9, 0.95))
+        
+        # Get steps per epoch from trainer if available, otherwise estimate
+        if hasattr(self.trainer, 'estimated_stepping_batches'):
+            total_steps = self.trainer.estimated_stepping_batches
+            steps_per_epoch = total_steps // self.args.n_epochs
+        else:
+            # Fallback: estimate based on data
+            steps_per_epoch = 65000  # approximate for 4 GPUs
+            total_steps = self.args.n_epochs * steps_per_epoch
+        
+        warmup_steps = self.args.warmup_epochs * steps_per_epoch
+        
+        if warmup_steps > 0:
+            # Linear warmup followed by cosine annealing
+            warmup_scheduler = LinearLR(
+                optimizer,
+                start_factor=0.01,  # Start at 1% of lr
+                end_factor=1.0,     # Reach full lr
+                total_iters=warmup_steps
+            )
+            cosine_scheduler = CosineAnnealingLR(
+                optimizer,
+                T_max=total_steps - warmup_steps,
+                eta_min=self.args.lr * 0.01,  # End at 1% of initial LR
+            )
+            scheduler = SequentialLR(
+                optimizer,
+                schedulers=[warmup_scheduler, cosine_scheduler],
+                milestones=[warmup_steps]
+            )
+        else:
+            # Just cosine annealing, no warmup
+            scheduler = CosineAnnealingLR(
+                optimizer,
+                T_max=total_steps,
+                eta_min=self.args.lr * 0.01,
+            )
+        
+        return {
+            "optimizer": optimizer,
+            "lr_scheduler": {
+                "scheduler": scheduler,
+                "interval": "step",
+                "frequency": 1,
+            },
+        }
 
 
 def main():
@@ -122,7 +177,8 @@ def main():
     parser.add_argument('--split_csv', type=str, required=True)
     parser.add_argument('--batch_size', type=int, default=512)
     parser.add_argument('--n_epochs', type=int, default=100)
-    parser.add_argument('--lr', type=float, default=1e-4)
+    parser.add_argument('--lr', type=float, default=1e-3, help='Peak learning rate after warmup')
+    parser.add_argument('--warmup_epochs', type=int, default=5, help='Number of warmup epochs')
     parser.add_argument('--mask_ratio', type=float, default=0.4)
     parser.add_argument('--patch_len', type=int, default=40)
     parser.add_argument('--stride', type=int, default=40)
@@ -147,9 +203,9 @@ def main():
     print(f'Precision: {args.precision}')
     print('='*80)
     
-    # Data
-    print('\nCreating dataloaders...')
-    train_loader, val_loader, train_ds, val_ds = get_dataloaders(
+    # DataModule - Lightning will call setup() after DDP initialization
+    print('\nCreating data module...')
+    datamodule = NHANESDataModule(
         manifest_csv=args.split_csv,
         data_root=args.data_root,
         patch_len=args.patch_len,
@@ -157,9 +213,6 @@ def main():
         batch_size=args.batch_size,
         num_workers=args.num_workers,
     )
-    
-    print(f'Train samples: {len(train_ds):,}, Val samples: {len(val_ds):,}')
-    print(f'Train batches: {len(train_loader):,}, Val batches: {len(val_loader):,}')
     
     # Model
     model = PatchTSTLightning(args)
@@ -185,6 +238,7 @@ def main():
     )
     
     # Trainer
+    # use_distributed_sampler=False because we're providing our own DistributedPatientShuffleSampler
     trainer = pl.Trainer(
         accelerator=args.accelerator,
         devices=args.devices,
@@ -195,11 +249,12 @@ def main():
         logger=wandb_logger,
         log_every_n_steps=50,
         gradient_clip_val=1.0,
+        use_distributed_sampler=False,  # We handle distribution with our custom sampler
     )
     
     # Train
     print(f'\nStarting training on {args.devices} GPUs...')
-    trainer.fit(model, train_loader, val_loader)
+    trainer.fit(model, datamodule=datamodule)
     
     print('\nTraining completed!')
 

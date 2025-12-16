@@ -84,7 +84,7 @@ srun python -u -m scripts.accel.pretrain \
     --seed 42 \
     --max-epochs 50 \
     --devices 4 \
-    --batch-size 1024 \
+    --batch-size 512 \
     --num-workers 12 \
     --lr 2e-4 \
     --model-size tiny \

@@ -146,8 +146,13 @@ class MyAccelDataset(Dataset):
         pid_idx = self._pid_map[pid]
 
         # NO CACHING: Load file directly each time to avoid memory overhead
-        df = pd.read_parquet(file_path)
-        x = self._select_xyz(df)
+        try:
+            df = pd.read_parquet(file_path)
+            x = self._select_xyz(df)
+        except (OSError, Exception) as e:
+            # Handle corrupted parquet files
+            print(f"Warning: Failed to read {file_path}: {e}. Returning zeros.")
+            x = np.zeros((self.window_size * 10, 3), dtype=np.float32)  # 10-min file
         
         # CACHING VERSION (commented out):
         # x = self._load_file_cached(file_path)

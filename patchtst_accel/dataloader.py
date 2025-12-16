@@ -12,6 +12,7 @@ from sklearn.preprocessing import StandardScaler
 from tqdm import tqdm
 from torch.utils.data import Sampler
 import random
+import math
 
 
 class PatientShuffleSampler(Sampler):
@@ -36,6 +37,94 @@ class PatientShuffleSampler(Sampler):
     
     def __len__(self):
         return len(self.dataset)
+
+
+class DistributedPatientShuffleSampler(Sampler):
+    """
+    Distributed sampler that shuffles at patient level across multiple GPUs.
+    Each GPU gets a subset of patients, maintaining patient-level shuffling.
+    DDP-compatible version of PatientShuffleSampler.
+    
+    Falls back to single-GPU mode if DDP is not initialized yet.
+    """
+    def __init__(self, dataset, num_replicas=None, rank=None, shuffle=True, seed=0, drop_last=False):
+        # Check if we're in distributed mode
+        if num_replicas is None:
+            if torch.distributed.is_available() and torch.distributed.is_initialized():
+                num_replicas = torch.distributed.get_world_size()
+            else:
+                # Not in DDP mode yet, will be set to 1 (single GPU)
+                num_replicas = 1
+        
+        if rank is None:
+            if torch.distributed.is_available() and torch.distributed.is_initialized():
+                rank = torch.distributed.get_rank()
+            else:
+                # Not in DDP mode yet, will be set to 0
+                rank = 0
+        
+        self.dataset = dataset
+        self.num_replicas = num_replicas
+        self.rank = rank
+        self.epoch = 0
+        self.drop_last = drop_last
+        self.shuffle = shuffle
+        self.seed = seed
+        
+        # Get patient information
+        self.num_patients = len(dataset.patient_ids)
+        self.patient_sample_ranges = dataset.patient_sample_ranges
+        
+        # Divide patients across GPUs
+        # Each GPU gets a subset of patients
+        patients_per_replica = int(math.ceil(self.num_patients / self.num_replicas))
+        
+        # Calculate total samples this rank will process
+        start_patient = self.rank * patients_per_replica
+        end_patient = min(start_patient + patients_per_replica, self.num_patients)
+        
+        # Count samples for this rank's patients
+        total_samples = 0
+        for patient_idx in range(start_patient, end_patient):
+            _, num_samples = self.patient_sample_ranges[patient_idx]
+            total_samples += num_samples
+        
+        self.num_samples = total_samples
+        self.total_size = self.num_samples * self.num_replicas
+        
+    def __iter__(self):
+        # Deterministic shuffling based on epoch and seed
+        if self.shuffle:
+            g = torch.Generator()
+            g.manual_seed(self.seed + self.epoch)
+            patient_order = torch.randperm(self.num_patients, generator=g).tolist()
+        else:
+            patient_order = list(range(self.num_patients))
+        
+        # Divide patients across ranks
+        patients_per_replica = int(math.ceil(self.num_patients / self.num_replicas))
+        start_patient = self.rank * patients_per_replica
+        end_patient = min(start_patient + patients_per_replica, self.num_patients)
+        
+        # Get patient subset for this rank
+        my_patients = patient_order[start_patient:end_patient]
+        
+        # Yield samples from each patient sequentially
+        for patient_idx in my_patients:
+            start_idx, num_samples = self.patient_sample_ranges[patient_idx]
+            for sample_idx in range(start_idx, start_idx + num_samples):
+                yield sample_idx
+    
+    def __len__(self):
+        return self.num_samples
+    
+    def set_epoch(self, epoch):
+        """
+        Sets the epoch for this sampler. When shuffle=True, this ensures all replicas
+        use a different random ordering for each epoch. Otherwise, the next iteration
+        would always use the same ordering.
+        """
+        self.epoch = epoch
 
 
 class NHANESAccelDataset(Dataset):
@@ -135,8 +224,13 @@ class NHANESAccelDataset(Dataset):
             return self.file_cache[file_str]
         
         self.cache_misses += 1
-        df = pd.read_parquet(file_path)
-        x = df[['X', 'Y', 'Z']].values.astype(np.float32)
+        try:
+            df = pd.read_parquet(file_path)
+            x = df[['X', 'Y', 'Z']].values.astype(np.float32)
+        except (OSError, Exception) as e:
+            # Handle corrupted parquet files
+            print(f"Warning: Failed to read {file_path}: {e}. Returning zeros.")
+            x = np.zeros((self.window_size * 10, 3), dtype=np.float32)  # 10-min file
         
         # Cache the file (limit to 100k files ~5GB)
         if len(self.file_cache) < 100000:
@@ -261,13 +355,20 @@ def get_dataloaders(
         stride=stride,
     )
     
-    # Use custom sampler to avoid creating 132M shuffle indices
-    train_sampler = PatientShuffleSampler(train_dataset)
+    # Use distributed patient-level sampler for DDP
+    # Lightning will NOT auto-wrap because we're providing a sampler
+    # Our sampler handles distribution across GPUs
+    train_sampler = DistributedPatientShuffleSampler(
+        train_dataset,
+        shuffle=True,
+        seed=42,
+        drop_last=True,
+    )
     
     train_loader = DataLoader(
         train_dataset,
         batch_size=batch_size,
-        sampler=train_sampler,  # Custom sampler replaces shuffle=True
+        sampler=train_sampler,
         num_workers=num_workers,
         pin_memory=False,
         drop_last=True,
@@ -278,7 +379,7 @@ def get_dataloaders(
         batch_size=batch_size,
         shuffle=False,
         num_workers=num_workers,
-        pin_memory=False,  # Disabled for huge dataset
+        pin_memory=False,
     )
     
     return train_loader, val_loader, train_dataset, val_dataset
