@@ -30,7 +30,7 @@ class PatchTST_Accel(nn.Module):
     """
     def __init__(self, patch_len:int, stride:int, num_patch:int, 
                  n_layers:int=3, d_model=128, n_heads=16, d_ff:int=256, 
-                 norm:str='BatchNorm', attn_dropout:float=0., dropout:float=0., act:str="gelu", 
+                 norm:str='LayerNorm', attn_dropout:float=0., dropout:float=0., act:str="gelu", 
                  res_attention:bool=True, pre_norm:bool=False, store_attn:bool=False,
                  pe:str='zeros', learn_pe:bool=True, head_dropout = 0, 
                  head_type = "pretrain", target_dim=None,
@@ -173,7 +173,7 @@ class AccelPatchTSTEncoder(nn.Module):
     """
     def __init__(self, num_patch, patch_len, 
                  n_layers=3, d_model=128, n_heads=16,
-                 d_ff=256, norm='BatchNorm', attn_dropout=0., dropout=0., 
+                 d_ff=256, norm='LayerNorm', attn_dropout=0., dropout=0., 
                  act="gelu", store_attn=False,
                  res_attention=True, pre_norm=False,
                  pe='zeros', learn_pe=True, verbose=False, **kwargs):
@@ -228,7 +228,7 @@ class AccelPatchTSTEncoder(nn.Module):
 # Cell
 class TSTEncoder(nn.Module):
     def __init__(self, d_model, n_heads, d_ff=None, 
-                        norm='BatchNorm', attn_dropout=0., dropout=0., activation='gelu',
+                        norm='LayerNorm', attn_dropout=0., dropout=0., activation='gelu',
                         res_attention=False, n_layers=1, pre_norm=False, store_attn=False):
         super().__init__()
 
@@ -254,7 +254,7 @@ class TSTEncoder(nn.Module):
 
 class TSTEncoderLayer(nn.Module):
     def __init__(self, d_model, n_heads, d_ff=256, store_attn=False,
-                 norm='BatchNorm', attn_dropout=0, dropout=0., bias=True, 
+                 norm='LayerNorm', attn_dropout=0, dropout=0., bias=True, 
                  activation="gelu", res_attention=False, pre_norm=False):
         super().__init__()
         assert not d_model%n_heads, f"d_model ({d_model}) must be divisible by n_heads ({n_heads})"

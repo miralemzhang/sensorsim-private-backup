@@ -315,9 +315,22 @@ class NHANESAccelDataset(Dataset):
             pad_len = self.window_size - len(x)
             x = np.pad(x, ((0, pad_len), (0, 0)), mode='edge')
         
-        # Standardize per-sample (simple approach like MELP)
+        # Min-max normalization (matching MELP approach)
         if self.standardize:
-            x = (x - x.mean(axis=0, keepdims=True)) / (x.std(axis=0, keepdims=True) + 1e-8)
+            # Clip to [-4, 4] range first
+            x = np.clip(x, -4.0, 4.0)
+            # Min-max normalization per channel: map to [-4, 4] range
+            x_min = x.min(axis=0, keepdims=True)
+            x_max = x.max(axis=0, keepdims=True)
+            span = x_max - x_min
+            # Handle flat signals (span < 1e-6)
+            scale = np.where(span < 1e-6, 0.0, 8.0 / np.maximum(span, 1e-10))
+            offset = np.where(span < 1e-6, 0.0, x_min)
+            x = (x - offset) * scale - 4.0
+            # Set flat channels to zero
+            flat_mask = span < 1e-6
+            if np.any(flat_mask):
+                x[:, flat_mask[0]] = 0.0
         
         # Create patches
         x_patches = self._create_patches(x)  # [num_patch, 3, patch_len]

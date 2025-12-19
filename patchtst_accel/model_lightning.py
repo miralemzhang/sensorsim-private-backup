@@ -65,7 +65,7 @@ class PatchTSTLightning(pl.LightningModule):
             target_dim=3,
             patch_len=args.patch_len,
             stride=args.stride,
-            num_patch=30,  # (1200 - 40) / 40 + 1 = 30
+            num_patch=60,  # (1200 - 20) / 20 + 1 = 60
             n_layers=3,
             n_heads=16,
             d_model=128,
@@ -130,7 +130,8 @@ class PatchTSTLightning(pl.LightningModule):
             steps_per_epoch = total_steps // self.args.n_epochs
         else:
             # Fallback: estimate based on data
-            steps_per_epoch = 65000  # approximate for 4 GPUs
+            # steps_per_epoch = 65000  # approximate for 4 GPUs
+            steps_per_epoch = 32500  # approximate for 8 GPUs (half of 4 GPU estimate)
             total_steps = self.args.n_epochs * steps_per_epoch
         
         warmup_steps = self.args.warmup_epochs * steps_per_epoch
@@ -180,8 +181,8 @@ def main():
     parser.add_argument('--lr', type=float, default=1e-3, help='Peak learning rate after warmup')
     parser.add_argument('--warmup_epochs', type=int, default=5, help='Number of warmup epochs')
     parser.add_argument('--mask_ratio', type=float, default=0.4)
-    parser.add_argument('--patch_len', type=int, default=40)
-    parser.add_argument('--stride', type=int, default=40)
+    parser.add_argument('--patch_len', type=int, default=20)
+    parser.add_argument('--stride', type=int, default=20)
     parser.add_argument('--num_workers', type=int, default=4)
     
     # Lightning specific
