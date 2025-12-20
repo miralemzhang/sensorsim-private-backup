@@ -320,7 +320,16 @@ class ECGFMModel(BasePretrainModel):
         # bt_loss = on_diag + off_diag * self.lambd
         # bt_loss *= 0.005
 
-        if world_size > 1:
+        # --- Distributed gather for patient IDs (used for CMSC targets) ---
+        # Avoid manual dist.all_gather here: any per-rank batch-size mismatch or strategy quirk
+        # can hang the whole job (NCCL watchdog ALLGATHER timeout). Lightning's all_gather
+        # handles the correct process group/strategy more robustly.
+        if world_size > 1 and hasattr(self, "all_gather"):
+            # Lightning returns tensor with leading world dimension: [world_size, B, ...]
+            all_patient_id_1 = self.all_gather(patient_id_crop_1).reshape(-1)
+            all_patient_id_2 = self.all_gather(patient_id_crop_2).reshape(-1)
+        elif world_size > 1:
+            # Fallback (should rarely be needed): keep the original behavior.
             gathered_patient_id_1 = [torch.zeros_like(patient_id_crop_1) for _ in range(world_size)]
             gathered_patient_id_2 = [torch.zeros_like(patient_id_crop_2) for _ in range(world_size)]
             dist.all_gather(gathered_patient_id_1, patient_id_crop_1)

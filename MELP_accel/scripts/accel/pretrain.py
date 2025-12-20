@@ -150,6 +150,8 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--lr", type=float, default=2e-4)
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--precision", choices=["16", "32", "bf16"], default="32")
+    parser.add_argument("--fs", type=float, default=20.0)
+    parser.add_argument("--target_fs", type=float, default=20.0)
     parser.add_argument("--ssl-crop-size", type=int, default=None,
                         help="Temporal length (in samples) for each SSL view. "
                              "Defaults to full length if omitted.")
@@ -204,6 +206,8 @@ def main() -> None:
         manifest_csv=args.manifest,
         batch_size=args.batch_size,
         num_workers=args.num_workers,
+        fs=args.fs,
+        target_fs=args.target_fs,
         transforms=ssl_transform,
     )
 
@@ -252,7 +256,7 @@ def main() -> None:
         log_every_n_steps=5,
         accelerator=accelerator,
         devices=args.devices,
-        strategy="ddp_find_unused_parameters_true" if args.devices > 1 else "auto",
+        strategy="auto",
         max_epochs=args.max_epochs,
         precision=precision_choice,
         callbacks=callbacks,

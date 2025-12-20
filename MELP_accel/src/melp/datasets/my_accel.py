@@ -26,6 +26,7 @@ class MyAccelDataset(Dataset):
         data_root: str | Path,
         split: str = "train",
         fs: float = 20.0,
+        target_fs: float | None = None,  # desired output sampling rate
         window_size: int = 1200,  # 1 minute at 20Hz
         standardize: bool = True,
         transforms=None,
@@ -40,6 +41,14 @@ class MyAccelDataset(Dataset):
         # Handle comma-separated paths for multiple data roots
         self.data_roots = [Path(p.strip()) for p in str(data_root).split(',')]
         self.fs = fs
+
+        self.target_fs = target_fs if target_fs is not None else fs
+        if self.fs % self.target_fs != 0:
+            raise ValueError(
+                f"target_fs ({self.target_fs}) must evenly divide native fs ({self.fs})."
+            )
+        self.downsample_factor = int(self.fs / self.target_fs)
+
         self.window_size = window_size
         self.standardize = standardize
         self.transforms = transforms
@@ -91,6 +100,8 @@ class MyAccelDataset(Dataset):
             f"✅ Loaded {len(self.samples)} 1-min windows from "
             f"{len(self._pid_map)} participants for split '{split}' "
             f"(searched {len(self.data_roots)} data roots)."
+            f"Native fs={self.fs}Hz, target fs={self.target_fs}Hz, "
+            f"downsample_factor={self.downsample_factor}."
         )
 
     # ------------------------------------------------------------------
@@ -157,7 +168,7 @@ class MyAccelDataset(Dataset):
         # CACHING VERSION (commented out):
         # x = self._load_file_cached(file_path)
         
-        # Extract the 1-minute window (1,200 samples) from the 10-minute file
+        # Extract the 1-minute window (window_size samples at native fs) from the 10-minute file
         start_idx = window_idx * self.window_size
         end_idx = start_idx + self.window_size
         x = x[start_idx:end_idx, :]  # shape: (1200, 3)
@@ -166,6 +177,10 @@ class MyAccelDataset(Dataset):
         if len(x) < self.window_size:
             pad_len = self.window_size - len(x)
             x = np.pad(x, ((0, pad_len), (0, 0)), mode='edge')
+
+        # Downsample from native fs -> target_fs (e.g., 20Hz -> 5Hz with factor 4)
+        if self.downsample_factor > 1:
+            x = x[::self.downsample_factor, :]
 
         if self.standardize:
             x = np.clip(x, -4.0, 4.0)

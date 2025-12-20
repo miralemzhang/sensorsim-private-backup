@@ -15,6 +15,7 @@ class AccelPretrainDataModule(LightningDataModule):
         batch_size=128,
         num_workers=8,
         fs=20.0,  # Changed from 10.0 to 20.0 Hz
+        target_fs=None,
         window_size=1200,  # 1 minute at 20Hz
         transforms=None,
         standardize=True,
@@ -25,6 +26,7 @@ class AccelPretrainDataModule(LightningDataModule):
         self.batch_size = batch_size
         self.num_workers = num_workers
         self.fs = fs
+        self.target_fs = target_fs
         self.window_size = window_size
         self.transforms = transforms
         self.standardize = standardize
@@ -38,6 +40,7 @@ class AccelPretrainDataModule(LightningDataModule):
             data_root=self.data_root,
             split=split,
             fs=self.fs,
+            target_fs=self.target_fs,
             window_size=self.window_size,
             standardize=self.standardize,
             transforms=self.transforms,
