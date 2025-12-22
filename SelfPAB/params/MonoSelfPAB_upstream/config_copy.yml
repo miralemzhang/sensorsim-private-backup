@@ -1,0 +1,67 @@
+ALGORITHM: TransformerEncoderNetwork
+
+ALGORITHM_ARGS:
+  # training
+  epochs: 1000
+  batch_size: 8
+  loss: maskedL1
+  output_activation: null
+  metrics: null
+  optimizer: AdamW
+  weight_decay: 1e-5
+  lr: 1e-4
+  lr_scheduler: LinearWUSchedule
+
+  # architecture
+  n_encoder_layers: 4
+  nhead: 8
+  d_model: 512
+  dim_feedforward: 1024
+  positional_encoding: AbsolutePositionalEncoding
+  dropout: 0.1
+  n_prediction_head_layers: 1
+  dim_prediction_head: null
+  seq_operation: null
+
+DATASET: Parquet1HMasked
+SEED: 1337
+NUM_GPUS: 1
+NUM_WORKERS: 8
+WANDB: false
+CONFIG_PATH: params/mono_upstream_parquet1h
+PROJ_NAME: nhanes_parquet_1h
+
+# If you pass --dataset_path on the CLI, TRAIN_DATA is ignored.
+TRAIN_DATA: /scratch/besp/shared_data/NHANES_v2/patient_data
+
+DATASET_ARGS:
+  # --- data source & STFT ---
+  parquet_columns: [["X","Y","Z"]]   # <- extra [] keeps the list intact through grid_search
+  filename_glob: "*sensor.parquet"
+     # your files: GT3XPLUS-...sensor.parquet
+  sample_freq: 20
+  sequence_length: 72000             # 1 hour @ 20 Hz
+  skip_night_time: false
+  STFT: true
+  stft_n_fft: 256
+  stft_hop_len: 128
+  phase: false
+  normalize: true
+  hour_wise_norm: true
+  stored_as_STFT: false
+
+  # --- masking / targets ---
+  x_columns: [[0, 1, 2]]             # <- indices into parquet_columns
+  y_columns: [[0, 1, 2]]
+  switch_sensor_prob: 0.0
+  time_alter_percentage: 0.15
+  time_alter_width: 8
+  freq_alter_percentage: 0.15
+  freq_alter_width: 8
+
+  # --- splits ---
+  num_train_hours: null              # all remaining hours after valid/test
+  num_valid_hours: 50
+  num_test_hours: 50
+
+  #individual id

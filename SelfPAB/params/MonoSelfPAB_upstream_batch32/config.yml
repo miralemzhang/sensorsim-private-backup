@@ -1,0 +1,92 @@
+ALGORITHM: TransformerEncoderNetwork
+TRAIN_DATA: /scratch/besp/chuntungzhuang/NHANES_combined
+SPLIT_CSV: /scratch/besp/chuntungzhuang/SelfPAB_2/leoCode/nhanes_v2_split.csv
+
+ALGORITHM_ARGS:
+  # training
+  epochs: 1000
+  batch_size: 32
+  loss: maskedL1
+  output_activation: null
+  metrics: null
+  optimizer: AdamW
+  weight_decay: 1e-5
+  lr: 1e-4
+  lr_scheduler: LinearWUSchedule
+
+  # architecture
+  n_encoder_layers: 4
+  nhead: 8
+  d_model: 512
+  dim_feedforward: 1024
+  positional_encoding: AbsolutePositionalEncoding
+  dropout: 0.1
+  n_prediction_head_layers: 1
+  dim_prediction_head: null
+  seq_operation: null
+
+DATASET: Parquet1HMasked
+
+SEED: 1337
+NUM_GPUS: 1
+NUM_WORKERS: 8
+WANDB: true
+CONFIG_PATH: params/MonoSelfPAB_upstream_batch32
+PROJ_NAME: nhanes_batch32_comparison
+
+DATASET_ARGS:
+  # upstream masked-STFT args
+  # Note: Use [[...]] to preserve lists through grid_search
+  x_columns: [0,1,2]
+  y_columns: [0,1,2]
+  switch_sensor_prob: 0.0
+  sequence_length: 12000
+  frame_shift: null
+  normalize: true
+  STFT: true
+  stft_n_fft: 64
+  split_csv: /scratch/besp/chuntungzhuang/SelfPAB_2/leoCode/nhanes_v2_split.csv
+  split_name: null
+  stft_hop_len: 8
+  sample_freq: 20
+  phase: false
+  stack_axes: false
+  already_STFT: false
+  hour_wise_norm: true
+  skip_night_time: false
+  num_train_hours: null
+  num_valid_hours: null
+  num_test_hours: null
+  max_perc_to_cut: 0.0
+  return_input_sensor_pos: false
+  return_rotation_angles: false
+  random_rotations: false
+  norm_params_path: /scratch/besp/chuntungzhuang/SelfPAB_2/params/MonoSelfPAB_upstream/normalization_params_HUNT4_feats99_seqlen1499
+
+  # masking / augmentation
+  time_alter_percentage: 0.15
+  time_alter_width: 8
+  time_swap: true
+  time_alter_range: null
+  time_mask_flip_prob: 0.0
+  freq_alter_percentage: 0.15
+  freq_alter_width: 8
+  freq_mask_flip_prob: 0.0
+
+  # parquet reading
+  filename_glob: "*.parquet"
+  parquet_columns: ["X","Y","Z"]
+
+# eval bookkeeping (unused in upstream pretrain)
+CLASSES: [{label: 0, name: "dummy"}]
+VALID_SPLIT: null
+TEST_SPLIT: null
+FOLDS: 0
+EARLY_STOPPING: false
+TEST_SUBJECTS: []
+EVAL_METRIC: null
+STORE_CMATS: false
+SKIP_FINISHED_ARGS: false
+ADDITIONAL_EVAL_METRICS: []
+METRIC_AGGR_WINDOW_LEN: null
+WANDB_KEY: ""
