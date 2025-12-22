@@ -17,6 +17,7 @@ from lightning.pytorch.loggers import CSVLogger, WandbLogger
 
 from src.melp.datasets.accel_datamodule import AccelPretrainDataModule
 from src.melp.models.ecgfm_accel import ECGFMAccel
+from melp.models.ar_model import ARGRU
 
 warnings.filterwarnings("ignore", category=FutureWarning)
 warnings.filterwarnings("ignore", category=RuntimeWarning, message="divide by zero encountered")
@@ -143,6 +144,7 @@ def parse_args() -> argparse.Namespace:
                         help="Base directory for checkpoints and logs.")
 
     # --- Training configuration ---
+    parser.add_argument("--model", type=str, default="contrastive", choices=["contrastive", "ar_gru"])
     parser.add_argument("--batch-size", type=int, default=128)
     parser.add_argument("--num-workers", type=int, default=4)
     parser.add_argument("--max-epochs", type=int, default=50)
@@ -212,17 +214,27 @@ def main() -> None:
     )
 
     # ---- Model ----
-    model = ECGFMAccel(
-        model_size=args.model_size,
-        lr=args.lr,
-        max_epochs=args.max_epochs,
-        num_leads=3,
-        conv_feature_layers=args.conv_feature_layers,    
-    )
+    if args.model == "contrastive":
+        model = ECGFMAccel(
+            model_size=args.model_size,
+            lr=args.lr,
+            max_epochs=args.max_epochs,
+            num_leads=3,
+            conv_feature_layers=args.conv_feature_layers,    
+        )
+    elif args.model == "ar_gru":
+        model = ARGRU(
+            in_channels=3,
+            hidden_size=128,
+            lr=args.lr,
+        )
+    else:
+        print(f"Unsupported model: {args.model}")
+        exit()
 
     # ---- Logging and checkpoints ----
     timestamp = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
-    run_name = f"accel_melp_1min_bs512_{timestamp}"
+    run_name = f"accel_{args.model}_1min_bs512_{timestamp}"
     ckpt_dir = Path(args.output_dir) / run_name / "checkpoints"
     ckpt_dir.mkdir(parents=True, exist_ok=True)
     
