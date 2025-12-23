@@ -245,9 +245,8 @@ def main() -> None:
         LearningRateMonitor(logging_interval="step"),
         ModelCheckpoint(
             dirpath=str(ckpt_dir),
-            monitor="val/loss",
-            mode="min",
-            every_n_epochs=1,
+            filename="melp-{epoch:02d}-{step:06d}",
+            every_n_train_steps=500,
             save_top_k=-1,
         ),
     ]

@@ -2,6 +2,8 @@
 melp_pretrain.sh
 patchtst_pretrain.sh
 patchtst_pretrain_lightning.sh
+simclr_pretrain.sh
+dino_pretrain.sh
 
 # Python cache
 __pycache__/
@@ -19,7 +21,9 @@ build/
 .vscode/
 .idea/
 
-# Folders named logs
+# Folders 
 logs/
 lightning_logs/
 wandb/
+checkpoints/
+**/checkpoints/

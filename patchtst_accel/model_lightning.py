@@ -222,11 +222,9 @@ def main():
     # Callbacks
     checkpoint_callback = ModelCheckpoint(
         dirpath='checkpoints',
-        filename='patchtst-{epoch:02d}-{val_loss:.4f}',
-        every_n_epochs=1,
+        filename='patchtst-{epoch:02d}-{step:06d}',
+        every_n_train_steps=500,
         save_top_k=-1,
-        monitor='val_loss',
-        mode='min',
     )
     
     lr_monitor = LearningRateMonitor(logging_interval='step')
