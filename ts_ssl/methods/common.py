@@ -7,6 +7,9 @@ from ts_ssl.data.datamodule import UnifiedDataModule
 
 def build_datamodule(cfg: Dict[str, Any]) -> UnifiedDataModule:
     dcfg = cfg.get("data", {})
+    method = cfg.get("method", {}).get("name", "")
+    return_id = method in {"melp"}
+
     return UnifiedDataModule(
         data_root=dcfg["data_root"],
         batch_size=dcfg.get("batch_size", 64),
@@ -29,4 +32,5 @@ def build_datamodule(cfg: Dict[str, Any]) -> UnifiedDataModule:
         cache_last_file=dcfg.get("cache_last_file", True),
         axes=dcfg.get("axes", 3),
         axis_reduce=dcfg.get("axis_reduce", "l2"),
+        return_id=return_id,
     )

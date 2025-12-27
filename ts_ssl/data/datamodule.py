@@ -54,6 +54,7 @@ class UnifiedDataModule(pl.LightningDataModule):
         # axes
         axes: int = 3,
         axis_reduce: str = "l2",
+        return_id: bool = False,
     ):
         super().__init__()
         self.data_root = Path(data_root)
@@ -89,6 +90,7 @@ class UnifiedDataModule(pl.LightningDataModule):
         self.stride = int(stride)
         self.axes = int(axes)
         self.axis_reduce = axis_reduce
+        self.return_id = bool(return_id)
 
         self.train_dataset = None
         self.val_dataset = None

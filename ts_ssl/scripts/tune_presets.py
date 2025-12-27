@@ -16,7 +16,7 @@ METHOD_CONFIGS = [
     "dino.yaml",
     "patchtst.yaml",
     "selfpab.yaml",
-    "melp_contrastive.yaml",
+    "melp.yaml",
     "ar_gru.yaml",
 ]
 

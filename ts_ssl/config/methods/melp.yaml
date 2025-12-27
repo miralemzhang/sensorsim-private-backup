@@ -1,0 +1,57 @@
+method:
+  name: melp
+  params:
+    # objective weights
+    recon_weight: 1.0
+    cmsc_weight: 1.0
+
+    # uses same augmentor style as simclr/dino family (2 views)
+    augment:
+      jitter_sigma: 0.02
+      scale_sigma: 0.10
+      time_mask_ratio: 0.10
+      channel_dropout_prob: 0.00
+      use_time_warp: false
+      use_permute: false
+
+model:
+  name: melp_ecgfm_accel
+  params:
+    # IMPORTANT: all size-controlling knobs live here (preset overrides these)
+
+    # encoder transformer size (formerly derived from model_size)
+    encoder_embed_dim: 512
+    encoder_attention_heads: 8
+    encoder_layers: 6
+    encoder_ffn_embed_dim: 2048
+
+    # projection / embedding dims
+    shared_emb_dim: 256
+    embed_dim_caption: 768
+
+    # accelerometer / leads
+    num_leads: 3
+
+    # attentional pooler options (legacy)
+    use_attentional_pool_contrast: false
+    use_attentional_pool_caption: false
+    n_queries_contrast: 10
+    n_queries_caption: 128
+    attn_pooler_heads: 8
+
+    # projection head options (legacy)
+    proj: linear
+    drop: 0.0
+    proj_bias: false
+
+    # temperature + regularization
+    softmax_temperature: 0.10
+    lambd: 0.0051
+
+    # optional: override conv feature extractor spec
+    conv_feature_layers: null
+
+optim:
+  lr: 2.0e-4
+  weight_decay: 0.20
+  betas: [0.9, 0.999]

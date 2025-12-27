@@ -14,10 +14,15 @@ preset:
     n_heads: 8
     d_ff: 2048
   selfpab:
-    d_model: 384
-    n_layers: 6
-    n_heads: 12
-    dim_feedforward: 1536
+    d_model: 768
+    nhead: 12
+    num_layers: 8
   gru:
     hidden_size: 1024
     num_layers: 4
+  melp:
+    encoder_embed_dim: 512
+    encoder_attention_heads: 8
+    encoder_layers: 8
+    encoder_ffn_embed_dim: 1024
+    shared_emb_dim: 256

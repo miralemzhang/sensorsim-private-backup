@@ -51,6 +51,7 @@ class AccelWindowDataset(Dataset):
         cache_last_file: bool = True,
         axes: int = 3,
         axis_reduce: Literal["l2", "mean", "sum"] = "l2",
+        return_id: bool = False
     ):
         self.file_extension = file_extension
         self.input_format = input_format
@@ -80,6 +81,7 @@ class AccelWindowDataset(Dataset):
         self.cache_last_file = bool(cache_last_file)
         self.axes = int(axes)
         self.axis_reduce = axis_reduce
+        self.return_id = bool(return_id)
 
         # Computed once; used when assume_fixed_duration=True.
         self._file_len_T = round(self.file_duration_sec * self.native_hz)
@@ -160,7 +162,10 @@ class AccelWindowDataset(Dataset):
 
                 if self.axes == 1 and xw.shape[0] != 1:
                     xw = self._reduce_axes(xw)
-                return xw.float()
+                xw = xw.float()
+                if self.return_id:
+                    return xw, torch.tensor(file_idx, dtype=torch.long)
+                return xw
             except Exception:
                 if not self.tolerate_bad_files:
                     raise

@@ -21,10 +21,10 @@ All methods use the same dataloading + Trainer plumbing; only the method module 
 
 - `simclr` — contrastive (NT-Xent)
 - `dino` — teacher–student + EMA, multi-crop
-- `melp_contrastive` — contrastive slot under MELP name (ts_ssl-native)
+- `melp` — MELP (contrastive and generative loss)
 - `patchtst` — masked patch reconstruction (PatchTST_Accel backbone)
-- `selfpab` — spectrogram-based contrastive (spectrogram boundary inside backbone)
-- `ar_gru` — autoregressive baseline (next-step prediction)
+- `selfpab` — spectrogram mae
+- `ar_gru` — autoregressive baseline
 
 ## Installation
 

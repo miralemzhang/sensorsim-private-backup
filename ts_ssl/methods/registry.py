@@ -132,6 +132,9 @@ def build_experiment(cfg: Dict[str, Any]) -> Dict[str, Any]:
     elif method == "ar_gru":
         from ts_ssl.methods.ar_gru import build_ar_gru_experiment
         return build_ar_gru_experiment(cfg, build_trainer(cfg))
+    elif method == "melp":
+        from ts_ssl.methods.melp import build_melp_experiment
+        return build_melp_experiment(cfg, build_trainer(cfg))
     elif method == "melp_contrastive":
         from ts_ssl.methods.melp_contrastive import build_melp_contrastive_experiment
         return build_melp_contrastive_experiment(cfg, build_trainer(cfg))
@@ -143,7 +146,7 @@ def build_experiment(cfg: Dict[str, Any]) -> Dict[str, Any]:
         return build_selfpab_experiment(cfg, build_trainer(cfg))
     else:
         raise ValueError(f"Unknown method.name='{method}'. Expected one of: "
-                         "simclr, dino, patchtst, selfpab, melp_contrastive, ar_gru.")
+                         "simclr, dino, patchtst, selfpab, melp, melp_contrastive, ar_gru.")
     
 def infer_run_name(cfg: dict) -> str:
     method = cfg.get("method", {}).get("name", "unknown")

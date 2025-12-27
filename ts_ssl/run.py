@@ -3,7 +3,7 @@
 Unified launcher for time-series self-supervised pretraining methods in this repo.
 
 Design goals:
-- single entrypoint script for multiple methods (simclr, dino, patchtst, selfpab, melp_contrastive, ar_gru)
+- single entrypoint script for multiple methods (simclr, dino, melp, patchtst, selfpab, ar_gru)
 - single YAML config with CLI overrides (dotlist)
 
 This module intentionally depends only on standard library + PyYAML + torch + (pytorch_)lightning.
@@ -157,7 +157,7 @@ def apply_preset(cfg: Dict[str, Any]) -> Dict[str, Any]:
 
     # shared projection head knobs for contrastive methods that use ProjectionHead
     proj = preset.get("projection", {})
-    if isinstance(proj, dict) and method in {"simclr", "melp_contrastive", "selfpab"}:
+    if isinstance(proj, dict) and method in {"simclr", "selfpab"}:
         merge_into(["method", "params"], proj)
 
     # DINO head knobs
@@ -166,10 +166,15 @@ def apply_preset(cfg: Dict[str, Any]) -> Dict[str, Any]:
         merge_into(["method", "params"], dino_head)
 
     # Family-specific backbone knobs
-    if method in {"simclr", "melp_contrastive", "dino"}:
+    if method in {"simclr", "dino"}:
         vit = preset.get("vit", {})
         if isinstance(vit, dict):
             merge_into(["model", "params"], vit)
+
+    if method == "melp":
+        m = preset.get("melp", {})
+        if isinstance(m, dict):
+            merge_into(["model", "params"], m)
 
     if method == "patchtst":
         p = preset.get("patchtst", {})
