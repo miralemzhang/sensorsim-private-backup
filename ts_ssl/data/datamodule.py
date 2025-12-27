@@ -41,8 +41,8 @@ class UnifiedDataModule(pl.LightningDataModule):
         max_files: Optional[int] = None,
         # windowing
         window_sec: Optional[float] = None,
-        hz: int = 20,
-        native_hz: int = 20,
+        hz: float = 20.0,
+        native_hz: float = 20.0,
         file_duration_sec: int = 600,
         assume_fixed_duration: bool = True,
         tolerate_bad_files: bool = True,
@@ -66,8 +66,8 @@ class UnifiedDataModule(pl.LightningDataModule):
         self.input_format = input_format
         self.parquet_columns = parquet_columns
         self.max_files = max_files
-        self.hz = int(hz)
-        self.native_hz = int(native_hz)
+        self.hz = hz
+        self.native_hz = native_hz
         self.file_duration_sec = int(file_duration_sec)
         self.assume_fixed_duration = bool(assume_fixed_duration)
         self.tolerate_bad_files = bool(tolerate_bad_files)

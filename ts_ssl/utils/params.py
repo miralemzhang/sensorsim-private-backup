@@ -27,7 +27,7 @@ def count_parameters(module: nn.Module, cfg: Optional[Dict[str, Any]] = None) ->
                 channels = cfg.get("data", {}).get("axes", 3)
                 window_sec = cfg.get("data", {}).get("window_sec", 60)
                 hz = cfg.get("data", {}).get("hz", 20)
-                dummy_input = torch.randn(64, int(channels), int(window_sec) * int(hz))
+                dummy_input = torch.randn(64, int(channels), int(window_sec * hz))
                 # Try to place dummy on the module's device, if any params exist
                 try:
                     device = next(module.parameters()).device

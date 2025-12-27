@@ -42,8 +42,8 @@ class AccelWindowDataset(Dataset):
         window_size: int = 1200,
         stride: Optional[int] = None,
         # fixed-duration fast windowing
-        hz: int = 20,
-        native_hz: int = 20,
+        hz: float = 20.0,
+        native_hz: float = 20.0,
         file_duration_sec: int = 600,
         assume_fixed_duration: bool = True,
         tolerate_bad_files: bool = True,
@@ -55,8 +55,8 @@ class AccelWindowDataset(Dataset):
         self.file_extension = file_extension
         self.input_format = input_format
         self.parquet_columns = parquet_columns or ["X", "Y", "Z"]
-        self.hz = int(hz)
-        self.native_hz = int(native_hz)
+        self.hz = hz
+        self.native_hz = native_hz
         self.window_size = int(window_size)  # target samples per window
         self.stride = int(stride) if stride is not None else int(window_size)  # target samples stride
 
@@ -65,9 +65,12 @@ class AccelWindowDataset(Dataset):
             raise ValueError(f"Invalid hz/native_hz: {self.hz}/{self.native_hz}")
         if self.hz > self.native_hz:
             raise ValueError(f"Target hz ({self.hz}) cannot exceed native_hz ({self.native_hz})")
-        if self.native_hz % self.hz != 0:
-            raise ValueError(f"native_hz ({self.native_hz}) must be divisible by target hz ({self.hz})")
-        self.downsample_factor = self.native_hz // self.hz
+        if not (self.native_hz / self.hz).is_integer():
+            raise ValueError(
+                f"native_hz ({self.native_hz}) must be evenly divisible by target hz ({self.hz}). "
+                f"Ratio is {self.native_hz / self.hz}"
+            )
+        self.downsample_factor = int(self.native_hz / self.hz)
         self._native_window_size = self.window_size * self.downsample_factor
         self._native_stride = self.stride * self.downsample_factor
         self.file_duration_sec = int(file_duration_sec)
@@ -79,7 +82,7 @@ class AccelWindowDataset(Dataset):
         self.axis_reduce = axis_reduce
 
         # Computed once; used when assume_fixed_duration=True.
-        self._file_len_T = int(self.file_duration_sec * self.native_hz)
+        self._file_len_T = round(self.file_duration_sec * self.native_hz)
         if self._file_len_T <= 0:
             raise ValueError("file_duration_sec * hz must be > 0")
         if self.window_size <= 0:
