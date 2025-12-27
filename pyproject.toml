@@ -1,0 +1,58 @@
+
+---
+
+## `pyproject.toml`
+
+This is a sane, lightweight base that should work well for editable installs + optional WandB.
+
+```toml
+[build-system]
+requires = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "ts-ssl"
+version = "0.1.0"
+description = "Unified time-series self-supervised learning benchmark (motion) — refactor"
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "MIT" }
+authors = [
+  { name = "Aakarsh Anand" }
+]
+
+dependencies = [
+  # Core
+  "numpy>=1.24",
+  "pyyaml>=6.0",
+
+  # Torch stack (leave unpinned; user/HPC decides CUDA build)
+  "torch>=2.1",
+  "pytorch-lightning>=2.2",
+
+  # Data I/O
+  "pandas>=2.0",
+  "pyarrow>=12.0",
+
+  # Utilities
+  "tqdm>=4.66",
+]
+
+[project.optional-dependencies]
+wandb = ["wandb>=0.16"]
+dev = [
+  "ruff>=0.5",
+  "pytest>=8.0",
+]
+
+[tool.setuptools]
+# The repository will still contain legacy folders, but we only package ts_ssl.
+packages = ["ts_ssl"]
+
+[tool.setuptools.package-data]
+# Include YAML configs in the installed package.
+ts_ssl = ["config/**/*.yaml"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py310"

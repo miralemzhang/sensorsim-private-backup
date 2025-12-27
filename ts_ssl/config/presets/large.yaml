@@ -1,0 +1,23 @@
+preset:
+  projection:
+    proj_dim: 256
+    proj_hidden_dim: 4096
+  dino_head:
+    head_hidden_dim: 4096
+    bottleneck_dim: 512
+  vit:
+    encoder_name: vit_base
+    patch_size: 10
+  patchtst:
+    d_model: 1024
+    n_layers: 8
+    n_heads: 16
+    d_ff: 4096
+  selfpab:
+    d_model: 768
+    n_layers: 10
+    n_heads: 12
+    dim_feedforward: 3072
+  gru:
+    hidden_size: 1536
+    num_layers: 6

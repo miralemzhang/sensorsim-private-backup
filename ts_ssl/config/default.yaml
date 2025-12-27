@@ -1,0 +1,69 @@
+run:
+  do_fit: true
+  do_test: false
+optim:
+  lr: 0.0002
+  weight_decay: 0.04
+data:
+  data_root: /paths/to/data
+  file_extension: .parquet
+  input_format: CT
+  parquet_columns: null
+  batch_size: 64
+  val_split: 0.1
+  num_workers: 8
+  pin_memory: true
+  seed: 42
+  max_samples: null
+  window_sec: 60
+  stride_sec: null
+  hz: 20
+  native_hz: 20
+  axes: 3
+  axis_reduce: l2
+  file_duration_sec: 600
+  assume_fixed_duration: true
+  tolerate_bad_files: true
+  bad_file_max_retries: 20
+  cache_last_file: true
+fairness:
+  max_total_params: null
+  max_trainable_params: null
+trainer:
+  accelerator: auto
+  devices: auto
+  strategy: auto
+  precision: 32-true
+  max_epochs: 5
+  log_every_n_steps: 50
+  enable_progress_bar: true
+  enable_model_summary: true
+checkpointing:
+  enabled: true
+  # Where experiment outputs live (logs + ckpts)
+  root_dir: outputs
+  # If null, will be auto-generated from cfg (method/preset/data axes/etc)
+  run_name: null
+  # If null, will default to <root_dir>/<run_name>
+  run_dir: null
+  # Lightning ModelCheckpoint config
+  monitor: val/loss           # for SSL methods that log val/loss
+  mode: min
+  save_top_k: 1               # "best" checkpoint
+  save_last: true             # always keep last.ckpt
+  every_n_epochs: 1
+  every_n_train_steps: null
+  train_time_interval: null
+  # Filename template (Lightning supports formatting tokens)
+  # We'll also create a symlink/copy "best.ckpt" for convenience.
+  filename: "epoch={epoch:04d}-step={step}-val={val_loss:.4f}"
+  # Optional additional retention controls
+  save_on_train_epoch_end: false
+logging:
+  wandb:
+    enabled: true
+    project: ts_ssl
+    name: null
+    entity: null
+    save_dir: null
+    tags: null

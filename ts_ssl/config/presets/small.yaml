@@ -1,0 +1,23 @@
+preset:
+  projection:
+    proj_dim: 128
+    proj_hidden_dim: 512
+  dino_head:
+    head_hidden_dim: 1024
+    bottleneck_dim: 128
+  vit:
+    encoder_name: vit_tiny
+    patch_size: 10
+  patchtst:
+    d_model: 512
+    n_layers: 4
+    n_heads: 4
+    d_ff: 1024
+  selfpab:
+    d_model: 320
+    n_layers: 5
+    n_heads: 10
+    dim_feedforward: 1280
+  gru:
+    hidden_size: 512
+    num_layers: 3

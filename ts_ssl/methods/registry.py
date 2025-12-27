@@ -1,0 +1,183 @@
+
+from __future__ import annotations
+
+import os
+from typing import Any, Dict
+
+# IMPORTANT: Use pytorch_lightning everywhere in this repo.
+# Do NOT mix with `lightning.pytorch` (it can cause runtime issues).
+try:
+    import pytorch_lightning as pl
+    from pytorch_lightning.callbacks import (
+        LearningRateMonitor,
+        ModelCheckpoint,
+        TQDMProgressBar,
+    )
+    from pytorch_lightning.loggers import WandbLogger
+except ImportError as e:  # pragma: no cover
+    raise ImportError(
+        "pytorch_lightning is required. Install it in your environment (e.g., `pip install pytorch-lightning`)."
+    ) from e
+
+
+def build_trainer(cfg: Dict[str, Any]) -> pl.Trainer:
+    tcfg = cfg.get("trainer", {})
+    callbacks = []
+
+    # Progress bar: force-enabled by default so users can see training is running.
+    # Some cluster environments/launchers disable it implicitly; we make it explicit.
+    if tcfg.get("enable_progress_bar", True):
+        callbacks.append(TQDMProgressBar(refresh_rate=tcfg.get("progress_bar_refresh_rate", 20)))
+    if tcfg.get("checkpointing", True):
+        ckpt_cfg = cfg.get("checkpointing", {})
+        root_dir = ckpt_cfg.get("root_dir", "outputs")
+        run_name = ckpt_cfg.get("run_name") or infer_run_name(cfg)
+        run_dir = ckpt_cfg.get("run_dir") or os.path.join(root_dir, run_name)
+        
+        ckpt_cfg["run_name"] = run_name
+        ckpt_cfg["run_dir"] = run_dir
+
+        # subdirs
+        ckpt_dir = os.path.join(run_dir, "checkpoints")
+        log_dir  = os.path.join(run_dir, "logs")
+
+        monitor = ckpt_cfg.get("monitor", "val/loss")
+        mode = ckpt_cfg.get("mode", "min")
+        if cfg.get("data", {}).get("val_split", 0.1) in (0, 0.0, None):
+            monitor = "train/loss"
+            mode = "min"
+
+        checkpoint_cb = ModelCheckpoint(
+            dirpath=ckpt_dir,
+            monitor=monitor,
+            mode=mode,
+            filename=ckpt_cfg.get("filename", "epoch={epoch:04d}-step={step}-val={val/loss:.4f}"),
+            save_top_k=int(ckpt_cfg.get("save_top_k", 1)),
+            save_last=bool(ckpt_cfg.get("save_last", True)),
+            every_n_epochs=ckpt_cfg.get("every_n_epochs", 1),
+            every_n_train_steps=ckpt_cfg.get("every_n_train_steps", None),
+            train_time_interval=ckpt_cfg.get("train_time_interval", None),
+            save_on_train_epoch_end=bool(ckpt_cfg.get("save_on_train_epoch_end", False)),
+        )
+
+        callbacks.append(checkpoint_cb)
+
+    if tcfg.get("enable_lr_monitor", True):
+        callbacks.append(LearningRateMonitor(logging_interval="step"))
+
+    logger = None
+    log_cfg = cfg.get("logging", {})
+    if log_cfg.get("wandb", {}).get("enabled", False):
+        wandb_cfg = log_cfg.get("wandb", {})
+        run_name = cfg["checkpointing"]["run_name"]
+        run_dir  = cfg["checkpointing"]["run_dir"]
+
+        # Only fill defaults if user didn't specify them
+        wandb_name = wandb_cfg.get("name") or run_name
+        wandb_save_dir = wandb_cfg.get("save_dir") or run_dir
+
+        # if you're using tags, optionally add preset/method tags automatically
+        tags = wandb_cfg.get("tags", None)
+        if tags is None:
+            tags = []
+        if isinstance(tags, (list, tuple)):
+            method = (cfg.get("method", {}) or {}).get("name", None)
+            preset = cfg.get("preset_name", None)
+            if method and method not in tags:
+                tags.append(method)
+            if preset and preset not in tags:
+                tags.append(preset)
+
+        logger = WandbLogger(
+            project=wandb_cfg.get("project", "ts_ssl"),
+            entity=wandb_cfg.get("entity", None),
+            name=wandb_name,
+            save_dir=wandb_save_dir,
+            tags=tags,
+            # optionally: config=cfg  (but can be huge)
+        )
+
+    # Map common trainer fields only (avoid passing unknown keys)
+    trainer_kwargs = dict(
+        accelerator=tcfg.get("accelerator", "auto"),
+        devices=tcfg.get("devices", "auto"),
+        strategy=tcfg.get("strategy", "auto"),
+        precision=tcfg.get("precision", "32-true"),
+        max_epochs=tcfg.get("max_epochs", 100),
+        log_every_n_steps=tcfg.get("log_every_n_steps", 50),
+        enable_progress_bar=tcfg.get("enable_progress_bar", True),
+        enable_model_summary=tcfg.get("enable_model_summary", True),
+        enable_checkpointing=tcfg.get("enable_checkpointing", True),
+        callbacks=callbacks,
+        logger=logger,
+    )
+    # Optional deterministic
+    if "deterministic" in tcfg:
+        trainer_kwargs["deterministic"] = tcfg["deterministic"]
+    return pl.Trainer(**trainer_kwargs)
+
+
+def build_experiment(cfg: Dict[str, Any]) -> Dict[str, Any]:
+    method = cfg.get("method", {}).get("name", None)
+    if not method:
+        raise ValueError("Config must set method.name (e.g., simclr, dino, ar_gru).")
+
+    # Import adapters lazily to avoid heavy imports
+    if method == "simclr":
+        from ts_ssl.methods.simclr import build_simclr_experiment
+        return build_simclr_experiment(cfg, build_trainer(cfg))
+    elif method == "dino":
+        from ts_ssl.methods.dino import build_dino_experiment
+        return build_dino_experiment(cfg, build_trainer(cfg))
+    elif method == "ar_gru":
+        from ts_ssl.methods.ar_gru import build_ar_gru_experiment
+        return build_ar_gru_experiment(cfg, build_trainer(cfg))
+    elif method == "melp_contrastive":
+        from ts_ssl.methods.melp_contrastive import build_melp_contrastive_experiment
+        return build_melp_contrastive_experiment(cfg, build_trainer(cfg))
+    elif method == "patchtst":
+        from ts_ssl.methods.patchtst import build_patchtst_experiment
+        return build_patchtst_experiment(cfg, build_trainer(cfg))
+    elif method == "selfpab":
+        from ts_ssl.methods.selfpab import build_selfpab_experiment
+        return build_selfpab_experiment(cfg, build_trainer(cfg))
+    else:
+        raise ValueError(f"Unknown method.name='{method}'. Expected one of: "
+                         "simclr, dino, patchtst, selfpab, melp_contrastive, ar_gru.")
+    
+def infer_run_name(cfg: dict) -> str:
+    method = cfg.get("method", {}).get("name", "unknown")
+
+    # detect preset name from loaded config paths if you keep it,
+    # OR store it explicitly (recommended): cfg["preset_name"] = "medium"
+    preset_name = cfg.get("preset_name", None)
+
+    d = cfg.get("data", {})
+    win = d.get("window_sec")
+    hz = d.get("hz")
+    axes = d.get("axes")
+    seed = d.get("seed", None)
+
+    mp = cfg.get("model", {}).get("params", {})
+    tag = None
+
+    if method in {"simclr", "melp_contrastive", "dino"}:
+        tag = mp.get("encoder_name", "encoder")
+    elif method == "patchtst":
+        tag = f"dm{mp.get('d_model')}_L{mp.get('n_layers')}_H{mp.get('n_heads')}"
+    elif method == "selfpab":
+        tag = f"dm{mp.get('d_model')}_L{mp.get('n_layers')}_H{mp.get('n_heads')}"
+    elif method == "ar_gru":
+        p = cfg.get("method", {}).get("params", {})
+        tag = f"h{p.get('hidden_size')}_L{p.get('num_layers')}"
+
+    parts = [method]
+    if preset_name: parts.append(preset_name)
+    if tag: parts.append(str(tag))
+    if win is not None: parts.append(f"win{win}")
+    if hz is not None: parts.append(f"hz{hz}")
+    if axes is not None: parts.append(f"ax{axes}")
+    if seed is not None: parts.append(f"seed{seed}")
+
+    name = "__".join(parts)
+    return name

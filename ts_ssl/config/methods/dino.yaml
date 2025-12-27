@@ -1,0 +1,29 @@
+method:
+  name: dino
+  params:
+    out_dim: 8192 # 16384 for med, 32768 for large
+    head_hidden_dim: 2048
+    bottleneck_dim: 256
+    head_layers: 3
+    student_temp: 0.1
+    teacher_temp: 0.04
+    center_momentum: 0.9
+    ema_momentum: 0.996
+    n_global: 2
+    n_local: 6
+    global_scale: [0.8, 1.0]
+    local_scale: [0.2, 0.5]
+    augment:
+      jitter_sigma: 0.02
+      scale_sigma: 0.1
+      time_mask_ratio: 0.1
+      channel_dropout_prob: 0.0
+      use_time_warp: false
+      use_permute: false
+
+model:
+  params:
+    encoder_name: vit_tiny
+    patch_size: 10
+    lead_wise: 0
+    patch_size_ch: 1
