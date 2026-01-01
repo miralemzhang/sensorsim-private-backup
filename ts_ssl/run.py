@@ -13,14 +13,11 @@ from __future__ import annotations
 
 import argparse
 import copy
-import os
 from pathlib import Path
-from typing import Any, Dict, Tuple
+from typing import Any, Dict
 
 import re
 import yaml
-
-import torch
 
 # IMPORTANT: Use pytorch_lightning everywhere in this repo.
 # Mixing `lightning.pytorch` and `pytorch_lightning` objects can cause
@@ -34,6 +31,7 @@ except ImportError as e:  # pragma: no cover
 
 from ts_ssl.methods.registry import build_experiment
 from ts_ssl.utils.params import count_parameters
+from ts_ssl.eval.motion_linear_probe import run_motion_linear_probe
 
 
 def _deep_update(d: Dict[str, Any], u: Dict[str, Any]) -> Dict[str, Any]:
@@ -255,9 +253,16 @@ def main() -> None:
             except Exception as e:
                 print(f"[ts_ssl] Warning: datamodule.setup('fit') failed: {e}")
         trainer.fit(module, datamodule=datamodule)
-    if cfg.get("run", {}).get("do_test", False):
-        print("[ts_ssl] Calling trainer.test...", flush=True)
-        trainer.test(module, datamodule=datamodule)
+    
+    # Optional downstream linear-probe evaluation on MotionFM datasets
+    if (cfg.get("eval_motion", {}) or {}).get("enabled", False):
+        print("[ts_ssl] Running MotionFM linear-probe evaluation...", flush=True)
+        motion_res = run_motion_linear_probe(cfg, module)
+        print("[ts_ssl] MotionFM linear-probe summary (showing first 5):", flush=True)
+        lp = (motion_res.get("linear_probe", {}) or {})
+        for i, (k, v) in enumerate(lp.items()):
+            if i >= 5: break
+            print(f"  - {k}: acc={v.get('acc')}", flush=True)
 
     print("[ts_ssl] Done.")
 

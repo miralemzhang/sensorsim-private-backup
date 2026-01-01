@@ -117,6 +117,16 @@ class PatchTSTModule(pl.LightningModule):
         loss = masked_patch_mse(preds, xb_patch, mask)
         return loss
 
+    @torch.no_grad()
+    def encode(self, x: torch.Tensor) -> torch.Tensor:
+        """Return mean pooled PatchTST backbone representation [B, D]."""
+        # x: [B, C, T]
+        x = self._prep_input(x)          # [B,3,T]
+        xb = x.permute(0, 2, 1)          # [B, T, 3]
+        xb_patch, _ = create_patch(xb, self.patch_len, self.stride)  # [B, num_patch, 3, patch_len]
+        z = self.model.backbone(xb_patch)  # [B, num_patch, d_model]
+        return z.mean(dim=1)             # [B, d_model]
+
     def training_step(self, batch, batch_idx):
         loss = self.forward(batch)
         self.log("train/loss", loss, prog_bar=True, sync_dist=True)

@@ -194,6 +194,32 @@ class SelfPABModule(pl.LightningModule):
         self.log(f"{stage}/masked_recon", loss, on_step=True, on_epoch=True, prog_bar=False, sync_dist=True)
         return loss
 
+    @torch.no_grad()
+    def encode(self, x: torch.Tensor) -> torch.Tensor:
+        """Return pooled transformer representation [B, d_model] for evaluation.
+        
+        Args:
+            x: [B, C, T] raw time series input
+            
+        Returns:
+            z: [B, d_model] pooled representation across time frames
+        """
+        # Convert to STFT representation without masking
+        spec = self._stft_mag_or_phase(x)  # [B, frames, C, F, P]
+        
+        # Flatten to match model input format [B, frames, D] where D = C*F*P
+        B, frames, C, F, P = spec.shape
+        feat = spec.reshape(B, frames, C * F * P)  # [B, frames, D]
+        
+        # Get embeddings for all frames at once
+        h = self.model.input_proj(feat)  # [B, frames, d_model]
+        h = self.model.pos(h)            # [B, frames, d_model]
+        h = self.model.encoder(h)        # [B, frames, d_model]
+        
+        # Pool over time dimension to get single representation per sample
+        z = h.mean(dim=1)                # [B, d_model]
+        return z
+
     def training_step(self, batch, batch_idx):
         return self._step(batch, "train")
 

@@ -126,6 +126,11 @@ class DINOModule(pl.LightningModule):
         z = self.student(x)
         return self.student_head(z)
 
+    @torch.no_grad()
+    def encode(self, x: torch.Tensor) -> torch.Tensor:
+        """Return student backbone representation [B, D] for evaluation."""
+        return self.student(x)
+
     def _dino_loss(self, student_out: torch.Tensor, teacher_out: torch.Tensor) -> torch.Tensor:
         # student_out/teacher_out: [B, out_dim]
         s = F.log_softmax(student_out / self.student_temp, dim=-1)

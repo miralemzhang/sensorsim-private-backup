@@ -140,6 +140,24 @@ class MELPModule(pl.LightningModule):
 
         return loss
 
+    @torch.no_grad()
+    def encode(self, x: torch.Tensor) -> torch.Tensor:
+        """Return pooled MELP representation [B, D] for evaluation.
+
+        Expects x in canonical shape [B, C, T].
+        """
+        x = x.permute(0, 2, 1).contiguous()
+        out = self.backbone(x, normalize=True, return_target=False)
+        # prefer pooled contrastive features if present
+        for key in ["pooled_contrast", "pooled", "features_pooled", "pooled_features"]:
+            if key in out:
+                return out[key]
+        # fallback: mean pool frame features if available
+        if "features" in out:
+            f = out["features"]
+            return f.mean(dim=1) if f.dim() == 3 else f
+        raise RuntimeError(f"Unexpected MELP backbone output keys: {list(out.keys())}")
+
     def training_step(self, batch, batch_idx):
         return self._shared_step(batch, "train")
 

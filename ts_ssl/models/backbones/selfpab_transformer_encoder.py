@@ -76,6 +76,27 @@ class SelfPABTransformerEncoder(nn.Module):
             nn.Dropout(cfg.dropout),
             nn.Linear(mlp_hidden, out_dim),
         )
+    
+    @torch.no_grad()
+    def encode(self, x: torch.Tensor, pool: bool = True) -> torch.Tensor:
+        """Encode input sequence into representations.
+        
+        Args:
+            x: [B, T, input_dim] input sequence
+            pool: if True, return [B, d_model] pooled over time
+                  if False, return [B, T, d_model] per-frame embeddings
+                  
+        Returns:
+            h: [B, d_model] if pool=True, else [B, T, d_model]
+        """
+        h = self.input_proj(x)      # [B, T, d_model]
+        h = self.pos(h)              # [B, T, d_model]
+        h = self.encoder(h)          # [B, T, d_model]
+        
+        if pool:
+            h = h.mean(dim=1)        # [B, d_model]
+        
+        return h
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         # [B,T,in] -> [B,T,d_model]

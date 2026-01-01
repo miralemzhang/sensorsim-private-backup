@@ -135,9 +135,6 @@ def build_experiment(cfg: Dict[str, Any]) -> Dict[str, Any]:
     elif method == "melp":
         from ts_ssl.methods.melp import build_melp_experiment
         return build_melp_experiment(cfg, build_trainer(cfg))
-    elif method == "melp_contrastive":
-        from ts_ssl.methods.melp_contrastive import build_melp_contrastive_experiment
-        return build_melp_contrastive_experiment(cfg, build_trainer(cfg))
     elif method == "patchtst":
         from ts_ssl.methods.patchtst import build_patchtst_experiment
         return build_patchtst_experiment(cfg, build_trainer(cfg))
