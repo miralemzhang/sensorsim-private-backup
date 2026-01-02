@@ -26,4 +26,5 @@ logs/
 lightning_logs/
 wandb/
 checkpoints/
+outputs/
 **/checkpoints/

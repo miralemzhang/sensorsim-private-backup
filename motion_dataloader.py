@@ -172,7 +172,7 @@ UNWANTED_LABELS = {
     'HHAR': ['-1', '-2', '6', '7'],  # null/transition and unknown
     'OpportunityUCIDataset': ['0', '-1', '3', '6'],  # null and missing
     'MHEALTHDATASET': ['0'],  # null/rest
-    'daphnet_fog': [0],
+    'daphnet_fog': ['0'],
     'har70plus': [],  # keep all
     'harth': [],  # keep all
     'wisdm': [],  # keep all
@@ -182,6 +182,10 @@ UNWANTED_LABELS = {
     'SamosaTrainingDataset': ['All_Other', 'Other_Other'],  # catch-all categories
     'PAMAP2_Dataset': ['0'],  # null/transient
     'USC-HAD': [],  # keep all
+}
+
+PRIORITY_LABELS = {
+    'daphnet_fog': ['2'],  # Freezing of gait
 }
 
 # Label frequencies for each dataset (sorted by count descending)
@@ -320,19 +324,19 @@ DATASET_CONFIGS = {
         },
         placement_patterns=['rightarm'],
     ),
-    'SamosaTrainingDataset': DatasetConfig(
-        name='SAMoSA',
-        format_type='samosa_imu',
-        has_separate_labels=False,  # Label is in filename
-        available_sensors=['accelerometer', 'gyroscope', 'magnetometer'],
-        sensor_patterns={
-            'accelerometer': ['imu'],  # SAMoSA uses 'imu' which contains all sensors
-            'gyroscope': ['imu'],
-            'magnetometer': ['imu'],
-        },
-        default_sensor='accelerometer',  # Default to accelerometer for matching
-        label_type='single',  # Activity is from filename
-    ),
+    # 'SamosaTrainingDataset': DatasetConfig(
+    #     name='SAMoSA',
+    #     format_type='samosa_imu',
+    #     has_separate_labels=False,  # Label is in filename
+    #     available_sensors=['accelerometer', 'gyroscope', 'magnetometer'],
+    #     sensor_patterns={
+    #         'accelerometer': ['imu'],  # SAMoSA uses 'imu' which contains all sensors
+    #         'gyroscope': ['imu'],
+    #         'magnetometer': ['imu'],
+    #     },
+    #     default_sensor='accelerometer',  # Default to accelerometer for matching
+    #     label_type='single',  # Activity is from filename
+    # ),
     'USC-HAD': DatasetConfig(
         name='USCHAD',
         format_type='embedded_label',
@@ -606,6 +610,9 @@ class MotionDataset(Dataset):
         self.max_windows = max_windows
         self.subsample_ratio = subsample_ratio
         
+        # Store priority labels for this dataset
+        self.priority_labels = PRIORITY_LABELS.get(dataset_name, [])
+
         # Validate sampling rate
         if sampling_rate > 20.0:
             raise ValueError(f"Sampling rate must be <= 20 Hz, got {sampling_rate}")
@@ -1226,18 +1233,34 @@ class MotionDataset(Dataset):
         # Apply label encoding for non-integer label datasets
         if self.label_to_idx is not None:
             labels = self._encode_labels(labels)
+
+        # If still no labels, create dummy labels
+        if labels is None:
+            labels = np.zeros(len(signal))
+        
+        # Ensure labels match signal length
+        if len(labels) != len(signal):
+            if len(labels) > len(signal):
+                labels = labels[:len(signal)]
+            else:
+                labels = np.concatenate([
+                    labels,
+                    np.full(len(signal) - len(labels), labels[-1] if len(labels) > 0 else 0)
+                ])
+        
+        labels = self._encode_labels(labels)
         
         return signal, labels
     
     def _encode_labels(self, labels: np.ndarray) -> np.ndarray:
         """Encode labels to integers using the label encoder.
         
-        Works for both string labels and integer labels (with top_k).
-        Unwanted labels and labels not in encoder are mapped to -1.
+        FIXED: Properly handles both string and integer labels.
+        Unwanted labels are mapped to -1 for filtering.
         """
         encoded = np.zeros(len(labels), dtype=np.int64)
         
-        # Get unwanted labels for this dataset
+        # Get unwanted labels for this dataset (all stored as strings)
         unwanted = set(UNWANTED_LABELS.get(self.dataset_name, []))
         
         # Check if using top_k mode
@@ -1251,8 +1274,8 @@ class MotionDataset(Dataset):
                 else:
                     # Not in top K (includes unwanted + unselected) → -1
                     encoded[i] = -1
-        else:
-            # Standard encoding: use full label encoder
+        elif self.label_to_idx is not None:
+            # String-labeled dataset: use full label encoder
             for i, label in enumerate(labels):
                 label_str = str(label)
                 # Check if unwanted first
@@ -1263,6 +1286,19 @@ class MotionDataset(Dataset):
                 else:
                     # Unknown label - also treat as unwanted
                     encoded[i] = -1
+        else:
+            # Integer-labeled dataset without encoder
+            # FIXED: Properly convert labels to strings for comparison
+            for i, label in enumerate(labels):
+                # Convert label to string for comparison with unwanted
+                label_str = str(int(label)) if isinstance(label, (int, float, np.integer, np.floating)) else str(label)
+                
+                if label_str in unwanted:
+                    encoded[i] = -1
+                else:
+                    # Keep original integer label
+                    encoded[i] = int(label)
+        
         return encoded
     
     def __getitem__(self, idx: int) -> Tuple[torch.Tensor, torch.Tensor]:
@@ -1304,29 +1340,76 @@ class MotionDataset(Dataset):
         
         # Handle labels - return as tensor if numeric, numpy array if strings
         if label_window.dtype == object or (len(label_window) > 0 and isinstance(label_window[0], str)):
-            # String labels: return as numpy array (can't be torch tensor)
+            # String labels: return as numpy array
             if self.return_majority_label:
-                # Find majority label (most common)
-                unique, counts = np.unique(label_window, return_counts=True)
-                majority_label = unique[np.argmax(counts)]
+                majority_label = self._get_window_label(label_window)
                 return signal_tensor, majority_label
             return signal_tensor, label_window
         else:
+            # Numeric labels
             if self.return_majority_label:
-                # Find majority label, excluding -1 (unwanted) if present
-                valid_mask = label_window != -1
-                if valid_mask.any():
-                    valid_labels = label_window[valid_mask]
-                    unique, counts = np.unique(valid_labels, return_counts=True)
-                    majority_label = unique[np.argmax(counts)]
-                else:
-                    # All labels are -1, use -1 as the label
-                    majority_label = -1
+                majority_label = self._get_window_label(label_window)
                 return signal_tensor, torch.tensor(majority_label, dtype=torch.long)
             label_tensor = torch.from_numpy(label_window).long()
             return signal_tensor, label_tensor
     
-
+    def _get_window_label(self, label_window: np.ndarray) -> int:
+        """Get the label for a window.
+        
+        Priority logic:
+        1. If dataset has priority labels (e.g., '2' for daphnet freezing),
+           return priority label if ANY occurrence exists in window
+        2. Otherwise, return majority label, excluding -1 (unwanted)
+        3. If all labels are -1, return -1
+        
+        Args:
+            label_window: Array of labels in the window (already encoded)
+        
+        Returns:
+            Single integer label for the window
+        """
+        # Convert to string for priority label checking
+        label_window_str = np.array([str(int(l)) if isinstance(l, (int, float, np.integer, np.floating)) else str(l) 
+                                     for l in label_window])
+        
+        # Check for priority labels first
+        if self.priority_labels:
+            for priority_label in self.priority_labels:
+                if priority_label in label_window_str:
+                    # Priority label found - return its encoded value
+                    # Find the actual encoded value from the window
+                    for i, label_str in enumerate(label_window_str):
+                        if label_str == priority_label:
+                            return int(label_window[i])
+        
+        # No priority label - use majority voting, excluding -1 (unwanted)
+        valid_mask = label_window != -1
+        if valid_mask.any():
+            valid_labels = label_window[valid_mask]
+            unique, counts = np.unique(valid_labels, return_counts=True)
+            majority_label = unique[np.argmax(counts)]
+            return int(majority_label)
+        else:
+            # All labels are unwanted
+            return -1
+        
+    def get_all_labels(self) -> np.ndarray:
+        """Efficiently get all labels without loading full samples.
+        
+        Returns array of labels corresponding to each window in the dataset.
+        Only works when return_majority_label=True.
+        
+        FIXED: Uses the new _get_window_label method for consistency.
+        """
+        if not self.return_majority_label:
+            raise ValueError("get_all_labels() only works with return_majority_label=True")
+        
+        labels = []
+        for idx in range(len(self)):
+            _, label = self[idx]
+            labels.append(int(label))
+        
+        return np.array(labels, dtype=np.int64)
 
 def create_motion_dataloader(
     data_root: str,

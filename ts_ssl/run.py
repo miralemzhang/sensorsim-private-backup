@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import argparse
 import copy
+import torch
 from pathlib import Path
 from typing import Any, Dict
 
@@ -34,6 +35,45 @@ from ts_ssl.utils.params import count_parameters
 from ts_ssl.eval.motion_linear_probe import run_motion_linear_probe
 
 
+def _pick_ckpt_from_callbacks(trainer: pl.Trainer, pick: str = "best") -> str | None:
+    """
+    Try to retrieve the checkpoint path produced by ModelCheckpoint.
+    """
+    ckpt_cbs = [cb for cb in trainer.callbacks if cb.__class__.__name__ == "ModelCheckpoint"]
+    if not ckpt_cbs:
+        return None
+    cb = ckpt_cbs[0]
+    if pick == "last":
+        p = getattr(cb, "last_model_path", None)
+        return p if p else None
+    # default best
+    p = getattr(cb, "best_model_path", None)
+    return p if p else None
+
+
+def _resolve_ckpt_path(cfg: Dict[str, Any], trainer: pl.Trainer | None = None) -> str | None:
+    """
+    Resolve which checkpoint file to use for finetune/test.
+    Priority:
+      1) cfg.run.ckpt_path (if set)
+      2) if trainer provided and stage=both: pick from callbacks (best/last)
+    """
+    run_cfg = cfg.get("run", {}) or {}
+    explicit = run_cfg.get("ckpt_path", None)
+    if explicit:
+        return str(explicit)
+    if trainer is not None:
+        pick = str(run_cfg.get("ckpt_pick", "best"))
+        return _pick_ckpt_from_callbacks(trainer, pick=pick)
+    return None
+
+
+def _warn_if_ckpt_missing(path: str | None):
+    if not path:
+        return
+    if not Path(path).exists():
+        raise FileNotFoundError(f"Checkpoint not found: {path}")
+
 def _deep_update(d: Dict[str, Any], u: Dict[str, Any]) -> Dict[str, Any]:
     for k, v in u.items():
         if isinstance(v, dict) and isinstance(d.get(k), dict):
@@ -41,7 +81,6 @@ def _deep_update(d: Dict[str, Any], u: Dict[str, Any]) -> Dict[str, Any]:
         else:
             d[k] = v
     return d
-
 
 def _parse_scalar(x: str) -> Any:
     # Try bool/int/float/null; fall back to string
@@ -63,7 +102,6 @@ def _parse_scalar(x: str) -> Any:
     except Exception:
         pass
     return x
-
 
 def _apply_dotlist(cfg: Dict[str, Any], dotlist: list[str]) -> Dict[str, Any]:
     for item in dotlist:
@@ -90,7 +128,6 @@ def _apply_dotlist(cfg: Dict[str, Any], dotlist: list[str]) -> Dict[str, Any]:
             cur = cur[p]
         cur[path[-1]] = val
     return cfg
-
 
 def load_config(path: str | Path, overrides: list[str] | None = None) -> Dict[str, Any]:
     path = Path(path)
@@ -238,26 +275,64 @@ def main() -> None:
     module: pl.LightningModule = exp["module"]
     datamodule = exp.get("datamodule")
 
-    if cfg.get("run", {}).get("do_fit", True):
-        print("[ts_ssl] Calling trainer.fit...", flush=True)
-        if datamodule is not None:
-            # Force setup so we can report dataset sizes before the Trainer starts.
-            try:
-                datamodule.setup("fit")
-                train_n = getattr(datamodule, "train_dataset", None)
-                val_n = getattr(datamodule, "val_dataset", None)
-                if train_n is not None:
-                    print(f"[ts_ssl] Train samples: {len(train_n):,}")
-                if val_n is not None:
-                    print(f"[ts_ssl] Val samples:   {len(val_n):,}")
-            except Exception as e:
-                print(f"[ts_ssl] Warning: datamodule.setup('fit') failed: {e}")
-        trainer.fit(module, datamodule=datamodule)
-    
-    # Optional downstream linear-probe evaluation on MotionFM datasets
-    if (cfg.get("eval_motion", {}) or {}).get("enabled", False):
-        print("[ts_ssl] Running MotionFM linear-probe evaluation...", flush=True)
+
+    run_cfg = cfg.get("run", {}) or {}
+    stage = str(run_cfg.get("stage", "pretrain")).lower()
+    if stage not in {"pretrain", "finetune", "both"}:
+        raise ValueError(f"Invalid run.stage={stage}. Must be pretrain|finetune|both.")
+
+    # --------------------
+    # Stage: PRETRAIN
+    # --------------------
+    pretrain_trainer = trainer
+    pretrain_ckpt = None
+    if stage in {"pretrain", "both"}:
+        print(f"[ts_ssl] Stage: {stage} -> running pretraining", flush=True)
+        try:
+            datamodule.setup("fit")
+            train_n = getattr(datamodule, "train_dataset", None)
+            val_n = getattr(datamodule, "val_dataset", None)
+            if train_n is not None:
+                print(f"[ts_ssl] Train samples: {len(train_n):,}")
+            if val_n is not None:
+                print(f"[ts_ssl] Val samples:   {len(val_n):,}")
+        except Exception as e:
+            print(f"[ts_ssl] Warning: datamodule.setup('fit') failed: {e}")
+        pretrain_trainer.fit(module, datamodule=datamodule)
+        pretrain_ckpt = _resolve_ckpt_path(cfg, trainer=pretrain_trainer)
+        if pretrain_ckpt:
+            print(f"[ts_ssl] Pretraining produced ckpt: {pretrain_ckpt}", flush=True)
+        else:
+            print("[ts_ssl] WARNING: Could not auto-resolve a pretraining checkpoint.", flush=True)
+
+    # --------------------
+    # Stage: FINETUNE/TEST (MotionFM linear probe)
+    # --------------------
+    if stage in {"finetune", "both"}:
+        ckpt_path = _resolve_ckpt_path(cfg, trainer=pretrain_trainer if stage == "both" else None)
+        _warn_if_ckpt_missing(ckpt_path)
+
+        if not ckpt_path:
+            raise ValueError(
+                "Finetune stage requires a checkpoint. Set run.ckpt_path, or run stage=both "
+                "with checkpointing enabled (best/last)."
+            )
+
+        print(f"[ts_ssl] Stage: {stage} -> running finetune/test using ckpt={ckpt_path}", flush=True)
+
+        # Load module weights from checkpoint for embedding extraction
+        # NOTE: user is responsible for matching cfg.method/model to the ckpt.
+        # We keep strict=False to allow minor key differences; you can tighten later.
+        ckpt = torch.load(ckpt_path, map_location="cpu")
+        state = ckpt.get("state_dict", ckpt)
+        missing, unexpected = module.load_state_dict(state, strict=False)
+        if missing or unexpected:
+            print(f"[ts_ssl] WARNING: load_state_dict missing={len(missing)} unexpected={len(unexpected)}", flush=True)
+
+        # Run MotionFM linear probe (train head + test). This is a separate step.
         motion_res = run_motion_linear_probe(cfg, module)
+        print("[ts_ssl] MotionFM linear-probe done.", flush=True)
+
         print("[ts_ssl] MotionFM linear-probe summary (showing first 5):", flush=True)
         lp = (motion_res.get("linear_probe", {}) or {})
         for i, (k, v) in enumerate(lp.items()):

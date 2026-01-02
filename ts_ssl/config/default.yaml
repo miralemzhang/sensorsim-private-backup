@@ -1,19 +1,34 @@
+# Run-stage control
 run:
-  do_fit: true
+  # one of: pretrain | finetune | both
+  stage: finetune
+
+  # when stage includes finetune:
+  # - if stage=finetune: REQUIRED (path to ckpt from a previous pretraining run)
+  # - if stage=both: optional; if null we automatically use the checkpoint produced by pretrain
+  ckpt_path: /u/aanand2/motion_benchmark/outputs/patchtst__small__dm512_L4_H4__win60__hz20__ax3__seed42/checkpoints/last.ckpt
+
+  # which checkpoint to use if stage=both and ckpt_path is null
+  # one of: best | last
+  ckpt_pick: best
+
+  # If true, we do a lightweight compatibility check and print a warning if mismatch detected.
+  strict_ckpt_cfg_match: false
+
 optim:
   lr: 0.0002
   weight_decay: 0.04
 data:
-  data_root: /paths/to/data
+  data_root: /u/aanand2/NHANES
   file_extension: .parquet
   input_format: CT
   parquet_columns: null
   batch_size: 64
   val_split: 0.1
-  num_workers: 8
+  num_workers: 1
   pin_memory: true
   seed: 42
-  max_samples: null
+  max_samples: 64 #null
   window_sec: 60
   stride_sec: null
   hz: 20
@@ -70,9 +85,8 @@ logging:
 # Optional downstream evaluation on MotionFM-style datasets via motion_dataloader.py
 # Runs a per-dataset linear probe on frozen SSL embeddings (train/val/test split made internally).
 eval_motion:
-  enabled: true
   dataloader_py: motion_dataloader.py
-  data_root: MotionFM_full_data
+  data_root: /u/aanand2/MotionFM_full_data
   sampling_rate: null     # defaults to data.hz
   window_sec: null        # defaults to data.window_sec
   mode: nonoverlap
@@ -86,12 +100,12 @@ eval_motion:
   max_windows: null
   subsample_ratio: 0.5
   linear_probe:
-    epochs: 20
+    epochs: 1
     lr: 1.0e-3
     weight_decay: 0.0
     seed: 0
     train_frac: 0.7
     val_frac: 0.15
     batch_size: 16
-    num_workers: 8
+    num_workers: 1
     pin_memory: true

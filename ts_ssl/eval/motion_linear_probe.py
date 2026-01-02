@@ -465,8 +465,6 @@ def run_motion_linear_probe(cfg: Dict[str, Any], module: Any, out_dir: str | Non
     - Training curves
     """
     ecfg = (cfg.get("eval_motion", {}) or {})
-    if not ecfg.get("enabled", False):
-        return {}
 
     # Determine save directory
     if out_dir is None:
