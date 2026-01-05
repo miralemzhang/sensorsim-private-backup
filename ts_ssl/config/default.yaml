@@ -1,12 +1,12 @@
 # Run-stage control
 run:
   # one of: pretrain | finetune | both
-  stage: finetune
+  stage: pretrain
 
   # when stage includes finetune:
   # - if stage=finetune: REQUIRED (path to ckpt from a previous pretraining run)
   # - if stage=both: optional; if null we automatically use the checkpoint produced by pretrain
-  ckpt_path: /u/aanand2/motion_benchmark/outputs/patchtst__small__dm512_L4_H4__win60__hz20__ax3__seed42/checkpoints/last.ckpt
+  ckpt_path: /u/sarahhjiang/ondemand/data/sys/dashboard/batch_connect/motion_benchmark/checkpoints/patchtst_small_30s_20hz/checkpoints/last.ckpt
 
   # which checkpoint to use if stage=both and ckpt_path is null
   # one of: best | last
@@ -19,17 +19,17 @@ optim:
   lr: 0.0002
   weight_decay: 0.04
 data:
-  data_root: /u/aanand2/NHANES
+  data_root: /work/hdd/besp/shared_data/NHANES/patient_data_final
   file_extension: .parquet
   input_format: CT
   parquet_columns: null
-  batch_size: 64
+  batch_size: 1024
   val_split: 0.1
   num_workers: 1
   pin_memory: true
   seed: 42
-  max_samples: 64 #null
-  window_sec: 60
+  max_samples: null
+  window_sec: 30
   stride_sec: null
   hz: 20
   native_hz: 20
@@ -65,8 +65,8 @@ checkpointing:
   mode: min
   save_top_k: 1               # "best" checkpoint
   save_last: true             # always keep last.ckpt
-  every_n_epochs: 1
-  every_n_train_steps: null
+  every_n_epochs: null
+  every_n_train_steps: 1000
   train_time_interval: null
   # Filename template (Lightning supports formatting tokens)
   # We'll also create a symlink/copy "best.ckpt" for convenience.
@@ -75,7 +75,7 @@ checkpointing:
   save_on_train_epoch_end: false
 logging:
   wandb:
-    enabled: false
+    enabled: true
     project: ts_ssl
     name: null
     entity: null
@@ -86,7 +86,7 @@ logging:
 # Runs a per-dataset linear probe on frozen SSL embeddings (train/val/test split made internally).
 eval_motion:
   dataloader_py: motion_dataloader.py
-  data_root: /u/aanand2/MotionFM_full_data
+  data_root: /hdd/work/besp/shared_data/MotionFM_full_data
   sampling_rate: null     # defaults to data.hz
   window_sec: null        # defaults to data.window_sec
   mode: nonoverlap
