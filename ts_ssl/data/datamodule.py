@@ -32,6 +32,7 @@ class UnifiedDataModule(pl.LightningDataModule):
         data_root: str | Path,
         batch_size: int = 64,
         val_split: float = 0.1,
+        train_subsample_ratio: float = 1.0,
         num_workers: int = 4,
         pin_memory: bool = True,
         seed: int = 42,
@@ -60,6 +61,7 @@ class UnifiedDataModule(pl.LightningDataModule):
         self.data_root = Path(data_root)
         self.batch_size = int(batch_size)
         self.val_split = float(val_split)
+        self.train_subsample_ratio = float(train_subsample_ratio)
         self.num_workers = int(num_workers)
         self.pin_memory = bool(pin_memory)
         self.seed = int(seed)
@@ -124,6 +126,15 @@ class UnifiedDataModule(pl.LightningDataModule):
 
         g = torch.Generator().manual_seed(self.seed)
         self.train_dataset, self.val_dataset = random_split(full, [train_size, val_size], generator=g)
+
+        # Optionally subsample the training set (useful for quick experiments).
+        if self.train_subsample_ratio < 1.0:
+            if not (0.0 < self.train_subsample_ratio <= 1.0):
+                raise ValueError(f"train_subsample_ratio must be in (0,1], got {self.train_subsample_ratio}")
+            n_keep = max(1, int(round(len(self.train_dataset) * self.train_subsample_ratio)))
+            # Deterministic subsample using the same seed as the split.
+            idx = torch.randperm(len(self.train_dataset), generator=g)[:n_keep].tolist()
+            self.train_dataset = torch.utils.data.Subset(self.train_dataset, idx)
 
     def train_dataloader(self) -> DataLoader:
         return DataLoader(

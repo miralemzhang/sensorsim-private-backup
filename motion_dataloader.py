@@ -185,7 +185,7 @@ UNWANTED_LABELS = {
 }
 
 PRIORITY_LABELS = {
-    'daphnet_fog': ['2'],  # Freezing of gait
+    'daphnet_fog': [('2', 0.05)],  # Freezing of gait
 }
 
 # Label frequencies for each dataset (sorted by count descending)
@@ -1357,32 +1357,34 @@ class MotionDataset(Dataset):
         """Get the label for a window.
         
         Priority logic:
-        1. If dataset has priority labels (e.g., '2' for daphnet freezing),
-           return priority label if ANY occurrence exists in window
+        1. If dataset has priority labels with thresholds, check if threshold is met
+           - If yes, return that priority label
+           - Threshold is the minimum fraction of window with that label
         2. Otherwise, return majority label, excluding -1 (unwanted)
         3. If all labels are -1, return -1
         
         Args:
-            label_window: Array of labels in the window (already encoded)
-        
+            label_window: Array of encoded labels in the window
+            
         Returns:
             Single integer label for the window
         """
-        # Convert to string for priority label checking
-        label_window_str = np.array([str(int(l)) if isinstance(l, (int, float, np.integer, np.floating)) else str(l) 
-                                     for l in label_window])
+        window_size = len(label_window)
         
         # Check for priority labels first
         if self.priority_labels:
-            for priority_label in self.priority_labels:
-                if priority_label in label_window_str:
-                    # Priority label found - return its encoded value
-                    # Find the actual encoded value from the window
-                    for i, label_str in enumerate(label_window_str):
-                        if label_str == priority_label:
-                            return int(label_window[i])
+            for priority_label_str, threshold in self.priority_labels:
+                priority_label_int = int(priority_label_str)
+                
+                # Count occurrences of this priority label
+                count = np.sum(label_window == priority_label_int)
+                fraction = count / window_size if window_size > 0 else 0.0
+                
+                # Check if threshold is met
+                if fraction >= threshold:
+                    return priority_label_int
         
-        # No priority label - use majority voting, excluding -1 (unwanted)
+        # No priority label threshold met - use majority voting, excluding -1 (unwanted)
         valid_mask = label_window != -1
         if valid_mask.any():
             valid_labels = label_window[valid_mask]

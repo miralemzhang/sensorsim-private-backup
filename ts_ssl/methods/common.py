@@ -14,6 +14,7 @@ def build_datamodule(cfg: Dict[str, Any]) -> UnifiedDataModule:
         data_root=dcfg["data_root"],
         batch_size=dcfg.get("batch_size", 64),
         val_split=dcfg.get("val_split", 0.1),
+        train_subsample_ratio=dcfg.get("train_subsample_ratio", 1.0),
         num_workers=dcfg.get("num_workers", 8),
         pin_memory=dcfg.get("pin_memory", True),
         seed=dcfg.get("seed", 42),
