@@ -4,6 +4,8 @@ from __future__ import annotations
 import os
 from typing import Any, Dict
 
+from datetime import datetime
+
 # IMPORTANT: Use pytorch_lightning everywhere in this repo.
 # Do NOT mix with `lightning.pytorch` (it can cause runtime issues).
 try:
@@ -148,8 +150,6 @@ def build_experiment(cfg: Dict[str, Any]) -> Dict[str, Any]:
 def infer_run_name(cfg: dict) -> str:
     method = cfg.get("method", {}).get("name", "unknown")
 
-    # detect preset name from loaded config paths if you keep it,
-    # OR store it explicitly (recommended): cfg["preset_name"] = "medium"
     preset_name = cfg.get("preset_name", None)
 
     d = cfg.get("data", {})
@@ -180,4 +180,7 @@ def infer_run_name(cfg: dict) -> str:
     if seed is not None: parts.append(f"seed{seed}")
 
     name = "__".join(parts)
-    return name
+    
+    # Add timestamp
+    timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+    return f"{name}__{timestamp}"

@@ -14,6 +14,14 @@ run:
 
   # If true, we do a lightweight compatibility check and print a warning if mismatch detected.
   strict_ckpt_cfg_match: false
+finetune:
+  # one of: linear_probe | full_finetune
+  mode: linear_probe
+  # If null, defaults to eval_motion.linear_probe.{epochs,lr,weight_decay}
+  epochs: null
+  lr: null
+  weight_decay: null
+  max_grad_norm: 1.0
 
 optim:
   lr: 0.0002
@@ -25,6 +33,8 @@ data:
   parquet_columns: null
   batch_size: 64
   val_split: 0.1
+  # Fraction of training windows to keep (1.0 = use all). Useful for quick sweeps like 0.01 or 0.1.
+  train_subsample_ratio: 1.0
   num_workers: 1
   pin_memory: true
   seed: 42
