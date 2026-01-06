@@ -109,7 +109,7 @@ eval_motion:
   top_k_labels: null
   max_files_per_dataset: null
   max_windows: null
-  subsample_ratio: 0.5
+  subsample_ratio: null
   linear_probe:
     epochs: 1
     lr: 1.0e-3

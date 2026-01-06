@@ -323,7 +323,7 @@ def main() -> None:
         # Load module weights from checkpoint for embedding extraction
         # NOTE: user is responsible for matching cfg.method/model to the ckpt.
         # We keep strict=False to allow minor key differences; you can tighten later.
-        ckpt = torch.load(ckpt_path, map_location="cpu")
+        ckpt = torch.load(ckpt_path, map_location="cpu", weights_only=True)
         state = ckpt.get("state_dict", ckpt)
         missing, unexpected = module.load_state_dict(state, strict=False)
         if missing or unexpected:

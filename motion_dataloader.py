@@ -184,6 +184,21 @@ UNWANTED_LABELS = {
     'USC-HAD': [],  # keep all
 }
 
+TOP_K_LABELS = {
+    'daphnet_fog': None,       # 3 classes (freeze of gait detection)
+    'har70plus': 4,         # 7 classes
+    'harth': 7,             # 12 classes
+    'HHAR': None,              # 6 classes
+    'MHEALTHDATASET': None,    # 12 classes
+    'OpportunityUCIDataset': None,  # Many gesture classes, keep top 5
+    'PAMAP2_Dataset': None,    # 12 classes
+    'Recofit': 20,             # 73 classes, keep top 10
+    'SamosaTrainingDataset': 10,  # 28 classes, keep top 10
+    'USC-HAD': None,           # 12 classes
+    'wear_dataset': None,        # 18 classes, keep top 10
+    'wisdm': None,             # 18 classes
+}
+
 PRIORITY_LABELS = {
     'daphnet_fog': [('2', 0.05)],  # Freezing of gait
 }
@@ -293,26 +308,26 @@ DATASET_CONFIGS = {
         },
         placement_patterns=['chest', 'lankle', 'rarm'],
     ),
-    'OpportunityUCIDataset': DatasetConfig(
-        name='Opportunity',
-        format_type='standard',
-        has_separate_labels=True,
-        available_sensors=['accelerometer'],
-        sensor_patterns={'accelerometer': ['acc']},
-        placement_patterns=['BACK', 'HIP', 'LH', 'LUA', 'LWR', 'RH', 'RKN', 'RUA', 'RWR'],
-    ),
-    'PAMAP2_Dataset': DatasetConfig(
-        name='PAMAP2',
-        format_type='standard',
-        has_separate_labels=True,
-        available_sensors=['accelerometer', 'gyroscope', 'magnetometer'],
-        sensor_patterns={
-            'accelerometer': ['acc1', 'acc2'],
-            'gyroscope': ['gyro'],
-            'magnetometer': ['mag'],
-        },
-        placement_patterns=['ankle', 'chest', 'hand'],
-    ),
+    # 'OpportunityUCIDataset': DatasetConfig(
+    #     name='Opportunity',
+    #     format_type='standard',
+    #     has_separate_labels=True,
+    #     available_sensors=['accelerometer'],
+    #     sensor_patterns={'accelerometer': ['acc']},
+    #     placement_patterns=['BACK', 'HIP', 'LH', 'LUA', 'LWR', 'RH', 'RKN', 'RUA', 'RWR'],
+    # ),
+    # 'PAMAP2_Dataset': DatasetConfig(
+    #     name='PAMAP2',
+    #     format_type='standard',
+    #     has_separate_labels=True,
+    #     available_sensors=['accelerometer', 'gyroscope', 'magnetometer'],
+    #     sensor_patterns={
+    #         'accelerometer': ['acc1', 'acc2'],
+    #         'gyroscope': ['gyro'],
+    #         'magnetometer': ['mag'],
+    #     },
+    #     placement_patterns=['ankle', 'chest', 'hand'],
+    # ),
     'Recofit': DatasetConfig(
         name='Recofit',
         format_type='embedded_label',
@@ -337,26 +352,26 @@ DATASET_CONFIGS = {
     #     default_sensor='accelerometer',  # Default to accelerometer for matching
     #     label_type='single',  # Activity is from filename
     # ),
-    'USC-HAD': DatasetConfig(
-        name='USCHAD',
-        format_type='embedded_label',
-        has_separate_labels=False,
-        available_sensors=['accelerometer', 'gyroscope'],
-        sensor_patterns={
-            'accelerometer': ['Accelerometer'],
-            'gyroscope': ['Gyroscope'],
-        },
-        placement_patterns=['waist'],
-    ),
-    'wear_dataset': DatasetConfig(
-        name='WEAR',
-        format_type='standard',
-        has_separate_labels=True,
-        available_sensors=['accelerometer'],
-        sensor_patterns={'accelerometer': []},
-        default_sensor='accelerometer',
-        placement_patterns=['left_arm', 'right_arm', 'left_leg', 'right_leg'],
-    ),
+    # 'USC-HAD': DatasetConfig(
+    #     name='USCHAD',
+    #     format_type='embedded_label',
+    #     has_separate_labels=False,
+    #     available_sensors=['accelerometer', 'gyroscope'],
+    #     sensor_patterns={
+    #         'accelerometer': ['Accelerometer'],
+    #         'gyroscope': ['Gyroscope'],
+    #     },
+    #     placement_patterns=['waist'],
+    # ),
+    # 'wear_dataset': DatasetConfig(
+    #     name='WEAR',
+    #     format_type='standard',
+    #     has_separate_labels=True,
+    #     available_sensors=['accelerometer'],
+    #     sensor_patterns={'accelerometer': []},
+    #     default_sensor='accelerometer',
+    #     placement_patterns=['left_arm', 'right_arm', 'left_leg', 'right_leg'],
+    # ),
     'wisdm': DatasetConfig(
         name='WISDM',
         format_type='standard',
@@ -529,6 +544,33 @@ def get_label_file_for_data_file(data_file: str, dataset_name: str, processed_di
     
     return None
 
+def normalize_label_to_string(label) -> str:
+    """Convert any label type to consistent string for lookup.
+    
+    Handles: int, float, np.int*, np.float*, str
+    Always returns string representation that matches LABEL_FREQUENCIES format.
+    """
+    if pd.isna(label):
+        return 'nan'
+    
+    if isinstance(label, (int, np.integer)):
+        return str(int(label))
+    elif isinstance(label, (float, np.floating)):
+        # Check if it's actually an integer value
+        if label == int(label):
+            return str(int(label))
+        return str(label)
+    elif isinstance(label, str):
+        # Try to parse and normalize numeric strings
+        try:
+            val = float(label)
+            if val == int(val):
+                return str(int(val))
+            return label
+        except ValueError:
+            return label
+    else:
+        return str(label)
 
 # ============================================================================
 # Main Dataset Class
@@ -587,10 +629,9 @@ class MotionDataset(Dataset):
         axial_mode: Literal['triaxial', 'uniaxial'] = 'triaxial',
         placement: Optional[str] = None,
         label_column: Optional[str] = None,
-        top_k_labels: Optional[int] = None,
         preload: bool = False,
         mode: Literal['overlap', 'nonoverlap'] = 'nonoverlap',
-        return_majority_label: bool = False,
+        return_majority_label: bool = True,
         max_files_per_dataset: Optional[int] = None,  # NEW
         max_windows: Optional[int] = None,  # NEW
         subsample_ratio: Optional[float] = None,  # NEW
@@ -602,7 +643,6 @@ class MotionDataset(Dataset):
         self.axial_mode = axial_mode
         self.placement = placement
         self.label_column = label_column
-        self.top_k_labels = top_k_labels
         self.preload = preload
         self.mode = mode
         self.return_majority_label = return_majority_label
@@ -612,6 +652,7 @@ class MotionDataset(Dataset):
         
         # Store priority labels for this dataset
         self.priority_labels = PRIORITY_LABELS.get(dataset_name, [])
+        self.top_k_labels = TOP_K_LABELS.get(dataset_name, None)
 
         # Validate sampling rate
         if sampling_rate > 20.0:
@@ -649,9 +690,9 @@ class MotionDataset(Dataset):
         
         # Set up label encoding BEFORE building sample index
         # (needed for filtering unwanted labels)
-        if top_k_labels is not None and dataset_name in LABEL_FREQUENCIES:
+        if self.top_k_labels is not None and dataset_name in LABEL_FREQUENCIES:
             # Use top K labels + 'other' class (works for both string and integer labels)
-            self._setup_top_k_encoding(top_k_labels)
+            self._setup_top_k_encoding(self.top_k_labels)
         elif dataset_name in LABEL_ENCODERS:
             # String-labeled dataset: use full label encoding
             self.label_to_idx = LABEL_ENCODERS[dataset_name].copy()
@@ -678,24 +719,25 @@ class MotionDataset(Dataset):
     def _setup_top_k_encoding(self, k: int):
         """Set up label encoding using only top K most frequent labels.
         
-        All other labels (unwanted + unselected) are mapped to -1 and filtered out.
-        
-        Works for both string-labeled and integer-labeled datasets.
-        Labels in LABEL_FREQUENCIES are stored as strings for consistency.
+        FIXED: Properly handles label type normalization.
         """
         freq_list = LABEL_FREQUENCIES[self.dataset_name]
         
-        # Get unwanted labels for this dataset
+        # Get unwanted labels (already strings)
         unwanted = set(UNWANTED_LABELS.get(self.dataset_name, []))
         
-        # Filter out unwanted labels from top K selection
+        # Filter unwanted from frequency list
         freq_list_filtered = [l for l in freq_list if l not in unwanted]
         
         # Get top K labels
         top_k = freq_list_filtered[:k]
         
+        # Debug output
+        print(f"\n=== Top-K Label Setup for {self.dataset_name} ===")
+        print(f"Top {k} labels selected: {top_k}")
+        print(f"Unwanted labels: {unwanted}")
+        
         # Create encoding: top K labels get indices 0 to K-1
-        # Everything else (unwanted + unselected) will be mapped to -1
         self.label_to_idx = {}
         self.idx_to_label = {}
         
@@ -703,10 +745,14 @@ class MotionDataset(Dataset):
             self.label_to_idx[label] = i
             self.idx_to_label[i] = label
         
-        # Store the set of top K labels for fast lookup (as strings)
+        # Store for fast lookup
         self._top_k_set = set(top_k)
+        self._unwanted_set = unwanted
         
-        self.num_classes = k  # Only K classes, no 'other' class
+        self.num_classes = k
+        
+        print(f"Number of classes: {self.num_classes}")
+        print(f"Label encoding: {self.label_to_idx}")
     
     def _preload_all_samples(self):
         """Preload all recordings into memory for faster access during training.
@@ -940,51 +986,51 @@ class MotionDataset(Dataset):
         return samples
     
     def _build_sample_index(self):
-        """Build index for window sampling.
-        
-        FIXED ORDER:
-        1. Filter invalid windows (majority unwanted labels)
-        2. Apply max_windows limit
-        3. Apply subsample_ratio
-        """
+        """Build index for window sampling and track labels efficiently."""
         self.valid_windows = []
         self.valid_random_starts = []
         self.total_windows = 0
         self.total_windows_before_filter = 0
         
+        # Track labels if return_majority_label is True
+        window_labels_list = [] if self.return_majority_label else None
+        
         for sample_idx, sample in enumerate(self.samples):
-            # Compute exact number of non-overlapping windows
             resampled_length = int(sample['duration'] * self.sampling_rate)
             num_windows = resampled_length // self.window_size
             sample['num_windows'] = num_windows
             self.total_windows_before_filter += num_windows
             
-            # Load labels to check for unwanted (-1)
+            # Load labels
             _, encoded_labels = self._get_sample_data(sample_idx)
+            
             if encoded_labels is not None:
-                # Resample labels to target rate if needed
+                # Resample to target rate
                 if len(encoded_labels) != resampled_length:
                     indices = np.linspace(0, len(encoded_labels) - 1, resampled_length).astype(int)
                     encoded_labels = encoded_labels[indices]
                 
-                # Pre-compute cumulative sum of -1 labels for efficient window checking
+                # Pre-compute for efficient checking
                 is_unwanted = (encoded_labels == -1).astype(np.int32)
                 cumsum = np.concatenate([[0], np.cumsum(is_unwanted)])
                 threshold = self.window_size // 4
                 
-                # STEP 1: Filter invalid windows - check non-overlapping windows
-                valid_count = 0
+                # Check non-overlapping windows
                 for window_offset in range(num_windows):
                     start = window_offset * self.window_size
                     end = start + self.window_size
                     num_unwanted = cumsum[end] - cumsum[start]
+                    
                     if num_unwanted <= threshold:
                         self.valid_windows.append((sample_idx, window_offset))
-                        valid_count += 1
+                        
+                        # Compute and store window label if needed
+                        if window_labels_list is not None:
+                            label_window = encoded_labels[start:end]
+                            window_label = self._get_window_label(label_window)
+                            window_labels_list.append(window_label)
                 
-                sample['valid_windows'] = valid_count
-                
-                # Check all possible start positions for get_random_window (stride=1)
+                # Handle random starts for overlap mode
                 max_start = resampled_length - self.window_size
                 if max_start > 0:
                     all_starts = np.arange(max_start + 1)
@@ -995,36 +1041,53 @@ class MotionDataset(Dataset):
                     
                     for start in valid_starts:
                         self.valid_random_starts.append((sample_idx, int(start)))
-                    
-                    sample['valid_random_starts'] = len(valid_starts)
-                else:
-                    sample['valid_random_starts'] = 0
             else:
                 # No labels - keep all windows
                 for window_offset in range(num_windows):
                     self.valid_windows.append((sample_idx, window_offset))
-                sample['valid_windows'] = num_windows
+                    if window_labels_list is not None:
+                        window_labels_list.append(0)  # Dummy label
                 
                 max_start = resampled_length - self.window_size
                 if max_start > 0:
                     for start in range(max_start + 1):
                         self.valid_random_starts.append((sample_idx, start))
-                    sample['valid_random_starts'] = max_start + 1
-                else:
-                    sample['valid_random_starts'] = 0
         
-        # Report filtering stats BEFORE applying size limits
+        # Convert to numpy array for fast access
+        if window_labels_list is not None:
+            self.window_labels = np.array(window_labels_list, dtype=np.int64)
+            
+            # Compute label distribution
+            valid_labels = self.window_labels[self.window_labels != -1]
+            unique, counts = np.unique(valid_labels, return_counts=True)
+            self.label_distribution = dict(zip(unique.tolist(), counts.tolist()))
+            
+            print(f"\n{'='*60}")
+            print(f"Label Distribution in Valid Windows")
+            print(f"{'='*60}")
+            for lbl in sorted(self.label_distribution.keys()):
+                if hasattr(self, 'idx_to_label') and self.idx_to_label:
+                    label_name = self.idx_to_label.get(lbl, f"Label_{lbl}")
+                    print(f"  {lbl} ({label_name}): {self.label_distribution[lbl]:,} windows")
+                else:
+                    print(f"  {lbl}: {self.label_distribution[lbl]:,} windows")
+            print(f"{'='*60}\n")
+        
+        # Report filtering stats
         windows_after_filter = len(self.valid_windows)
         if self.total_windows_before_filter > 0:
             drop_rate = 1.0 - windows_after_filter / self.total_windows_before_filter
-            if drop_rate > 0:
-                print(f"  Filtered {self.total_windows_before_filter - windows_after_filter} windows "
-                    f"({drop_rate*100:.1f}%) with majority unwanted labels")
+            print(f"\n=== Window Filtering Stats ===")
+            print(f"Windows before filtering: {self.total_windows_before_filter:,}")
+            print(f"Windows after filtering: {windows_after_filter:,}")
+            print(f"Dropped: {self.total_windows_before_filter - windows_after_filter:,} ({drop_rate*100:.1f}%)")
         
         # STEP 2: Apply max_windows limit (hard cap on total windows)
         if self.max_windows is not None and len(self.valid_windows) > self.max_windows:
             print(f"  Limiting to {self.max_windows} windows (from {len(self.valid_windows)} valid)")
             self.valid_windows = self.valid_windows[:self.max_windows]
+            if window_labels_list is not None:
+                self.window_labels = self.window_labels[:self.max_windows]
             # Also limit random starts proportionally
             if len(self.valid_random_starts) > 0:
                 ratio = self.max_windows / windows_after_filter
@@ -1042,6 +1105,9 @@ class MotionDataset(Dataset):
             indices = list(range(len(self.valid_windows)))
             random.shuffle(indices)
             self.valid_windows = [self.valid_windows[i] for i in indices[:n_keep]]
+
+            if window_labels_list is not None:
+                self.window_labels = self.window_labels[indices[:n_keep]]
             
             # Also subsample random starts
             if len(self.valid_random_starts) > 0:
@@ -1062,9 +1128,9 @@ class MotionDataset(Dataset):
     
     def __len__(self) -> int:
         if self.mode == 'overlap':
-            return self.total_random_positions
+            return len(self.valid_random_starts)
         else:
-            return self.total_windows
+            return len(self.valid_windows)
     
     def _find_sample_for_index(self, idx: int) -> Tuple[int, int]:
         """Find which sample and window offset for a given index.
@@ -1116,7 +1182,10 @@ class MotionDataset(Dataset):
         return labels[indices]
     
     def _load_sample_data(self, sample: Dict) -> Tuple[np.ndarray, np.ndarray]:
-        """Load and process data for a sample."""
+        """Load and process data for a sample.
+        
+        FIXED: Only encode labels ONCE at the very end.
+        """
         all_channels = []
         labels = None
         
@@ -1146,7 +1215,7 @@ class MotionDataset(Dataset):
                 df = pd.read_parquet(filepath)
                 data = df[['x', 'y', 'z']].values
                 if labels is None:
-                    labels = df['label'].values
+                    labels = df['label'].values  # RAW labels, not encoded yet
             else:
                 df = pd.read_parquet(filepath)
                 if 'x' in df.columns:
@@ -1164,7 +1233,7 @@ class MotionDataset(Dataset):
             else:
                 all_channels.append(data)
         
-        # Truncate all channels to the same length (minimum across all sensors)
+        # Truncate all channels to same length
         min_len = min(ch.shape[0] for ch in all_channels)
         all_channels = [ch[:min_len] for ch in all_channels]
         
@@ -1196,11 +1265,8 @@ class MotionDataset(Dataset):
         
         # Handle SAMoSA labels from filename
         if labels is None and self.config.format_type == 'samosa_imu':
-            # Extract activity from filename
             filename = list(sample['files'].values())[0]['filename']
-            # Parse: SAMoSA_P007_Kitchen_Wiping_with_rag_03_imu_20Hz_19.35s.parquet
             parts = filename.split('_')
-            # Activity is between P### and _##_imu
             activity_parts = []
             started = False
             for p in parts:
@@ -1216,88 +1282,81 @@ class MotionDataset(Dataset):
         
         # If still no labels, create dummy labels
         if labels is None:
-            labels = np.zeros(len(signal))
+            labels = np.zeros(len(signal), dtype=np.int64)
         
-        # Ensure labels match signal length
+        # Ensure labels match signal length BEFORE encoding
         if len(labels) != len(signal):
-            # Truncate or extend
             if len(labels) > len(signal):
                 labels = labels[:len(signal)]
             else:
                 # Extend with last value
+                last_val = labels[-1] if len(labels) > 0 else 0
                 labels = np.concatenate([
                     labels,
-                    np.full(len(signal) - len(labels), labels[-1] if len(labels) > 0 else 0)
+                    np.full(len(signal) - len(labels), last_val)
                 ])
         
-        # Apply label encoding for non-integer label datasets
-        if self.label_to_idx is not None:
-            labels = self._encode_labels(labels)
-
-        # If still no labels, create dummy labels
-        if labels is None:
-            labels = np.zeros(len(signal))
-        
-        # Ensure labels match signal length
-        if len(labels) != len(signal):
-            if len(labels) > len(signal):
-                labels = labels[:len(signal)]
-            else:
-                labels = np.concatenate([
-                    labels,
-                    np.full(len(signal) - len(labels), labels[-1] if len(labels) > 0 else 0)
-                ])
-        
+        # ===== ENCODE LABELS ONLY ONCE, AT THE END =====
         labels = self._encode_labels(labels)
         
         return signal, labels
     
     def _encode_labels(self, labels: np.ndarray) -> np.ndarray:
-        """Encode labels to integers using the label encoder.
+        """Encode labels to integers with FIXED type handling.
         
-        FIXED: Properly handles both string and integer labels.
-        Unwanted labels are mapped to -1 for filtering.
+        Returns:
+            Array of integer labels where:
+            - Valid labels: 0 to num_classes-1
+            - Invalid labels (unwanted/not in top-k): -1
         """
         encoded = np.zeros(len(labels), dtype=np.int64)
         
-        # Get unwanted labels for this dataset (all stored as strings)
+        # Get unwanted labels (already as strings)
         unwanted = set(UNWANTED_LABELS.get(self.dataset_name, []))
         
-        # Check if using top_k mode
+        # Top K mode
         if self.top_k_labels is not None and hasattr(self, '_top_k_set'):
-            # Top K mode: only top K labels get valid indices, everything else → -1
             for i, label in enumerate(labels):
-                # Convert to string for lookup (LABEL_FREQUENCIES uses strings)
-                label_str = str(int(label)) if isinstance(label, (int, float, np.integer, np.floating)) else str(label)
-                if label_str in self._top_k_set:
+                # CRITICAL: Normalize label to string
+                label_str = normalize_label_to_string(label)
+                
+                # Check unwanted first
+                if label_str in unwanted:
+                    encoded[i] = -1
+                # Then check if in top-K
+                elif label_str in self._top_k_set:
                     encoded[i] = self.label_to_idx[label_str]
                 else:
-                    # Not in top K (includes unwanted + unselected) → -1
+                    # Not in top-K and not unwanted -> still filter as -1
                     encoded[i] = -1
+        
+        # Full encoding mode (with label encoder)
         elif self.label_to_idx is not None:
-            # String-labeled dataset: use full label encoder
             for i, label in enumerate(labels):
-                label_str = str(label)
-                # Check if unwanted first
+                label_str = normalize_label_to_string(label)
+                
+                # Check unwanted first
                 if label_str in unwanted:
                     encoded[i] = -1
                 elif label_str in self.label_to_idx:
                     encoded[i] = self.label_to_idx[label_str]
                 else:
-                    # Unknown label - also treat as unwanted
+                    # Unknown label -> treat as unwanted
                     encoded[i] = -1
+        
+        # Integer-labeled dataset without encoder
         else:
-            # Integer-labeled dataset without encoder
-            # FIXED: Properly convert labels to strings for comparison
             for i, label in enumerate(labels):
-                # Convert label to string for comparison with unwanted
-                label_str = str(int(label)) if isinstance(label, (int, float, np.integer, np.floating)) else str(label)
+                label_str = normalize_label_to_string(label)
                 
                 if label_str in unwanted:
                     encoded[i] = -1
                 else:
-                    # Keep original integer label
-                    encoded[i] = int(label)
+                    # Keep original integer value
+                    try:
+                        encoded[i] = int(float(label))
+                    except (ValueError, TypeError):
+                        encoded[i] = -1
         
         return encoded
     
@@ -1396,22 +1455,18 @@ class MotionDataset(Dataset):
             return -1
         
     def get_all_labels(self) -> np.ndarray:
-        """Efficiently get all labels without loading full samples.
+        """Get all window labels efficiently.
         
-        Returns array of labels corresponding to each window in the dataset.
+        Returns array of labels corresponding to each window.
         Only works when return_majority_label=True.
-        
-        FIXED: Uses the new _get_window_label method for consistency.
         """
         if not self.return_majority_label:
             raise ValueError("get_all_labels() only works with return_majority_label=True")
         
-        labels = []
-        for idx in range(len(self)):
-            _, label = self[idx]
-            labels.append(int(label))
+        if self.window_labels is None:
+            raise RuntimeError("Window labels not computed during initialization")
         
-        return np.array(labels, dtype=np.int64)
+        return self.window_labels
 
 def create_motion_dataloader(
     data_root: str,
@@ -1423,13 +1478,12 @@ def create_motion_dataloader(
     axial_mode: Literal['triaxial', 'uniaxial'] = 'triaxial',
     placement: Optional[str] = None,
     label_column: Optional[str] = None,
-    top_k_labels: Optional[int] = None,
     preload: bool = False,
     mode: Literal['overlap', 'nonoverlap'] = 'nonoverlap',
-    return_majority_label: bool = False,
-    max_files_per_dataset: Optional[int] = None,  # NEW
-    max_windows: Optional[int] = None,  # NEW
-    subsample_ratio: Optional[float] = None,  # NEW
+    return_majority_label: bool = True,
+    max_files_per_dataset: Optional[int] = None,
+    max_windows: Optional[int] = None,
+    subsample_ratio: Optional[float] = None,
     shuffle: bool = True,
     num_workers: int = 0,
     **kwargs
@@ -1447,7 +1501,6 @@ def create_motion_dataloader(
         axial_mode: 'triaxial' or 'uniaxial'
         placement: Body placement filter
         label_column: Label column name
-        top_k_labels: Keep only top K most frequent labels, map rest to 'other'
         preload: If True, load all recordings into memory at initialization
         mode: 'nonoverlap' for evaluation (non-overlapping windows),
               'overlap' for training (stride=1, naturally duration-weighted)
@@ -1471,13 +1524,12 @@ def create_motion_dataloader(
         axial_mode=axial_mode,
         placement=placement,
         label_column=label_column,
-        top_k_labels=top_k_labels,
         mode=mode,
         preload=preload,
         return_majority_label=return_majority_label,
-        max_files_per_dataset=max_files_per_dataset,  # NEW
-        max_windows=max_windows,  # NEW
-        subsample_ratio=subsample_ratio,  # NEW
+        max_files_per_dataset=max_files_per_dataset,
+        max_windows=max_windows,
+        subsample_ratio=subsample_ratio,
     )
     
     return DataLoader(
@@ -1518,7 +1570,7 @@ if __name__ == '__main__':
     data_root = '/scratch/besp/shared_data/MotionFM_full_data'
     
     print("Available datasets:", list_available_datasets())
-    
+
     # Test with DaphnetFOG
     print("\n=== Testing DaphnetFOG ===")
     try:
@@ -1582,20 +1634,3 @@ if __name__ == '__main__':
             print(f"Label shape: {label.shape}")
     except Exception as e:
         print(f"Error: {e}")
-
-# Add this method to help with linear probe label collection
-def get_all_labels(self) -> np.ndarray:
-    """Efficiently get all labels without loading full samples.
-    
-    Returns array of labels corresponding to each window in the dataset.
-    Only works when return_majority_label=True.
-    """
-    if not self.return_majority_label:
-        raise ValueError("get_all_labels() only works with return_majority_label=True")
-    
-    labels = []
-    for idx in range(len(self)):
-        _, label = self[idx]
-        labels.append(int(label))
-    
-    return np.array(labels, dtype=np.int64)
