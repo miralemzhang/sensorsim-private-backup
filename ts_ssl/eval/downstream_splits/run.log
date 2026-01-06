@@ -1,0 +1,53 @@
+/u/sarahhjiang/miniforge/envs/melp_env/lib/python3.10/site-packages/torch/cuda/__init__.py:61: FutureWarning: The pynvml package is deprecated. Please install nvidia-ml-py instead. If you did not install pynvml directly, please report this to the maintainers of the package that installed pynvml for you.
+  import pynvml  # type: ignore[import]
+
+=== daphnet_fog ===
+  Filtered 552 windows (37.5%) with majority unwanted labels
+  Final dataset size: 921 windows
+  Wrote outputs/motion_splits_all_ycap_20260105_163535/daphnet_fog_label_distribution.png
+
+=== har70plus ===
+  Final dataset size: 1490 windows
+  Wrote outputs/motion_splits_all_ycap_20260105_163535/har70plus_label_distribution.png
+
+=== harth ===
+  Final dataset size: 4288 windows
+  Wrote outputs/motion_splits_all_ycap_20260105_163535/harth_label_distribution.png
+
+=== HHAR ===
+  Filtered 686 windows (13.8%) with majority unwanted labels
+  Final dataset size: 4276 windows
+  Wrote outputs/motion_splits_all_ycap_20260105_163535/HHAR_label_distribution.png
+
+=== MHEALTHDATASET ===
+  Filtered 828 windows (69.2%) with majority unwanted labels
+  Final dataset size: 369 windows
+  Wrote outputs/motion_splits_all_ycap_20260105_163535/MHEALTHDATASET_label_distribution.png
+
+=== OpportunityUCIDataset ===
+  Filtered 648 windows (15.3%) with majority unwanted labels
+  Final dataset size: 3582 windows
+  Wrote outputs/motion_splits_all_ycap_20260105_163535/OpportunityUCIDataset_label_distribution.png
+
+=== PAMAP2_Dataset ===
+  Filtered 582 windows (20.4%) with majority unwanted labels
+  Final dataset size: 2268 windows
+  Wrote outputs/motion_splits_all_ycap_20260105_163535/PAMAP2_Dataset_label_distribution.png
+
+=== Recofit ===
+  Filtered 2317 windows (49.2%) with majority unwanted labels
+  Final dataset size: 2388 windows
+  Wrote outputs/motion_splits_all_ycap_20260105_163535/Recofit_label_distribution.png
+
+=== USC-HAD ===
+  Final dataset size: 55 windows
+  Wrote outputs/motion_splits_all_ycap_20260105_163535/USC-HAD_label_distribution.png
+
+=== wear_dataset ===
+  Filtered 1684 windows (36.8%) with majority unwanted labels
+  Final dataset size: 2892 windows
+  Wrote outputs/motion_splits_all_ycap_20260105_163535/wear_dataset_label_distribution.png
+
+=== wisdm ===
+  Final dataset size: 3655 windows
+  Wrote outputs/motion_splits_all_ycap_20260105_163535/wisdm_label_distribution.png
