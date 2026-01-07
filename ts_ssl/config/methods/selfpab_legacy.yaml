@@ -1,0 +1,26 @@
+# Configuration for loading legacy SelfPAB checkpoints (from SelfPAB_2 codebase)
+#
+# This config matches the architecture and STFT parameters used during pretraining
+# with the SelfPAB_2/params/selfpab_final_4gpu_24workers configuration.
+
+method:
+  name: selfpab_legacy
+  params:
+    # STFT parameters (must match training config)
+    stft_n_fft: 64
+    stft_hop_length: 8
+    stft_center: false
+    phase: false
+
+    # Architecture parameters (from checkpoint hyper_parameters)
+    input_dim: 99          # 3 channels * 33 freq_bins (n_fft/2 + 1)
+    d_model: 512
+    nhead: 8
+    dim_feedforward: 1024
+    n_encoder_layers: 4
+    dropout: 0.1
+    output_dim: 99         # Same as input_dim for reconstruction
+
+model:
+  name: legacy_transformer
+  params: {}
