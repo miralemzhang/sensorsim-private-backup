@@ -126,40 +126,33 @@ def _stratified_split(labels: np.ndarray, seed: int, train_frac: float, val_frac
     return train_idx.tolist(), val_idx.tolist(), test_idx.tolist()
 
 
-@torch.no_grad()
-def _encode_dataset(module: Any, dl: DataLoader, device: torch.device) -> Tuple[torch.Tensor, torch.Tensor]:
-    """Encode dataset with memory-efficient batching."""
+@torch.inference_mode()
+def _encode_dataset(module, dl, device):
     module.eval()
-    Z, Y = [], []
-    
-    for batch_idx, batch in tqdm(enumerate(dl), total=len(dl)):
-        if isinstance(batch, (tuple, list)):
-            x, y = batch[0], batch[1]
-        else:
-            raise ValueError("Expected (x,y) batches from MotionDataset")
-        
-        x = x.to(device, non_blocking=True).float()
-        
-        # Encode in smaller chunks if batch is large
-        if x.shape[0] > 512:
-            z_chunks = []
-            for i in range(0, x.shape[0], 512):
-                x_chunk = x[i:i+512]
-                z_chunk = module.encode(x_chunk)
-                z_chunks.append(z_chunk.detach().cpu())
-            z = torch.cat(z_chunks, dim=0)
-        else:
+    Z_chunks = []
+    Y_chunks = []
+
+    use_amp = (device.type == "cuda")
+    for batch in tqdm(dl, total=len(dl)):
+        x, y = batch[0], batch[1]
+
+        # Cast on CPU if possible to avoid GPU-side conversion cost
+        if x.dtype != torch.float32:
+            x = x.float()
+
+        x = x.to(device, non_blocking=True)
+
+        with torch.cuda.amp.autocast(enabled=use_amp):
             z = module.encode(x)
-            z = z.detach().cpu()
-        
-        Z.append(z)
-        Y.append(y.detach().cpu() if torch.is_tensor(y) else torch.tensor(y))
-        
-        # Periodic cleanup
-        if batch_idx % 10 == 0:
-            torch.cuda.empty_cache()
-    
-    return torch.cat(Z, dim=0), torch.cat(Y, dim=0)
+
+        Z_chunks.append(z)  # keep on GPU
+        Y_chunks.append(y if torch.is_tensor(y) else torch.tensor(y))
+
+    Z = torch.cat(Z_chunks, dim=0)
+    Y = torch.cat([t if torch.is_tensor(t) else torch.tensor(t) for t in Y_chunks], dim=0)
+
+    # one copy at the end
+    return Z.detach().cpu(), Y.detach().cpu()
 
 
 def _fit_linear_head(

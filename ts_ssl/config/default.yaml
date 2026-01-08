@@ -101,7 +101,7 @@ eval_motion:
   sampling_rate: null     # defaults to data.hz
   window_sec: null        # defaults to data.window_sec
   mode: nonoverlap
-  preload: false
+  preload: true
   return_majority_label: true
   sensor_types: accelerometer
   placement: null
@@ -111,12 +111,12 @@ eval_motion:
   max_windows: null
   subsample_ratio: null
   linear_probe:
-    epochs: 1
+    epochs: 1000
     lr: 1.0e-3
     weight_decay: 0.0
     seed: 0
     train_frac: 0.7
     val_frac: 0.15
-    batch_size: 16
-    num_workers: 1
+    batch_size: 256
+    num_workers: 4
     pin_memory: true
