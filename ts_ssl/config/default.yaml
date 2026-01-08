@@ -28,7 +28,13 @@ optim:
   lr: 0.0002
   weight_decay: 0.04
 data:
-  data_root: /work/hdd/besp/shared_data/NHANES/patient_data_final
+  data_root: /work/hdd/besp/shared_data/NHANES/patient_data_final,/work/hdd/besp/shared_data/NHANES_v2/patient_data_final
+  # Optional: patient-level split CSV (prevents OOM on huge corpora by avoiding window-level random_split).
+  # Format: columns [patient_id, split] with split in {train,val}.
+  split_csv: null
+  # When split_csv is set, train/val are taken from the CSV and patient-level samplers are used.
+  patient_shuffle: true
+  patient_shuffle_seed: 0
   file_extension: .parquet
   input_format: CT
   parquet_columns: null
@@ -60,6 +66,9 @@ trainer:
   strategy: auto
   precision: 32-true
   max_epochs: 5
+  # Set false when using custom samplers (e.g., data.split_csv) to prevent Lightning
+  # from wrapping with DistributedSampler (which can OOM on huge datasets).
+  use_distributed_sampler: true
   log_every_n_steps: 50
   enable_progress_bar: true
   enable_model_summary: true
@@ -81,7 +90,7 @@ checkpointing:
   train_time_interval: null
   # Filename template (Lightning supports formatting tokens)
   # We'll also create a symlink/copy "best.ckpt" for convenience.
-  filename: "epoch={epoch:04d}-step={step}-val={val_loss:.4f}"
+  filename: "epoch={epoch:04d}-step={step}"
   # Optional additional retention controls
   save_on_train_epoch_end: false
 logging:

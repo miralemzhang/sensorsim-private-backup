@@ -12,6 +12,7 @@ def build_datamodule(cfg: Dict[str, Any]) -> UnifiedDataModule:
 
     return UnifiedDataModule(
         data_root=dcfg["data_root"],
+        split_csv=dcfg.get("split_csv", None),
         batch_size=dcfg.get("batch_size", 64),
         val_split=dcfg.get("val_split", 0.1),
         train_subsample_ratio=dcfg.get("train_subsample_ratio", 1.0),
@@ -34,4 +35,6 @@ def build_datamodule(cfg: Dict[str, Any]) -> UnifiedDataModule:
         axes=dcfg.get("axes", 3),
         axis_reduce=dcfg.get("axis_reduce", "l2"),
         return_id=return_id,
+        patient_shuffle=dcfg.get("patient_shuffle", True),
+        patient_shuffle_seed=dcfg.get("patient_shuffle_seed", dcfg.get("seed", 42)),
     )

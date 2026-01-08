@@ -28,3 +28,8 @@ wandb/
 checkpoints/
 outputs/
 **/checkpoints/
+shell_scripts/
+
+
+# test runs
+**/smoke_pipeline.py

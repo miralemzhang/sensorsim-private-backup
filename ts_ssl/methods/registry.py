@@ -43,21 +43,39 @@ def build_trainer(cfg: Dict[str, Any]) -> pl.Trainer:
         ckpt_dir = os.path.join(run_dir, "checkpoints")
         log_dir  = os.path.join(run_dir, "logs")
 
+        # Create the directories up-front so users can immediately see where outputs go.
+        # (Lightning will also create them on first write.)
+        os.makedirs(ckpt_dir, exist_ok=True)
+        os.makedirs(log_dir, exist_ok=True)
+
+        every_n_train_steps = ckpt_cfg.get("every_n_train_steps", None)
+
         monitor = ckpt_cfg.get("monitor", "val/loss")
         mode = ckpt_cfg.get("mode", "min")
         if cfg.get("data", {}).get("val_split", 0.1) in (0, 0.0, None):
             monitor = "train/loss"
             mode = "min"
 
+        # If we're checkpointing during training (long epochs), default to a train metric.
+        # Otherwise, step-based checkpointing can be skipped if val metrics never appear.
+        if every_n_train_steps not in (None, 0) and isinstance(monitor, str) and monitor.startswith("val"):
+            monitor = "train/loss"
+            mode = "min"
+
+        filename = ckpt_cfg.get("filename", "epoch={epoch:04d}-step={step}")
+        # When checkpointing during training, avoid templates requiring val metrics.
+        if every_n_train_steps not in (None, 0) and isinstance(filename, str) and "val" in filename:
+            filename = "epoch={epoch:04d}-step={step}"
+
         checkpoint_cb = ModelCheckpoint(
             dirpath=ckpt_dir,
             monitor=monitor,
             mode=mode,
-            filename=ckpt_cfg.get("filename", "epoch={epoch:04d}-step={step}-val={val/loss:.4f}"),
+            filename=filename,
             save_top_k=int(ckpt_cfg.get("save_top_k", 1)),
             save_last=bool(ckpt_cfg.get("save_last", True)),
             every_n_epochs=ckpt_cfg.get("every_n_epochs", 1),
-            every_n_train_steps=ckpt_cfg.get("every_n_train_steps", None),
+            every_n_train_steps=every_n_train_steps,
             train_time_interval=ckpt_cfg.get("train_time_interval", None),
             save_on_train_epoch_end=bool(ckpt_cfg.get("save_on_train_epoch_end", False)),
         )

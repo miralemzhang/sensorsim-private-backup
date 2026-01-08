@@ -32,7 +32,6 @@ except ImportError as e:  # pragma: no cover
 
 from ts_ssl.methods.registry import build_experiment
 from ts_ssl.utils.params import count_parameters
-from ts_ssl.eval.motion_linear_probe import run_motion_linear_probe
 
 
 def _pick_ckpt_from_callbacks(trainer: pl.Trainer, pick: str = "best") -> str | None:
@@ -309,6 +308,14 @@ def main() -> None:
     # Stage: FINETUNE/TEST (MotionFM linear probe)
     # --------------------
     if stage in {"finetune", "both"}:
+        try:
+            from ts_ssl.eval.motion_linear_probe import run_motion_linear_probe
+        except ModuleNotFoundError as e:
+            raise ModuleNotFoundError(
+                "Motion linear probe requires scikit-learn. Install it with `python -m pip install scikit-learn` "
+                "in the same environment, or run with `run.stage=pretrain` to skip evaluation."
+            ) from e
+
         ckpt_path = _resolve_ckpt_path(cfg, trainer=pretrain_trainer if stage == "both" else None)
         _warn_if_ckpt_missing(ckpt_path)
 
