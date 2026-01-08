@@ -166,6 +166,26 @@ LABEL_DECODERS = {
     for dataset, encoder in LABEL_ENCODERS.items()
 }
 
+# Corrupted or problematic files to exclude from loading
+# Format: dataset_name -> list of filenames (exact match)
+# These files will be automatically excluded during sample discovery
+# Add files here that have NaN values, corrupted data, or other issues
+CORRUPTED_FILES = {
+    'wear_dataset': [
+        'WEAR_S10_left_arm_20Hz_3985.00s.parquet',  # Has NaN values in triaxial channels
+    ],
+    'daphnet_fog': [],
+    'har70plus': [],
+    'harth': [],
+    'HHAR': [],
+    'MHEALTHDATASET': [],
+    'OpportunityUCIDataset': [],
+    'PAMAP2_Dataset': [],
+    'wisdm': [],
+    'Recofit': [],
+    # Add more datasets and files as needed
+}
+
 # Unwanted labels for each dataset - these get mapped to -1 and windows with
 # majority -1 are dropped during iteration. Raw label values (as strings).
 UNWANTED_LABELS = {
@@ -363,15 +383,15 @@ DATASET_CONFIGS = {
     #     },
     #     placement_patterns=['waist'],
     # ),
-    # 'wear_dataset': DatasetConfig(
-    #     name='WEAR',
-    #     format_type='standard',
-    #     has_separate_labels=True,
-    #     available_sensors=['accelerometer'],
-    #     sensor_patterns={'accelerometer': []},
-    #     default_sensor='accelerometer',
-    #     placement_patterns=['left_arm', 'right_arm', 'left_leg', 'right_leg'],
-    # ),
+    'wear_dataset': DatasetConfig(
+        name='WEAR',
+        format_type='standard',
+        has_separate_labels=True,
+        available_sensors=['accelerometer'],
+        sensor_patterns={'accelerometer': []},
+        default_sensor='accelerometer',
+        placement_patterns=['left_arm', 'right_arm', 'left_leg', 'right_leg'],
+    ),
     'wisdm': DatasetConfig(
         name='WISDM',
         format_type='standard',
@@ -629,9 +649,11 @@ class MotionDataset(Dataset):
         axial_mode: Literal['triaxial', 'uniaxial'] = 'triaxial',
         placement: Optional[str] = None,
         label_column: Optional[str] = None,
+        top_k_labels: Optional[int] = None,
         preload: bool = False,
         mode: Literal['overlap', 'nonoverlap'] = 'nonoverlap',
         return_majority_label: bool = True,
+        max_unwanted_frac: float = 0.5,
         max_files_per_dataset: Optional[int] = None,  # NEW
         max_windows: Optional[int] = None,  # NEW
         subsample_ratio: Optional[float] = None,  # NEW
@@ -646,13 +668,18 @@ class MotionDataset(Dataset):
         self.preload = preload
         self.mode = mode
         self.return_majority_label = return_majority_label
+        self.max_unwanted_frac = float(max_unwanted_frac)
         self.max_files_per_dataset = max_files_per_dataset
         self.max_windows = max_windows
         self.subsample_ratio = subsample_ratio
         
         # Store priority labels for this dataset
         self.priority_labels = PRIORITY_LABELS.get(dataset_name, [])
-        self.top_k_labels = TOP_K_LABELS.get(dataset_name, None)
+        # Allow callers (e.g. eval/baselines) to override top_k_labels.
+        self.top_k_labels = TOP_K_LABELS.get(dataset_name, None) if top_k_labels is None else int(top_k_labels)
+
+        if not (0.0 <= self.max_unwanted_frac <= 1.0):
+            raise ValueError(f"max_unwanted_frac must be in [0,1], got {self.max_unwanted_frac}")
 
         # Validate sampling rate
         if sampling_rate > 20.0:
@@ -825,6 +852,18 @@ class MotionDataset(Dataset):
         else:
             # Filter out label files
             data_files = [f for f in all_files if 'labels' not in f.lower()]
+        
+        # Get list of corrupted files to exclude
+        corrupted_files = set(CORRUPTED_FILES.get(self.dataset_name, []))
+        excluded_count = 0
+        
+        # Filter out corrupted files
+        original_count = len(data_files)
+        data_files = [f for f in data_files if f not in corrupted_files]
+        excluded_count = original_count - len(data_files)
+        
+        if excluded_count > 0:
+            print(f"  Excluding {excluded_count} known corrupted file(s) from {self.dataset_name}")
         
         # Group files by subject
         subject_files = {}
@@ -1013,7 +1052,7 @@ class MotionDataset(Dataset):
                 # Pre-compute for efficient checking
                 is_unwanted = (encoded_labels == -1).astype(np.int32)
                 cumsum = np.concatenate([[0], np.cumsum(is_unwanted)])
-                threshold = self.window_size // 4
+                threshold = int(self.window_size * self.max_unwanted_frac)
                 
                 # Check non-overlapping windows
                 for window_offset in range(num_windows):
@@ -1478,9 +1517,11 @@ def create_motion_dataloader(
     axial_mode: Literal['triaxial', 'uniaxial'] = 'triaxial',
     placement: Optional[str] = None,
     label_column: Optional[str] = None,
+    top_k_labels: Optional[int] = None,
     preload: bool = False,
     mode: Literal['overlap', 'nonoverlap'] = 'nonoverlap',
     return_majority_label: bool = True,
+    max_unwanted_frac: float = 0.5,
     max_files_per_dataset: Optional[int] = None,
     max_windows: Optional[int] = None,
     subsample_ratio: Optional[float] = None,
@@ -1524,9 +1565,11 @@ def create_motion_dataloader(
         axial_mode=axial_mode,
         placement=placement,
         label_column=label_column,
+        top_k_labels=top_k_labels,
         mode=mode,
         preload=preload,
         return_majority_label=return_majority_label,
+        max_unwanted_frac=max_unwanted_frac,
         max_files_per_dataset=max_files_per_dataset,
         max_windows=max_windows,
         subsample_ratio=subsample_ratio,
@@ -1539,6 +1582,100 @@ def create_motion_dataloader(
         num_workers=num_workers,
         **kwargs
     )
+
+
+
+# =========================================================================
+# Frozen split JSON utilities (downstream evaluation)
+#
+# Split files store train/val/test indices into MotionDataset's window list.
+# For correctness, the MotionDataset instance must be constructed with the
+# same indexing-related knobs used when generating the split.
+# =========================================================================
+
+def load_frozen_split_payload(split_path: Union[str, "os.PathLike[str]"]) -> Dict:
+    """Load a frozen split JSON payload from disk."""
+    import json
+    from pathlib import Path
+
+    p = Path(split_path)
+    with p.open("r", encoding="utf-8") as f:
+        payload = json.load(f)
+    if not isinstance(payload, dict) or "splits" not in payload:
+        raise ValueError(f"Invalid split JSON (expected object with 'splits'): {p}")
+    if not isinstance(payload.get("splits"), dict):
+        raise ValueError(f"Invalid split JSON (expected splits dict): {p}")
+    return payload
+
+
+def resolve_split_path(
+    split_path_or_dir: Union[str, "os.PathLike[str]"],
+    *,
+    dataset_name: str,
+) -> str:
+    """Resolve a {dataset}_splits.json path from either a directory or a file path."""
+    from pathlib import Path
+
+    p = Path(split_path_or_dir)
+    if p.is_dir():
+        return str(p / f"{dataset_name}_splits.json")
+    return str(p)
+
+
+def get_split_indices_for_dataset(
+    ds: "MotionDataset",
+    split_path_or_dir: Union[str, "os.PathLike[str]"],
+    *,
+    allow_oob: bool = False,
+) -> Tuple[Dict[str, List[int]], Dict]:
+    """Load train/val/test indices for a MotionDataset from a frozen split JSON.
+
+    Returns:
+        splits: dict with keys train/val/test and list[int] indices.
+        payload: the full JSON payload (metadata + splits).
+    """
+    from pathlib import Path
+
+    split_path = Path(resolve_split_path(split_path_or_dir, dataset_name=ds.dataset_name))
+    if not split_path.exists():
+        raise FileNotFoundError(f"Frozen split file not found: {split_path}")
+
+    payload = load_frozen_split_payload(str(split_path))
+    splits_raw = payload.get("splits", {}) or {}
+
+    train_idx = [int(i) for i in (splits_raw.get("train", []) or [])]
+    val_idx = [int(i) for i in (splits_raw.get("val", []) or [])]
+    test_idx = [int(i) for i in (splits_raw.get("test", []) or [])]
+
+    n = int(len(ds))
+    expected_n = payload.get("n_windows", None)
+
+    def _oob_count(idxs: List[int]) -> int:
+        return sum(1 for i in idxs if i < 0 or i >= n)
+
+    oob = _oob_count(train_idx) + _oob_count(val_idx) + _oob_count(test_idx)
+    mismatch = (expected_n is not None and int(expected_n) != n)
+    if oob > 0 or mismatch:
+        msg = (
+            f"Frozen split mismatch for {ds.dataset_name}: current_len={n}, split_file_n_windows={expected_n}, "
+            f"oob_total={oob}. This usually means dataset window indexing changed (window_size/sampling_rate/mode/"
+            "top_k_labels/unwanted-label filtering/max_windows/subsample_ratio/max_files_per_dataset/etc)."
+        )
+        if not allow_oob:
+            raise ValueError(msg + " Set allow_oob=True to drop OOB indices, or regenerate splits.")
+
+        def _filter_in_range(idxs: List[int]) -> List[int]:
+            return [int(i) for i in idxs if 0 <= int(i) < n]
+
+        train_idx = _filter_in_range(train_idx)
+        val_idx = _filter_in_range(val_idx)
+        test_idx = _filter_in_range(test_idx)
+        warnings.warn(
+            msg
+            + f" Dropped OOB indices. Sizes now train/val/test={len(train_idx)}/{len(val_idx)}/{len(test_idx)}"
+        )
+
+    return {"train": train_idx, "val": val_idx, "test": test_idx}, payload
 
 
 # ============================================================================
@@ -1563,6 +1700,326 @@ def get_dataset_info(dataset_name: str) -> Dict:
         'placements': config.placement_patterns,
         'format_type': config.format_type,
     }
+
+
+# =========================================================================
+# Frozen splits + label distribution plots
+#
+# These utilities are used by ts_ssl/eval/motion_split_analysis.py to create
+# per-dataset frozen train/val/test splits (optionally grouped by subject_id)
+# and to visualize label distributions.
+# =========================================================================
+
+
+def _stratified_split_indices(labels: np.ndarray, seed: int, train_frac: float, val_frac: float):
+    """Simple stratified split for window-level labels."""
+    rng = np.random.default_rng(int(seed))
+    labels = np.asarray(labels)
+    n = int(labels.shape[0])
+    idx = np.arange(n)
+
+    unique = np.unique(labels)
+    if unique.size == 0:
+        return [], [], []
+
+    # If any class is too small, fall back to random.
+    min_per_class = int(min(np.sum(labels == c) for c in unique))
+    if min_per_class < 3:
+        rng.shuffle(idx)
+        n_train = max(1, int(train_frac * n))
+        n_val = max(0, int(val_frac * n))
+        return idx[:n_train].tolist(), idx[n_train:n_train + n_val].tolist(), idx[n_train + n_val:].tolist()
+
+    train_idx, val_idx, test_idx = [], [], []
+    for c in unique:
+        c_idx = idx[labels == c]
+        rng.shuffle(c_idx)
+        n_c = int(c_idx.shape[0])
+        n_train = max(1, int(round(train_frac * n_c)))
+        n_val = max(0, int(round(val_frac * n_c)))
+        n_train = min(n_train, n_c - 1)
+        n_val = min(n_val, n_c - n_train - 1)
+        train_idx.append(c_idx[:n_train])
+        val_idx.append(c_idx[n_train:n_train + n_val])
+        test_idx.append(c_idx[n_train + n_val:])
+
+    train_idx = np.concatenate(train_idx) if train_idx else np.array([], dtype=int)
+    val_idx = np.concatenate(val_idx) if val_idx else np.array([], dtype=int)
+    test_idx = np.concatenate(test_idx) if test_idx else np.array([], dtype=int)
+    rng.shuffle(train_idx)
+    rng.shuffle(val_idx)
+    rng.shuffle(test_idx)
+    return train_idx.tolist(), val_idx.tolist(), test_idx.tolist()
+
+
+def _group_stratified_split_indices(
+    labels: np.ndarray,
+    groups: List[str],
+    *,
+    seed: int,
+    train_frac: float,
+    val_frac: float,
+):
+    """Heuristic subject-grouped stratified split.
+
+    Keeps all windows from the same group (e.g., subject) in one split while
+    trying to match global label distribution across splits.
+    """
+    rng = np.random.default_rng(int(seed))
+    labels = np.asarray(labels)
+    groups = np.asarray(groups)
+    if labels.shape[0] != groups.shape[0]:
+        raise ValueError(f"labels/groups length mismatch: {labels.shape[0]} vs {groups.shape[0]}")
+
+    unique_labels = np.unique(labels)
+    label_to_i = {int(l): i for i, l in enumerate(unique_labels.tolist())}
+    k = int(unique_labels.size)
+
+    # Build per-group histograms
+    group_names = np.unique(groups)
+    group_hists: Dict[str, np.ndarray] = {}
+    group_sizes: Dict[str, int] = {}
+    group_indices: Dict[str, np.ndarray] = {}
+
+    for g in group_names:
+        mask = (groups == g)
+        idxs = np.where(mask)[0]
+        group_indices[str(g)] = idxs
+        group_sizes[str(g)] = int(idxs.size)
+        hist = np.zeros(k, dtype=np.int64)
+        for l in labels[mask]:
+            hist[label_to_i[int(l)]] += 1
+        group_hists[str(g)] = hist
+
+    total = int(labels.shape[0])
+    target_sizes = {
+        "train": int(round(train_frac * total)),
+        "val": int(round(val_frac * total)),
+    }
+    target_sizes["test"] = max(0, total - target_sizes["train"] - target_sizes["val"])
+
+    global_hist = np.zeros(k, dtype=np.int64)
+    for h in group_hists.values():
+        global_hist += h
+    global_dist = global_hist / max(1, global_hist.sum())
+
+    # Greedy assignment, large groups first
+    order = sorted(group_names.tolist(), key=lambda g: group_sizes[str(g)], reverse=True)
+    splits = {"train": [], "val": [], "test": []}
+    split_hist = {
+        "train": np.zeros(k, dtype=np.int64),
+        "val": np.zeros(k, dtype=np.int64),
+        "test": np.zeros(k, dtype=np.int64),
+    }
+    split_size = {"train": 0, "val": 0, "test": 0}
+
+    def score(split_name: str, add_hist: np.ndarray, add_size: int) -> float:
+        new_hist = split_hist[split_name] + add_hist
+        new_size = split_size[split_name] + add_size
+        dist = new_hist / max(1, new_hist.sum())
+        # L1 distance to global distribution + mild penalty for overshooting size.
+        return float(np.abs(dist - global_dist).sum()) + 0.001 * max(0, new_size - target_sizes.get(split_name, 0))
+
+    for g in order:
+        g = str(g)
+        h = group_hists[g]
+        s = group_sizes[g]
+
+        candidates = ["train", "val", "test"]
+        rng.shuffle(candidates)
+        best = min(candidates, key=lambda sp: score(sp, h, s))
+        splits[best].append(g)
+        split_hist[best] += h
+        split_size[best] += s
+
+    # Expand back to window indices
+    train_idx = np.concatenate([group_indices[g] for g in splits["train"]]) if splits["train"] else np.array([], dtype=int)
+    val_idx = np.concatenate([group_indices[g] for g in splits["val"]]) if splits["val"] else np.array([], dtype=int)
+    test_idx = np.concatenate([group_indices[g] for g in splits["test"]]) if splits["test"] else np.array([], dtype=int)
+
+    # Shuffle within each split
+    rng.shuffle(train_idx)
+    rng.shuffle(val_idx)
+    rng.shuffle(test_idx)
+    return train_idx.tolist(), val_idx.tolist(), test_idx.tolist()
+
+
+def compute_window_labels_and_groups(ds: "MotionDataset") -> Tuple[np.ndarray, List[str]]:
+    """Compute per-window labels and aligned group ids (subject_id).
+
+    Returns:
+        labels: (N,) int labels
+        groups: (N,) group ids aligned to labels
+    """
+    if not hasattr(ds, "valid_windows"):
+        raise ValueError("Dataset is missing valid_windows; did initialization fail?")
+
+    # Use dataset-majority label logic to match downstream behavior.
+    if not getattr(ds, "return_majority_label", False):
+        raise ValueError("compute_window_labels_and_groups requires return_majority_label=True")
+
+    groups: List[str] = []
+    for (sample_idx, _window_offset) in ds.valid_windows:
+        subj = ds.samples[int(sample_idx)].get("subject_id", "unknown")
+        groups.append(str(subj))
+
+    # ds.get_all_labels() iterates windows in the same order as ds.valid_windows.
+    ys = ds.get_all_labels()
+    if len(groups) != int(ys.shape[0]):
+        # Fallback (should be rare): align to min length.
+        n = min(len(groups), int(ys.shape[0]))
+        ys = ys[:n]
+        groups = groups[:n]
+
+    labels = ys.astype(np.int64, copy=False)
+    return np.asarray(labels, dtype=np.int64), groups
+
+
+def make_or_load_frozen_split(
+    ds: "MotionDataset",
+    *,
+    seed: int = 0,
+    train_frac: float = 0.7,
+    val_frac: float = 0.15,
+    group_by_subject: bool = False,
+    ensure_label_coverage: bool = False,
+    strict_label_coverage: bool = False,
+    min_groups_per_label: int = 3,
+    split_path: Optional[str] = None,
+    overwrite: bool = False,
+) -> Dict[str, List[int]]:
+    """Create (or load) a frozen split file for a dataset.
+
+    The stored indices are indices into this dataset instance (window indices).
+    If you change filtering knobs like max_windows/subsample_ratio/window_size,
+    you should generate a new split file.
+
+    Note: ensure_label_coverage is currently a best-effort no-op (default False).
+    """
+    import json
+    from collections import Counter
+    from pathlib import Path
+
+    if split_path is not None:
+        split_file = Path(split_path)
+        if split_file.exists() and not overwrite:
+            with split_file.open("r", encoding="utf-8") as f:
+                payload = json.load(f)
+            return {
+                "train": list(payload["splits"]["train"]),
+                "val": list(payload["splits"]["val"]),
+                "test": list(payload["splits"]["test"]),
+            }
+
+    ys, groups = compute_window_labels_and_groups(ds)
+    if ys.size == 0:
+        return {"train": [], "val": [], "test": []}
+
+    if ensure_label_coverage and group_by_subject:
+        # We accept the flag for CLI compatibility. For now, use the standard
+        # grouped split heuristic; strict mode can be added if needed.
+        if strict_label_coverage:
+            warnings.warn(
+                "strict_label_coverage requested but not enforced; using standard grouped split heuristic.",
+                RuntimeWarning,
+            )
+        _ = int(min_groups_per_label)  # reserved for a future implementation
+
+    if group_by_subject:
+        train_idx, val_idx, test_idx = _group_stratified_split_indices(
+            ys, groups, seed=seed, train_frac=train_frac, val_frac=val_frac
+        )
+    else:
+        train_idx, val_idx, test_idx = _stratified_split_indices(ys, seed=seed, train_frac=train_frac, val_frac=val_frac)
+
+    splits = {"train": train_idx, "val": val_idx, "test": test_idx}
+
+    if split_path is not None:
+        split_file = Path(split_path)
+        split_file.parent.mkdir(parents=True, exist_ok=True)
+
+        def _counts(idxs: List[int]) -> Dict[str, int]:
+            c = Counter(ys[np.asarray(idxs, dtype=int)].tolist())
+            return {str(k): int(v) for k, v in sorted(c.items(), key=lambda kv: int(kv[0]))}
+
+        payload = {
+            "dataset_name": getattr(ds, "dataset_name", "unknown"),
+            "seed": int(seed),
+            "train_frac": float(train_frac),
+            "val_frac": float(val_frac),
+            "group_by_subject": bool(group_by_subject),
+            "n_windows": int(ys.size),
+            "splits": splits,
+            "label_counts": {
+                "train": _counts(train_idx),
+                "val": _counts(val_idx),
+                "test": _counts(test_idx),
+            },
+        }
+        with split_file.open("w", encoding="utf-8") as f:
+            json.dump(payload, f, indent=2)
+
+    return splits
+
+
+def plot_split_label_distributions(
+    labels: np.ndarray,
+    splits: Dict[str, List[int]],
+    *,
+    title: str,
+    save_path: str,
+    idx_to_label: Optional[Dict[int, str]] = None,
+):
+    """Plot per-split label distribution (proportions) and save as PNG."""
+    from collections import Counter
+    from pathlib import Path
+
+    try:
+        import matplotlib
+        matplotlib.use("Agg")
+        import matplotlib.pyplot as plt
+    except Exception as e:  # pragma: no cover
+        raise RuntimeError(f"matplotlib is not available; cannot plot distributions: {e}")
+
+    labels = np.asarray(labels)
+    all_classes = sorted({int(x) for x in np.unique(labels).tolist()})
+    class_names = [idx_to_label.get(c, str(c)) if idx_to_label else str(c) for c in all_classes]
+
+    split_names = ["train", "val", "test"]
+    counts = {sp: np.zeros(len(all_classes), dtype=np.int64) for sp in split_names}
+    totals = {sp: 0 for sp in split_names}
+    for sp in split_names:
+        idxs = np.asarray(splits.get(sp, []), dtype=int)
+        totals[sp] = int(idxs.size)
+        if idxs.size == 0:
+            continue
+        c = Counter(labels[idxs].tolist())
+        for j, cls in enumerate(all_classes):
+            counts[sp][j] = int(c.get(cls, 0))
+
+    props = {sp: (counts[sp].astype(np.float64) / max(1, totals[sp])) for sp in split_names}
+
+    fig = plt.figure(figsize=(max(10, 0.45 * len(all_classes)), 5))
+    ax = fig.add_subplot(1, 1, 1)
+    x = np.arange(len(all_classes))
+    w = 0.27
+    ax.bar(x - w, props["train"], width=w, label=f"train (N={totals['train']})")
+    ax.bar(x, props["val"], width=w, label=f"val (N={totals['val']})")
+    ax.bar(x + w, props["test"], width=w, label=f"test (N={totals['test']})")
+    ax.set_title(title)
+    ax.set_xlabel("Label")
+    ax.set_ylabel("Proportion within split")
+    ax.set_xticks(x)
+    ax.set_xticklabels(class_names, rotation=45, ha="right")
+    ax.legend()
+    ax.grid(axis="y", alpha=0.25)
+    ax.set_ylim(0.0, 1.0)
+    fig.tight_layout()
+
+    out = Path(save_path)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    fig.savefig(out, dpi=160)
+    plt.close(fig)
 
 
 if __name__ == '__main__':
