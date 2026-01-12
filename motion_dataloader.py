@@ -851,7 +851,10 @@ class MotionDataset(Dataset):
         """Discover all valid samples in the dataset."""
         samples = []
         
-        all_files = [f for f in os.listdir(self.processed_dir) if f.endswith('.parquet')]
+        # Deterministic ordering is important because frozen splits store window indices
+        # into this dataset instance. If discovery order changes across runs, the same
+        # saved indices will point to different windows.
+        all_files = sorted([f for f in os.listdir(self.processed_dir) if f.endswith('.parquet')])
         
         if self.config.format_type == 'samosa_imu':
             # SAMoSA: filter for IMU files only
@@ -859,6 +862,8 @@ class MotionDataset(Dataset):
         else:
             # Filter out label files
             data_files = [f for f in all_files if 'labels' not in f.lower()]
+
+        data_files = sorted(data_files)
         
         # Get list of corrupted files to exclude
         corrupted_files = set(CORRUPTED_FILES.get(self.dataset_name, []))
@@ -937,10 +942,14 @@ class MotionDataset(Dataset):
                 'duration': duration,
                 'placement': placement_tag,
             })
+
+        # Deterministic ordering within each (subject, sensor) bucket.
+        for key in list(subject_files.keys()):
+            subject_files[key] = sorted(subject_files[key], key=lambda d: d.get('filename', ''))
         
         # For each subject, group sensors together
         # We need all requested sensor types to be available
-        subjects = set(sid for sid, _ in subject_files.keys())
+        subjects = sorted(set(sid for sid, _ in subject_files.keys()))
         
         for subject_id in subjects:
             # Special case for SAMoSA - all sensors in one file
@@ -973,7 +982,7 @@ class MotionDataset(Dataset):
             # We need to match files by placement/duration
             if len(self.sensor_types) == 1:
                 # Single sensor type - add each file as a sample
-                for file_info in available_sensors[self.sensor_types[0]]:
+                for file_info in sorted(available_sensors[self.sensor_types[0]], key=lambda d: d.get('filename', '')):
                     label_file = get_label_file_for_data_file(
                         file_info['filepath'], self.dataset_name, self.processed_dir
                     )

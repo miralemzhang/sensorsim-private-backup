@@ -67,6 +67,15 @@ def _resolve_ckpt_path(cfg: Dict[str, Any], trainer: pl.Trainer | None = None) -
     return None
 
 
+def _resolve_pretrain_resume_ckpt_path(cfg: Dict[str, Any]) -> str | None:
+    """Resolve optional checkpoint for resuming pretraining."""
+    run_cfg = cfg.get("run", {}) or {}
+    resume_path = run_cfg.get("resume_ckpt_path", None)
+    if resume_path is None:
+        return None
+    return str(resume_path)
+
+
 def _warn_if_ckpt_missing(path: str | None):
     if not path:
         return
@@ -297,7 +306,12 @@ def main() -> None:
                 print(f"[ts_ssl] Val samples:   {len(val_n):,}")
         except Exception as e:
             print(f"[ts_ssl] Warning: datamodule.setup('fit') failed: {e}")
-        pretrain_trainer.fit(module, datamodule=datamodule)
+        resume_ckpt_path = _resolve_pretrain_resume_ckpt_path(cfg)
+        if resume_ckpt_path:
+            _warn_if_ckpt_missing(resume_ckpt_path)
+            print(f"[ts_ssl] Pretraining resume enabled: ckpt_path={resume_ckpt_path}", flush=True)
+
+        pretrain_trainer.fit(module, datamodule=datamodule, ckpt_path=resume_ckpt_path)
         pretrain_ckpt = _resolve_ckpt_path(cfg, trainer=pretrain_trainer)
         if pretrain_ckpt:
             print(f"[ts_ssl] Pretraining produced ckpt: {pretrain_ckpt}", flush=True)

@@ -1,7 +1,6 @@
 import ast
 import torch
 import math
-import ipdb
 import numpy as np
 import torch.nn as nn
 import torch.nn.functional as F
@@ -170,7 +169,17 @@ class ECGFMModel(BasePretrainModel):
             assert ecg.dim() == 3, "Input tensor must be 3D or 4D"
 
         ecg = ecg.permute(0, 2, 1).contiguous()
-        ecg_out = self.ecg_encoder(source=ecg.float())
+        ecg_f32 = ecg.float()
+
+        # NOTE: fairseq_signals_backbone's masking path does an index assignment
+        # (x[mask_indices] = self.mask_emb) that fails under AMP when x is autocast
+        # to fp16/bf16 but mask_emb stays fp32.
+        # Run the encoder forward in fp32 while leaving the rest of the step in AMP.
+        if torch.is_autocast_enabled():
+            with torch.autocast(device_type=ecg_f32.device.type, enabled=False):
+                ecg_out = self.ecg_encoder(source=ecg_f32)
+        else:
+            ecg_out = self.ecg_encoder(source=ecg_f32)
         logits = self.ecg_encoder.get_logits(ecg_out).float()   # 48, 101
         features = self.ecg_encoder.get_features(net_output=ecg_out, aggregate=False).float()
 
@@ -191,7 +200,11 @@ class ECGFMModel(BasePretrainModel):
             tokens = None
 
         if return_target:
-            targets = self.ecg_encoder.get_targets(sample=ecg.float(), net_output=ecg_out) # 48
+            if torch.is_autocast_enabled():
+                with torch.autocast(device_type=ecg_f32.device.type, enabled=False):
+                    targets = self.ecg_encoder.get_targets(sample=ecg_f32, net_output=ecg_out)  # 48
+            else:
+                targets = self.ecg_encoder.get_targets(sample=ecg_f32, net_output=ecg_out)  # 48
 
             return {
                 "logits": logits,

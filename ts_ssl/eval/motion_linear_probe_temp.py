@@ -1,0 +1,977 @@
+from __future__ import annotations
+
+import importlib.util
+import json
+import os
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, Dict, List, Tuple
+import gc
+from datetime import datetime
+
+import torch
+from torch import nn
+from torch.utils.data import DataLoader, Subset
+import numpy as np
+import pandas as pd
+from tqdm import tqdm
+
+try:
+    from sklearn.metrics import (
+        accuracy_score,
+        balanced_accuracy_score,
+        f1_score,
+        precision_score,
+        recall_score,
+        roc_auc_score,
+        average_precision_score,
+        confusion_matrix,
+    )
+except ModuleNotFoundError as e:  # pragma: no cover
+    raise ModuleNotFoundError(
+        "scikit-learn is required for ts_ssl/eval/motion_linear_probe.py. "
+        "Install it in your active environment (NOT 'sklearn'): pip install scikit-learn"
+    ) from e
+
+# matplotlib for plots
+import matplotlib.pyplot as plt
+import matplotlib
+matplotlib.use('Agg')  # Non-interactive backend
+
+def _load_motion_module(py_path: str):
+    py_path = str(py_path)
+    spec = importlib.util.spec_from_file_location("motion_dataloader", py_path)
+    if spec is None or spec.loader is None:
+        raise RuntimeError(f"Failed to load motion dataloader module from {py_path}")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def _infer_axial_mode(cfg: Dict[str, Any]) -> str:
+    axes = int((cfg.get("data", {}) or {}).get("axes", 3))
+    return "uniaxial" if axes == 1 else "triaxial"
+
+
+def _infer_hz_and_window(cfg: Dict[str, Any]) -> Tuple[int, int]:
+    ecfg = (cfg.get("eval_motion", {}) or {})
+    dcfg = (cfg.get("data", {}) or {})
+    hz = int(ecfg.get("sampling_rate") or dcfg.get("hz", 20))
+    window_sec = int(ecfg.get("window_sec") or dcfg.get("window_sec", 60))
+    return hz, window_sec
+
+
+def _get_model_info(module: Any, cfg: Dict[str, Any]) -> Dict[str, Any]:
+    """Extract model information from module and config."""
+    info = {
+        "method": cfg.get("method", {}).get("name", "unknown"),
+        "timestamp": datetime.now().isoformat(),
+    }
+    
+    # Try to get parameter counts
+    try:
+        total_params = sum(p.numel() for p in module.parameters())
+        trainable_params = sum(p.numel() for p in module.parameters() if p.requires_grad)
+        info["total_params"] = int(total_params)
+        info["trainable_params"] = int(trainable_params)
+    except:
+        pass
+    
+    # Get config info
+    method_cfg = cfg.get("method", {}).get("params", None)
+    if method_cfg:
+        info["method_config"] = {k: v for k, v in method_cfg.items() if isinstance(v, (int, float, str, bool))}
+    
+    # Get checkpoint info if available
+    ckpt_cfg = cfg.get("checkpointing", {})
+    if ckpt_cfg:
+        info["checkpoint"] = ckpt_cfg.get("checkpoint_path", "none")
+    
+    return info
+
+
+def _stratified_split(labels: np.ndarray, seed: int, train_frac: float, val_frac: float):
+    """Stratified split that handles edge cases."""
+    rng = np.random.default_rng(seed)
+    n = len(labels)
+    idx = np.arange(n)
+
+    # Group by class
+    train_idx, val_idx, test_idx = [], [], []
+    unique_labels = np.unique(labels)
+    
+    # Check if we have enough samples per class for splitting
+    min_samples_per_class = min(np.sum(labels == c) for c in unique_labels)
+    if min_samples_per_class < 3:
+        # Not enough samples for proper split - do simple random split
+        rng.shuffle(idx)
+        n_train = max(1, int(train_frac * n))
+        n_val = max(0, int(val_frac * n))
+        return idx[:n_train].tolist(), idx[n_train:n_train+n_val].tolist(), idx[n_train+n_val:].tolist()
+    
+    for c in unique_labels:
+        c_idx = idx[labels == c]
+        rng.shuffle(c_idx)
+        n_c = len(c_idx)
+        n_train = max(1, int(round(train_frac * n_c)))
+        n_val = max(0, int(round(val_frac * n_c)))
+        n_train = min(n_train, n_c - 1)
+        n_val = min(n_val, n_c - n_train - 1)
+        
+        train_idx.append(c_idx[:n_train])
+        val_idx.append(c_idx[n_train:n_train + n_val])
+        test_idx.append(c_idx[n_train + n_val:])
+    
+    train_idx = np.concatenate(train_idx) if train_idx else np.array([], dtype=int)
+    val_idx = np.concatenate(val_idx) if val_idx else np.array([], dtype=int)
+    test_idx = np.concatenate(test_idx) if test_idx else np.array([], dtype=int)
+
+    rng.shuffle(train_idx)
+    rng.shuffle(val_idx)
+    rng.shuffle(test_idx)
+    return train_idx.tolist(), val_idx.tolist(), test_idx.tolist()
+
+
+@torch.no_grad()
+def _encode_dataset(module: Any, dl: DataLoader, device: torch.device) -> Tuple[torch.Tensor, torch.Tensor]:
+    """Encode dataset with memory-efficient batching."""
+    module.eval()
+    Z, Y = [], []
+    
+    for batch_idx, batch in tqdm(enumerate(dl), total=len(dl)):
+        if isinstance(batch, (tuple, list)):
+            x, y = batch[0], batch[1]
+        else:
+            raise ValueError("Expected (x,y) batches from MotionDataset")
+        
+        x = x.to(device, non_blocking=True).float()
+        
+        # Encode in smaller chunks if batch is large
+        if x.shape[0] > 512:
+            z_chunks = []
+            for i in range(0, x.shape[0], 512):
+                x_chunk = x[i:i+512]
+                z_chunk = module.encode(x_chunk)
+                z_chunks.append(z_chunk.detach().cpu())
+            z = torch.cat(z_chunks, dim=0)
+        else:
+            z = module.encode(x)
+            z = z.detach().cpu()
+        
+        Z.append(z)
+        Y.append(y.detach().cpu() if torch.is_tensor(y) else torch.tensor(y))
+        
+        # Periodic cleanup
+        if batch_idx % 10 == 0:
+            torch.cuda.empty_cache()
+    
+    return torch.cat(Z, dim=0), torch.cat(Y, dim=0)
+
+
+def _fit_linear_head(
+    Z_train: torch.Tensor,
+    y_train: torch.Tensor,
+    Z_val: torch.Tensor,
+    y_val: torch.Tensor,
+    num_classes: int,
+    epochs: int,
+    lr: float,
+    weight_decay: float,
+    seed: int,
+    device: torch.device,
+    batch_size: int = 256,
+):
+    """Fit linear head with improved memory management."""
+    torch.manual_seed(seed)
+    head = nn.Linear(Z_train.shape[1], num_classes).to(device)
+    opt = torch.optim.AdamW(head.parameters(), lr=lr, weight_decay=weight_decay)
+    loss_fn = nn.CrossEntropyLoss()
+
+    best_val = float("inf")
+    best_state = None
+    train_history = []
+    val_history = []
+
+    for epoch in range(int(epochs)):
+        head.train()
+        perm = torch.randperm(Z_train.shape[0])
+        bs = batch_size
+        epoch_loss = 0.0
+        n_batches = 0
+        
+        for i in range(0, Z_train.shape[0], bs):
+            idx = perm[i:i+bs]
+            xb = Z_train[idx].to(device)
+            yb = y_train[idx].to(device).long()
+            logits = head(xb)
+            loss = loss_fn(logits, yb)
+            opt.zero_grad()
+            loss.backward()
+            opt.step()
+            
+            epoch_loss += loss.item()
+            n_batches += 1
+            
+            del xb, yb, logits, loss
+
+        avg_train_loss = epoch_loss / n_batches
+        train_history.append(avg_train_loss)
+
+        head.eval()
+        with torch.no_grad():
+            logits = head(Z_val.to(device))
+            vloss = loss_fn(logits, y_val.to(device).long()).item()
+            val_history.append(vloss)
+            del logits
+        
+        if vloss < best_val:
+            best_val = vloss
+            best_state = {k: v.detach().cpu().clone() for k, v in head.state_dict().items()}
+        
+        if (epoch + 1) % 5 == 0:
+            print(f"    Epoch {epoch+1}/{epochs}: train_loss={avg_train_loss:.4f}, val_loss={vloss:.4f}")
+
+    if best_state is not None:
+        head.load_state_dict(best_state)
+    head.eval()
+    
+    return head, train_history, val_history
+
+
+def _fit_full_finetune(
+    module: Any,
+    train_dl: DataLoader,
+    val_dl: DataLoader,
+    num_classes: int,
+    epochs: int,
+    lr: float,
+    weight_decay: float,
+    seed: int,
+    device: torch.device,
+    max_grad_norm: float | None = 1.0,
+) -> Tuple[nn.Module, List[float], List[float]]:
+    """Finetune backbone + linear classifier on raw windows."""
+    torch.manual_seed(seed)
+    np.random.seed(seed)
+
+    # Ensure backbone is trainable
+    module.train()
+    for p in module.parameters():
+        p.requires_grad = True
+
+    # Infer embedding dim from a single batch
+    xb, yb = next(iter(train_dl))
+    xb = xb.to(device).float()
+    with torch.no_grad():
+        zb = module.encode(xb)
+    emb_dim = int(zb.shape[-1])
+    del xb, yb, zb
+    torch.cuda.empty_cache()
+
+    head = nn.Linear(emb_dim, num_classes).to(device)
+    params = list(module.parameters()) + list(head.parameters())
+    opt = torch.optim.AdamW(params, lr=lr, weight_decay=weight_decay)
+    loss_fn = nn.CrossEntropyLoss()
+
+    best_val = float("inf")
+    best_state = None
+    train_hist: List[float] = []
+    val_hist: List[float] = []
+
+    for epoch in range(int(epochs)):
+        module.train()
+        head.train()
+        losses = []
+
+        for batch in train_dl:
+            x, y = batch[0].to(device, non_blocking=True).float(), batch[1].to(device, non_blocking=True).long()
+            opt.zero_grad(set_to_none=True)
+            z = module.encode(x)
+            logits = head(z)
+            loss = loss_fn(logits, y)
+            loss.backward()
+            if max_grad_norm is not None:
+                torch.nn.utils.clip_grad_norm_(params, float(max_grad_norm))
+            opt.step()
+            losses.append(loss.item())
+            del x, y, z, logits, loss
+
+        train_loss = float(np.mean(losses)) if losses else float("nan")
+        train_hist.append(train_loss)
+
+        # validation
+        module.eval()
+        head.eval()
+        vlosses = []
+        with torch.no_grad():
+            for batch in val_dl:
+                x, y = batch[0].to(device, non_blocking=True).float(), batch[1].to(device, non_blocking=True).long()
+                z = module.encode(x)
+                logits = head(z)
+                loss = loss_fn(logits, y)
+                vlosses.append(loss.item())
+                del x, y, z, logits, loss
+
+        val_loss = float(np.mean(vlosses)) if vlosses else float("inf")
+        val_hist.append(val_loss)
+
+        if val_loss < best_val:
+            best_val = val_loss
+            best_state = {
+                "module": {k: v.detach().cpu() for k, v in module.state_dict().items()},
+                "head": {k: v.detach().cpu() for k, v in head.state_dict().items()},
+            }
+
+        # periodic cleanup
+        gc.collect()
+        torch.cuda.empty_cache()
+
+    # restore best
+    if best_state is not None:
+        module.load_state_dict(best_state["module"], strict=False)
+        head.load_state_dict(best_state["head"], strict=True)
+
+    module.eval()
+    head.eval()
+    return head, train_hist, val_hist
+
+
+@torch.no_grad()
+def _predict_probs(head: nn.Module, Z: torch.Tensor, device: torch.device) -> torch.Tensor:
+    """Return softmax probabilities for each class."""
+    head.eval()
+    probs = []
+    bs = 2048
+    for i in range(0, Z.shape[0], bs):
+        Zb = Z[i:i+bs].to(device)
+        logits = head(Zb)
+        pb = torch.softmax(logits, dim=1).cpu()
+        probs.append(pb)
+        del Zb, logits, pb
+    return torch.cat(probs, dim=0)
+
+
+def _compute_metrics(y_true: np.ndarray, y_pred: np.ndarray, y_prob: np.ndarray | None, num_classes: int) -> Dict[str, float]:
+    """Compute classification metrics. Uses sklearn when available; otherwise returns accuracy/f1 (micro) only."""
+    out: Dict[str, float] = {}
+    y_true = np.asarray(y_true)
+    y_pred = np.asarray(y_pred)
+    out["acc"] = float((y_true == y_pred).mean())
+
+    out["balanced_acc"] = float(balanced_accuracy_score(y_true, y_pred))
+    out["f1_macro"] = float(f1_score(y_true, y_pred, average="macro"))
+    out["f1_weighted"] = float(f1_score(y_true, y_pred, average="weighted"))
+    out["precision_macro"] = float(precision_score(y_true, y_pred, average="macro", zero_division=0))
+    out["recall_macro"] = float(recall_score(y_true, y_pred, average="macro", zero_division=0))
+
+    # AUC metrics require probabilities
+    if y_prob is not None:
+        if num_classes == 2:
+            # Binary: use positive class probability
+            pos = y_prob[:, 1]
+            out["auc_roc"] = float(roc_auc_score(y_true, pos))
+            out["auc_pr"] = float(average_precision_score(y_true, pos))
+        else:
+            out["auc_roc_ovr_macro"] = float(roc_auc_score(y_true, y_prob, multi_class="ovr", average="macro"))
+            out["auc_pr_macro"] = float(average_precision_score(y_true, y_prob, average="macro"))
+
+    return out
+
+
+def _plot_confusion(cm: np.ndarray, class_names: List[str] | None, title: str, out_path: Path):
+    import matplotlib.pyplot as plt
+
+    fig = plt.figure(figsize=(6, 5))
+    ax = plt.gca()
+    im = ax.imshow(cm, interpolation="nearest", cmap="Blues")
+    plt.colorbar(im, ax=ax, fraction=0.046, pad=0.04)
+    ax.set_title(title)
+    ax.set_xlabel("Predicted")
+    ax.set_ylabel("True")
+
+    if class_names is None:
+        class_names = [str(i) for i in range(cm.shape[0])]
+    ax.set_xticks(range(len(class_names)))
+    ax.set_xticklabels(class_names, rotation=45, ha="right")
+    ax.set_yticks(range(len(class_names)))
+    ax.set_yticklabels(class_names)
+
+    # annotate
+    thresh = cm.max() / 2.0 if cm.size else 0
+    for i in range(cm.shape[0]):
+        for j in range(cm.shape[1]):
+            ax.text(j, i, str(cm[i, j]), ha="center", va="center", color="white" if cm[i, j] > thresh else "black", fontsize=8)
+
+    plt.tight_layout()
+    plt.savefig(out_path, dpi=150, bbox_inches="tight")
+    plt.close()
+
+
+def _save_results_table(results: Dict[str, Any], save_dir: Path):
+    """Save results as CSV and formatted text table."""
+    rows = []
+    for dataset_name, res in results["linear_probe"].items():
+        row = {
+            "dataset": dataset_name,
+            "accuracy": res.get("acc", float("nan")),
+            "balanced_accuracy": res.get("balanced_acc", float("nan")),
+            "f1_macro": res.get("f1_macro", float("nan")),
+            "f1_weighted": res.get("f1_weighted", float("nan")),
+            "precision_macro": res.get("precision_macro", float("nan")),
+            "recall_macro": res.get("recall_macro", float("nan")),
+            "auc_roc": res.get("auc_roc", res.get("auc_roc_ovr_macro", float("nan"))),
+            "auc_pr": res.get("auc_pr", res.get("auc_pr_macro", float("nan"))),
+            "n_samples": res.get("n", 0),
+            "n_classes": res.get("num_classes", 0),
+            "train_n": res.get("train_n", 0),
+            "val_n": res.get("val_n", 0),
+            "test_n": res.get("test_n", 0),
+            "error": res.get("error", ""),
+        }
+        rows.append(row)
+    
+    df = pd.DataFrame(rows)
+    
+    # Sort by accuracy (descending), with errors at bottom
+    df_valid = df[df["error"] == ""].copy()
+    df_error = df[df["error"] != ""].copy()
+    df_valid = df_valid.sort_values("accuracy", ascending=False)
+    df = pd.concat([df_valid, df_error], ignore_index=True)
+    
+    # Save CSV
+    csv_path = save_dir / "linear_probe_results.csv"
+    df.to_csv(csv_path, index=False)
+    print(f"\n✓ Saved results table to {csv_path}")
+    
+    # Save formatted text table
+    txt_path = save_dir / "linear_probe_results.txt"
+    with open(txt_path, "w") as f:
+        f.write("="*80 + "\n")
+        f.write("LINEAR PROBE EVALUATION RESULTS\n")
+        f.write("="*80 + "\n\n")
+        
+        # Metadata
+        f.write(f"Sampling Rate: {results['hz']} Hz\n")
+        f.write(f"Window Duration: {results['window_sec']} seconds\n")
+        f.write(f"Axial Mode: {results['axial_mode']}\n")
+        f.write(f"Timestamp: {results.get('timestamp', 'unknown')}\n")
+        f.write("\n" + "-"*80 + "\n\n")
+        
+        # Results table
+        f.write(f"{'Dataset':<25} {'Accuracy':>10} {'Samples':>10} {'Classes':>10} {'Status':>15}\n")
+        f.write("-"*80 + "\n")
+        
+        for _, row in df.iterrows():
+            dataset = row["dataset"]
+            if row["error"]:
+                f.write(f"{dataset:<25} {'N/A':>10} {int(row['n_samples']):>10} {int(row['n_classes']):>10} {'ERROR':>15}\n")
+            else:
+                acc = row["accuracy"]
+                f.write(f"{dataset:<25} {acc:>10.4f} {int(row['n_samples']):>10} {int(row['n_classes']):>10} {'✓':>15}\n")
+        
+        f.write("\n" + "-"*80 + "\n\n")
+        
+        # Summary statistics
+        valid_accs = df[df["error"] == ""]["accuracy"]
+        if len(valid_accs) > 0:
+            f.write("SUMMARY STATISTICS\n")
+            f.write("-"*80 + "\n")
+            f.write(f"Mean Accuracy:   {valid_accs.mean():.4f}\n")
+            f.write(f"Median Accuracy: {valid_accs.median():.4f}\n")
+            f.write(f"Std Accuracy:    {valid_accs.std():.4f}\n")
+            f.write(f"Min Accuracy:    {valid_accs.min():.4f}\n")
+            f.write(f"Max Accuracy:    {valid_accs.max():.4f}\n")
+            f.write(f"\nSuccessful Datasets: {len(valid_accs)} / {len(df)}\n")
+        
+        f.write("\n" + "="*80 + "\n")
+    
+    print(f"✓ Saved formatted table to {txt_path}")
+    
+    return df
+
+
+def _save_metadata(metadata: Dict[str, Any], save_dir: Path):
+    """Save experiment metadata as JSON."""
+    json_path = save_dir / "linear_probe_metadata.json"
+    with open(json_path, "w") as f:
+        json.dump(metadata, f, indent=2)
+    print(f"✓ Saved metadata to {json_path}")
+
+
+def _plot_results(df: pd.DataFrame, save_dir: Path):
+    """Create visualization plots."""
+    
+    df_valid = df[df["error"] == ""].copy()
+    if len(df_valid) == 0:
+        print("⚠ No valid results to plot")
+        return
+    
+    # Create figure with subplots
+    fig = plt.figure(figsize=(16, 10))
+    
+    # 1. Accuracy bar chart
+    ax1 = plt.subplot(2, 2, 1)
+    df_valid_sorted = df_valid.sort_values("accuracy", ascending=True)
+    colors = plt.cm.viridis(np.linspace(0.3, 0.9, len(df_valid_sorted)))
+    ax1.barh(range(len(df_valid_sorted)), df_valid_sorted["accuracy"], color=colors)
+    ax1.set_yticks(range(len(df_valid_sorted)))
+    ax1.set_yticklabels(df_valid_sorted["dataset"], fontsize=8)
+    ax1.set_xlabel("Accuracy")
+    ax1.set_title("Linear Probe Accuracy by Dataset")
+    ax1.grid(axis='x', alpha=0.3)
+    ax1.axvline(df_valid["accuracy"].mean(), color='red', linestyle='--', label=f'Mean: {df_valid["accuracy"].mean():.3f}')
+    ax1.legend()
+    
+    # 2. Accuracy distribution
+    ax2 = plt.subplot(2, 2, 2)
+    ax2.hist(df_valid["accuracy"], bins=20, color='steelblue', edgecolor='black', alpha=0.7)
+    ax2.axvline(df_valid["accuracy"].mean(), color='red', linestyle='--', linewidth=2, label='Mean')
+    ax2.axvline(df_valid["accuracy"].median(), color='orange', linestyle='--', linewidth=2, label='Median')
+    ax2.set_xlabel("Accuracy")
+    ax2.set_ylabel("Count")
+    ax2.set_title("Accuracy Distribution")
+    ax2.legend()
+    ax2.grid(alpha=0.3)
+    
+    # 3. Samples vs Accuracy scatter
+    ax3 = plt.subplot(2, 2, 3)
+    scatter = ax3.scatter(df_valid["n_samples"], df_valid["accuracy"], 
+                         c=df_valid["n_classes"], s=100, alpha=0.6, cmap='plasma')
+    ax3.set_xlabel("Number of Samples")
+    ax3.set_ylabel("Accuracy")
+    ax3.set_title("Accuracy vs Dataset Size")
+    ax3.grid(alpha=0.3)
+    cbar = plt.colorbar(scatter, ax=ax3)
+    cbar.set_label('Number of Classes')
+    
+    # Add dataset labels for outliers
+    for _, row in df_valid.iterrows():
+        if row["accuracy"] > 0.9 or row["accuracy"] < 0.5:
+            ax3.annotate(row["dataset"], (row["n_samples"], row["accuracy"]), 
+                        fontsize=7, alpha=0.7, xytext=(5, 5), textcoords='offset points')
+    
+    # 4. Classes vs Accuracy
+    ax4 = plt.subplot(2, 2, 4)
+    scatter2 = ax4.scatter(df_valid["n_classes"], df_valid["accuracy"], 
+                          s=df_valid["n_samples"]/10, alpha=0.6, c=df_valid["accuracy"], cmap='RdYlGn')
+    ax4.set_xlabel("Number of Classes")
+    ax4.set_ylabel("Accuracy")
+    ax4.set_title("Accuracy vs Number of Classes")
+    ax4.grid(alpha=0.3)
+    cbar2 = plt.colorbar(scatter2, ax=ax4)
+    cbar2.set_label('Accuracy')
+    
+    plt.tight_layout()
+    
+    # Save figure
+    plot_path = save_dir / "linear_probe_plots.png"
+    plt.savefig(plot_path, dpi=150, bbox_inches='tight')
+    plt.close()
+    print(f"✓ Saved plots to {plot_path}")
+
+
+def _plot_training_curves(dataset_histories: Dict[str, Tuple[List, List]], save_dir: Path):
+    """Plot training curves for each dataset."""
+    
+    # Select up to 12 datasets to plot (avoid overcrowding)
+    datasets_to_plot = list(dataset_histories.keys())[:12]
+    if not datasets_to_plot:
+        return
+    
+    n_datasets = len(datasets_to_plot)
+    n_cols = 3
+    n_rows = (n_datasets + n_cols - 1) // n_cols
+    
+    fig, axes = plt.subplots(n_rows, n_cols, figsize=(15, 4*n_rows))
+    if n_rows == 1 and n_cols == 1:
+        axes = np.array([[axes]])
+    elif n_rows == 1 or n_cols == 1:
+        axes = axes.reshape(n_rows, n_cols)
+    
+    for idx, dataset_name in enumerate(datasets_to_plot):
+        row = idx // n_cols
+        col = idx % n_cols
+        ax = axes[row, col]
+        
+        train_hist, val_hist = dataset_histories[dataset_name]
+        epochs = range(1, len(train_hist) + 1)
+        
+        ax.plot(epochs, train_hist, label='Train Loss', marker='o', markersize=3)
+        ax.plot(epochs, val_hist, label='Val Loss', marker='s', markersize=3)
+        ax.set_xlabel('Epoch')
+        ax.set_ylabel('Loss')
+        ax.set_title(dataset_name, fontsize=10)
+        ax.legend(fontsize=8)
+        ax.grid(alpha=0.3)
+    
+    # Hide unused subplots
+    for idx in range(n_datasets, n_rows * n_cols):
+        row = idx // n_cols
+        col = idx % n_cols
+        axes[row, col].axis('off')
+    
+    plt.tight_layout()
+    
+    curves_path = save_dir / "linear_probe_training_curves.png"
+    plt.savefig(curves_path, dpi=150, bbox_inches='tight')
+    plt.close()
+    print(f"✓ Saved training curves to {curves_path}")
+
+
+def run_motion_linear_probe(cfg: Dict[str, Any], module: Any, out_dir: str | None = None) -> Dict[str, Any]:
+    """
+    Run per-dataset linear-probe evaluation on MotionFM downstream datasets.
+    
+    Saves results to cfg["checkpointing"]["run_dir"] including:
+    - CSV and formatted text tables
+    - Metadata JSON
+    - Visualization plots
+    - Training curves
+    """
+    ecfg = (cfg.get("eval_motion", {}) or {})
+
+    # Determine save directory
+    if out_dir is None:
+        out_dir = cfg.get("checkpointing", {}).get("run_dir", "outputs/eval")
+    save_dir = Path(out_dir)
+    save_dir.mkdir(parents=True, exist_ok=True)
+    print(f"\n{'='*80}")
+    print(f"Saving evaluation results to: {save_dir}")
+    print(f"{'='*80}\n")
+
+    py_path = ecfg.get("dataloader_py", "motion_dataloader.py")
+    motion = _load_motion_module(py_path)
+
+    data_root = ecfg["data_root"]
+    hz, window_sec = _infer_hz_and_window(cfg)
+    window_size = int(hz * window_sec)
+    axial_mode = _infer_axial_mode(cfg)
+
+    lp = (ecfg.get("linear_probe", {}) or {})
+    epochs = int(lp.get("epochs", 20))
+    lr = float(lp.get("lr", 1e-3))
+    wd = float(lp.get("weight_decay", 0.0))
+    seed = int(lp.get("seed", 0))
+    train_frac = float(lp.get("train_frac", 0.7))
+    val_frac = float(lp.get("val_frac", 0.15))
+
+    ft = (ecfg.get("finetune", {}) or {})
+    finetune_mode = str(ft.get("mode", "linear_probe"))
+    ft_epochs = int(ft.get("epochs") or epochs)
+    ft_lr = float(ft.get("lr") or lr)
+    ft_weight_decay = float(ft.get("weight_decay") or wd)
+    ft_max_grad_norm = ft.get("max_grad_norm", 1.0)
+
+    bs = int(lp.get("batch_size", 256))
+    preload = bool(ecfg.get("preload", False))
+    
+    num_workers = 0 if preload else int(lp.get("num_workers", 4))
+    pin_memory = bool(lp.get("pin_memory", True)) and not preload
+
+    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    module = module.to(device)
+    module.eval()
+
+    # Collect metadata
+    metadata = {
+        "timestamp": datetime.now().isoformat(),
+        "model_info": _get_model_info(module, cfg),
+        "data_config": {
+            "hz": hz,
+            "window_sec": window_sec,
+            "window_size": window_size,
+            "axial_mode": axial_mode,
+            "sensor_types": ecfg.get("sensor_types", "accelerometer"),
+            "placement": ecfg.get("placement", None),
+            "top_k_labels": ecfg.get("top_k_labels", None),
+        },
+        "linear_probe_config": {
+            "mode": finetune_mode,
+            "epochs": epochs,
+            "learning_rate": lr,
+            "weight_decay": wd,
+            "batch_size": bs,
+            "train_frac": train_frac,
+            "val_frac": val_frac,
+            "seed": seed,
+        },
+        "finetune_config": {
+            "mode": finetune_mode,
+            "epochs": ft_epochs,
+            "learning_rate": ft_lr,
+            "weight_decay": ft_weight_decay,
+            "max_grad_norm": ft_max_grad_norm,
+        },
+        "dataset_limits": {
+            "max_files_per_dataset": ecfg.get("max_files_per_dataset", None),
+            "max_windows": ecfg.get("max_windows", None),
+            "subsample_ratio": ecfg.get("subsample_ratio", None),
+        }
+    }
+
+    results = {}
+    dataset_histories = {}  # Store training curves
+    dataset_keys = list(getattr(motion, "DATASET_CONFIGS").keys())
+    
+    for ds_idx, key in enumerate(dataset_keys):
+        print(f"\n{'='*60}")
+        print(f"[{ds_idx+1}/{len(dataset_keys)}] Evaluating {key}")
+        print(f"{'='*60}")
+        
+        ds = motion.MotionDataset(
+            data_root=data_root,
+            dataset_name=key,
+            sampling_rate=float(hz),
+            window_size=int(window_size),
+            sensor_types=ecfg.get("sensor_types", "accelerometer"),
+            axial_mode=axial_mode,
+            placement=ecfg.get("placement", None),
+            label_column=ecfg.get("label_column", None),
+            mode=ecfg.get("mode", "nonoverlap"),
+            preload=preload,
+            return_majority_label=bool(ecfg.get("return_majority_label", True)),
+            max_files_per_dataset=ecfg.get("max_files_per_dataset", None),
+            max_windows=ecfg.get("max_windows", None),
+            subsample_ratio=ecfg.get("subsample_ratio", None),
+        )
+
+        if len(ds) == 0:
+            print(f"  Skipping {key}: no valid windows after filtering")
+            results[key] = {"acc": float("nan"), "n": 0, "num_classes": 0, "error": "no_valid_windows"}
+            continue
+
+        print(f"  Dataset size: {len(ds)} windows")
+
+        if hasattr(ds, 'get_all_labels'):
+            ys = ds.get_all_labels()
+        else:
+            ys = []
+            for i in range(len(ds)):
+                _, y = ds[i]
+                ys.append(int(y))
+            ys = np.asarray(ys, dtype=int)
+
+        unique_labels = np.unique(ys)
+        num_classes = len(unique_labels)
+        
+        print(f"  Unique labels: {unique_labels}")
+        print(f"  Num classes: {num_classes}")
+        
+        if num_classes <= 1:
+            print(f"  Skipping {key}: insufficient classes ({num_classes})")
+            results[key] = {"acc": float("nan"), "n": len(ds), "num_classes": num_classes, "error": "insufficient_classes"}
+            if hasattr(ds, 'clear_cache'):
+                ds.clear_cache()
+            del ds
+            gc.collect()
+            continue
+
+        train_idx, val_idx, test_idx = _stratified_split(
+            ys, seed=seed, train_frac=train_frac, val_frac=val_frac
+        )
+        
+        if len(train_idx) == 0 or len(test_idx) == 0:
+            print(f"  Skipping {key}: insufficient data after split")
+            results[key] = {"acc": float("nan"), "n": len(ds), "num_classes": num_classes, "error": "insufficient_split"}
+            if hasattr(ds, 'clear_cache'):
+                ds.clear_cache()
+            del ds
+            gc.collect()
+            continue
+
+        print(f"  Split sizes - train: {len(train_idx)}, val: {len(val_idx)}, test: {len(test_idx)}")
+
+        dtrain = DataLoader(
+            Subset(ds, train_idx), batch_size=bs, shuffle=False,
+            num_workers=num_workers, pin_memory=pin_memory, persistent_workers=False
+        )
+        dval = DataLoader(
+            Subset(ds, val_idx), batch_size=bs, shuffle=False,
+            num_workers=num_workers, pin_memory=pin_memory, persistent_workers=False
+        )
+        dtest = DataLoader(
+            Subset(ds, test_idx), batch_size=bs, shuffle=False,
+            num_workers=num_workers, pin_memory=pin_memory, persistent_workers=False
+        )
+
+        print(f"  Encoding training set...")
+        Ztr, ytr = _encode_dataset(module, dtrain, device)
+        print(f"    Train embeddings: {Ztr.shape}")
+        
+        print(f"  Encoding validation set...")
+        Zv, yv = _encode_dataset(module, dval, device)
+        print(f"    Val embeddings: {Zv.shape}")
+        
+        print(f"  Encoding test set...")
+        Zte, yte = _encode_dataset(module, dtest, device)
+        print(f"    Test embeddings: {Zte.shape}")
+
+        # Delete dataloaders FIRST
+        del dtrain, dval, dtest
+        gc.collect()  # Force GC to release references
+
+        # THEN clear cache
+        if hasattr(ds, 'clear_cache'):
+            ds.clear_cache()
+
+        # THEN delete dataset
+        del ds
+        gc.collect()
+        torch.cuda.empty_cache()
+
+        print(f"  Training ({finetune_mode})...")
+        # Map labels to a dense [0..K-1] set based on ALL splits (train+val+test)
+        # This ensures all splits use the same class mapping
+        all_labels = np.concatenate([ytr.numpy(), yv.numpy(), yte.numpy()])
+        unique_all = np.unique(all_labels)
+        label_map = {old: new for new, old in enumerate(unique_all)}
+        num_classes = len(unique_all)
+
+        print(f"  Label mapping ({num_classes} classes): {label_map}")
+
+        ytr_mapped = torch.tensor([label_map.get(int(y), 0) for y in ytr])
+        yv_mapped = torch.tensor([label_map.get(int(y), 0) for y in yv])
+        yte_mapped = torch.tensor([label_map.get(int(y), 0) for y in yte])
+
+        # Verify all splits have mapped labels
+        print(f"  Mapped label ranges - train: {ytr_mapped.min()}-{ytr_mapped.max()}, "
+            f"val: {yv_mapped.min()}-{yv_mapped.max()}, "
+            f"test: {yte_mapped.min()}-{yte_mapped.max()}")
+
+        if finetune_mode == "linear_probe":
+            head, train_hist, val_hist = _fit_linear_head(
+                Ztr, ytr_mapped, Zv, yv_mapped,
+                num_classes=num_classes, epochs=epochs, lr=lr,
+                weight_decay=wd, seed=seed, device=device,
+                batch_size=bs
+            )
+        elif finetune_mode == "full_finetune":
+            # Rebuild loaders for supervised training on raw windows
+            dtrain_ft = DataLoader(
+                Subset(ds, train_idx), batch_size=bs, shuffle=True,
+                num_workers=num_workers, pin_memory=pin_memory, persistent_workers=False
+            )
+            dval_ft = DataLoader(
+                Subset(ds, val_idx), batch_size=bs, shuffle=False,
+                num_workers=num_workers, pin_memory=pin_memory, persistent_workers=False
+            )
+            head, train_hist, val_hist = _fit_full_finetune(
+                module, dtrain_ft, dval_ft,
+                num_classes=num_classes, epochs=ft_epochs, lr=ft_lr,
+                weight_decay=ft_weight_decay, seed=seed, device=device,
+                max_grad_norm=ft_max_grad_norm,
+            )
+            del dtrain_ft, dval_ft
+        else:
+            raise ValueError(f"Unknown eval_motion.finetune.mode: {finetune_mode}")
+
+        # Store training curves
+        dataset_histories[key] = (train_hist, val_hist)
+
+
+        
+        print(f"  Evaluating...")
+        # Predictions + probabilities
+        if finetune_mode == "linear_probe":
+            if not torch.isfinite(Zte).all():
+                print("  ⚠ non-finite embeddings in Zte")
+            probs = _predict_probs(head, Zte, device=device).numpy()
+            if not np.isfinite(probs).all():
+                bad = np.where(~np.isfinite(probs))
+                print(f"  ⚠ non-finite probs: {len(bad[0])} entries; "
+                      f"rows with any bad: {len(np.unique(bad[0]))}/{probs.shape[0]}")
+            y_true = yte_mapped.numpy()
+        else:
+            # full finetune: run head on raw windows
+            y_true_list = []
+            probs_list = []
+            dtest_ft = DataLoader(
+                Subset(ds, test_idx), batch_size=bs, shuffle=False,
+                num_workers=num_workers, pin_memory=pin_memory, persistent_workers=False
+            )
+            module.eval()
+            head.eval()
+            with torch.no_grad():
+                for batch in dtest_ft:
+                    x = batch[0].to(device, non_blocking=True).float()
+                    yb = batch[1]
+                    z = module.encode(x)
+                    logits = head(z)
+                    pb = torch.softmax(logits, dim=1).cpu()
+                    probs_list.append(pb)
+                    y_true_list.append(torch.tensor([label_map.get(int(y), 0) for y in yb]).long())
+                    del x, yb, z, logits, pb
+            probs = torch.cat(probs_list, dim=0).numpy()
+            y_true = torch.cat(y_true_list, dim=0).numpy()
+            del dtest_ft, y_true_list, probs_list
+
+        y_pred = probs.argmax(axis=1)
+        metrics = _compute_metrics(y_true=y_true, y_pred=y_pred, y_prob=probs, num_classes=num_classes)
+        acc = metrics.get("acc", float("nan"))
+        print(f"  ✓ Test accuracy: {acc:.4f}")
+
+        # Confusion matrix plot
+        if num_classes <= 50:
+            cm = confusion_matrix(y_true, y_pred, labels=list(range(num_classes)))
+            ds_dir = save_dir / "per_dataset" / key.replace("/", "__")
+            ds_dir.mkdir(parents=True, exist_ok=True)
+            _plot_confusion(cm, None, f"{key} confusion matrix", ds_dir / "confusion_matrix.png")
+
+        results[key] = {
+            **metrics,
+            "n": len(ys),
+            "num_classes": num_classes,
+            "train_n": len(train_idx),
+            "val_n": len(val_idx),
+            "test_n": len(test_idx),
+            }
+
+        del Ztr, ytr, Zv, yv, Zte, yte, head
+        del ytr_mapped, yv_mapped, yte_mapped
+        gc.collect()
+        torch.cuda.empty_cache()
+
+    # Compile final results
+    final_results = {
+        "linear_probe": results,
+        "hz": hz,
+        "window_sec": window_sec,
+        "axial_mode": axial_mode,
+        "timestamp": metadata["timestamp"],
+    }
+
+    # Save all outputs
+    print(f"\n{'='*80}")
+    print("SAVING RESULTS")
+    print(f"{'='*80}\n")
+    
+    # Save metadata
+    _save_metadata(metadata, save_dir)
+    
+    # Save results table
+    df = _save_results_table(final_results, save_dir)
+    
+    # Create plots
+    _plot_results(df, save_dir)
+    _plot_training_curves(dataset_histories, save_dir)
+
+    # Print summary
+    print(f"\n{'='*80}")
+    print("EVALUATION SUMMARY")
+    print(f"{'='*80}")
+    for key, res in results.items():
+        if "error" in res:
+            print(f"{key:25s}: ERROR - {res['error']}")
+        else:
+            print(f"{key:25s}: {res['acc']:.4f} (n={res['n']}, classes={res['num_classes']})")
+    
+    # Overall statistics
+    valid_accs = [res["acc"] for res in results.values() if "error" not in res]
+    if valid_accs:
+        print(f"\n{'='*80}")
+        print(f"Mean Accuracy: {np.mean(valid_accs):.4f} ± {np.std(valid_accs):.4f}")
+        print(f"Median Accuracy: {np.median(valid_accs):.4f}")
+        print(f"Successful: {len(valid_accs)} / {len(results)} datasets")
+        print(f"{'='*80}\n")
+
+    return final_results

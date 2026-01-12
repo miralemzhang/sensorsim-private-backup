@@ -121,6 +121,7 @@ class PatientGroupedAccelWindowDataset(Dataset):
         axis_reduce: Literal["l2", "mean", "sum"] = "l2",
         return_id: bool = False,
         seed: int = 42,
+        patient_subsample_ratio: float = 1.0,
     ):
         self.file_extension = file_extension
         self.input_format = input_format
@@ -138,6 +139,7 @@ class PatientGroupedAccelWindowDataset(Dataset):
         self.axis_reduce = axis_reduce
         self.return_id = bool(return_id)
         self.seed = int(seed)
+        self.patient_subsample_ratio = float(patient_subsample_ratio)
 
         if not self.assume_fixed_duration:
             raise ValueError("PatientGroupedAccelWindowDataset currently requires assume_fixed_duration=true")
@@ -172,7 +174,18 @@ class PatientGroupedAccelWindowDataset(Dataset):
         split_map = load_patient_split_csv(split_csv)
         if split not in split_map:
             raise ValueError(f"split '{split}' not found in {split_csv}. Available: {sorted(split_map.keys())}")
-        self.patient_ids = split_map[split]
+        patient_ids = split_map[split]
+        if self.patient_subsample_ratio < 1.0:
+            if not (0.0 < self.patient_subsample_ratio <= 1.0):
+                raise ValueError(
+                    f"patient_subsample_ratio must be in (0,1], got {self.patient_subsample_ratio}"
+                )
+            n_keep = max(1, int(round(len(patient_ids) * self.patient_subsample_ratio)))
+            # Deterministic subsample independent of filesystem ordering.
+            ranked = sorted(patient_ids, key=lambda pid: _stable_hash_to_int(pid, seed=self.seed))
+            patient_ids = sorted(ranked[:n_keep])
+
+        self.patient_ids = patient_ids
         patient_set = set(self.patient_ids)
 
         # resolve roots

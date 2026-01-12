@@ -1,0 +1,11 @@
+==========================================
+ts_ssl PatchTST pretraining -- 30s window
+Job ID: unknown
+Node: gh-login01.delta.ncsa.illinois.edu
+Started at: Fri 09 Jan 2026 03:05:58 PM CST
+CUDA_VISIBLE_DEVICES: unset
+==========================================
+python: /u/sarahhjiang/venvs/ts_ssl_plvenv/bin/python
+exe: /u/sarahhjiang/venvs/ts_ssl_plvenv/bin/python
+cuda: False 0
+Job terminated at Fri 09 Jan 2026 03:06:01 PM CST

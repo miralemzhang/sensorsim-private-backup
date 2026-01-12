@@ -26,6 +26,8 @@ def build_trainer(cfg: Dict[str, Any]) -> pl.Trainer:
     tcfg = cfg.get("trainer", {})
     callbacks = []
 
+    validation_disabled = tcfg.get("limit_val_batches", None) in (0, 0.0)
+
     # Progress bar: force-enabled by default so users can see training is running.
     # Some cluster environments/launchers disable it implicitly; we make it explicit.
     if tcfg.get("enable_progress_bar", True):
@@ -50,37 +52,49 @@ def build_trainer(cfg: Dict[str, Any]) -> pl.Trainer:
 
         every_n_train_steps = ckpt_cfg.get("every_n_train_steps", None)
 
-        monitor = ckpt_cfg.get("monitor", "val/loss")
-        mode = ckpt_cfg.get("mode", "min")
-        if cfg.get("data", {}).get("val_split", 0.1) in (0, 0.0, None):
-            monitor = "train/loss"
-            mode = "min"
-
-        # If we're checkpointing during training (long epochs), default to a train metric.
-        # Otherwise, step-based checkpointing can be skipped if val metrics never appear.
-        if every_n_train_steps not in (None, 0) and isinstance(monitor, str) and monitor.startswith("val"):
-            monitor = "train/loss"
-            mode = "min"
-
         filename = ckpt_cfg.get("filename", "epoch={epoch:04d}-step={step}")
         # When checkpointing during training, avoid templates requiring val metrics.
         if every_n_train_steps not in (None, 0) and isinstance(filename, str) and "val" in filename:
             filename = "epoch={epoch:04d}-step={step}"
 
-        checkpoint_cb = ModelCheckpoint(
-            dirpath=ckpt_dir,
-            monitor=monitor,
-            mode=mode,
-            filename=filename,
-            save_top_k=int(ckpt_cfg.get("save_top_k", 1)),
-            save_last=bool(ckpt_cfg.get("save_last", True)),
-            every_n_epochs=ckpt_cfg.get("every_n_epochs", 1),
-            every_n_train_steps=every_n_train_steps,
-            train_time_interval=ckpt_cfg.get("train_time_interval", None),
-            save_on_train_epoch_end=bool(ckpt_cfg.get("save_on_train_epoch_end", False)),
-        )
+        # (1) Periodic step checkpoints: keep intermediates regardless of monitored metrics.
+        # This is what you want for "save every 1000 steps" and keep them all.
+        if every_n_train_steps not in (None, 0):
+            callbacks.append(
+                ModelCheckpoint(
+                    dirpath=ckpt_dir,
+                    filename=filename,
+                    save_top_k=-1,  # keep all step checkpoints
+                    save_last=bool(ckpt_cfg.get("save_last", True)),
+                    every_n_train_steps=every_n_train_steps,
+                    every_n_epochs=None,
+                    train_time_interval=ckpt_cfg.get("train_time_interval", None),
+                    save_on_train_epoch_end=bool(ckpt_cfg.get("save_on_train_epoch_end", False)),
+                )
+            )
 
-        callbacks.append(checkpoint_cb)
+        # (2) Best checkpoint: separate callback so "best" selection doesn't delete intermediates.
+        if not validation_disabled:
+            monitor = ckpt_cfg.get("monitor", "val/loss")
+            mode = ckpt_cfg.get("mode", "min")
+            if cfg.get("data", {}).get("val_split", 0.1) in (0, 0.0, None):
+                monitor = "train/loss"
+                mode = "min"
+
+            callbacks.append(
+                ModelCheckpoint(
+                    dirpath=ckpt_dir,
+                    monitor=monitor,
+                    mode=mode,
+                    filename=filename,
+                    save_top_k=int(ckpt_cfg.get("save_top_k", 1)),
+                    save_last=False,  # handled by the periodic callback when enabled
+                    every_n_epochs=ckpt_cfg.get("every_n_epochs", 1),
+                    every_n_train_steps=None,
+                    train_time_interval=None,
+                    save_on_train_epoch_end=bool(ckpt_cfg.get("save_on_train_epoch_end", False)),
+                )
+            )
 
     if tcfg.get("enable_lr_monitor", True):
         callbacks.append(LearningRateMonitor(logging_interval="step"))
@@ -131,6 +145,53 @@ def build_trainer(cfg: Dict[str, Any]) -> pl.Trainer:
         callbacks=callbacks,
         logger=logger,
     )
+
+    # Common Lightning limit knobs (needed for config/dotlist overrides)
+    for key in (
+        "limit_train_batches",
+        "limit_val_batches",
+        "limit_test_batches",
+        "limit_predict_batches",
+    ):
+        if key in tcfg:
+            trainer_kwargs[key] = tcfg[key]
+
+    # Validation cadence:
+    # - By default Lightning validates at the end of each epoch.
+    # - If we're saving periodic step checkpoints, it is often useful to validate on the
+    #   same cadence so `val/loss` (and "best") updates regularly.
+    # Users can always override by setting trainer.val_check_interval in the config.
+    if validation_disabled:
+        # Fully disable validation (avoid long/buggy val loops). Periodic step checkpoints still work.
+        trainer_kwargs.pop("val_check_interval", None)
+        trainer_kwargs.setdefault("check_val_every_n_epoch", 10**9)
+        trainer_kwargs.setdefault("num_sanity_val_steps", 0)
+    else:
+        if "val_check_interval" in tcfg:
+            trainer_kwargs["val_check_interval"] = tcfg["val_check_interval"]
+        else:
+            ckpt_cfg = cfg.get("checkpointing", {})
+            every_n_train_steps = ckpt_cfg.get("every_n_train_steps", None)
+            if every_n_train_steps not in (None, 0):
+                trainer_kwargs["val_check_interval"] = int(every_n_train_steps)
+
+    if "check_val_every_n_epoch" in tcfg:
+        trainer_kwargs["check_val_every_n_epoch"] = tcfg["check_val_every_n_epoch"]
+    if "num_sanity_val_steps" in tcfg:
+        trainer_kwargs["num_sanity_val_steps"] = tcfg["num_sanity_val_steps"]
+
+    # IMPORTANT: Prevent Lightning from automatically wrapping/replacing the DataLoader sampler
+    # (e.g., with DistributedSampler), which can materialize huge permutations and OOM on large datasets.
+    # This is needed when using custom patient-level samplers.
+    import inspect
+
+    sig = inspect.signature(pl.Trainer)
+    if "use_distributed_sampler" in sig.parameters:
+        trainer_kwargs["use_distributed_sampler"] = bool(tcfg.get("use_distributed_sampler", True))
+    elif "replace_sampler_ddp" in sig.parameters:
+        # Older Lightning versions used replace_sampler_ddp with inverse semantics.
+        use_ds = bool(tcfg.get("use_distributed_sampler", True))
+        trainer_kwargs["replace_sampler_ddp"] = use_ds
     # Optional deterministic
     if "deterministic" in tcfg:
         trainer_kwargs["deterministic"] = tcfg["deterministic"]

@@ -3,6 +3,7 @@ from __future__ import annotations
 import argparse
 from pathlib import Path
 from typing import Any, Dict, List, Optional
+import inspect
 
 import importlib.util
 
@@ -40,6 +41,17 @@ def main(argv: Optional[List[str]] = None) -> None:
     p.add_argument("--train_frac", type=float, default=0.7)
     p.add_argument("--val_frac", type=float, default=0.15)
     p.add_argument("--group_by_subject", action="store_true")
+    p.add_argument(
+        "--group_key",
+        default="subject_id",
+        help="When using --group_by_subject, group windows by this MotionDataset sample metadata key (e.g., subject_id or session_id)",
+    )
+    p.add_argument(
+        "--group_split_restarts",
+        type=int,
+        default=200,
+        help="Number of randomized greedy restarts for subject-grouped splitting (higher is slower but can balance better)",
+    )
     p.add_argument("--overwrite", action="store_true", help="Overwrite existing {dataset}_splits.json files")
 
     p.add_argument(
@@ -105,7 +117,7 @@ def main(argv: Optional[List[str]] = None) -> None:
     for key in dataset_keys:
         print(f"\n=== {key} ===")
         try:
-            ds = motion.MotionDataset(
+            ds_kwargs = dict(
                 data_root=args.data_root,
                 dataset_name=key,
                 sampling_rate=float(args.sampling_rate),
@@ -117,11 +129,23 @@ def main(argv: Optional[List[str]] = None) -> None:
                 return_majority_label=True,
                 top_k_labels=args.top_k_labels,
                 max_unwanted_frac=float(args.max_unwanted_frac),
-                allowed_label_ids=args.allowed_label_ids,
                 max_files_per_dataset=args.max_files_per_dataset,
                 max_windows=args.max_windows,
                 subsample_ratio=args.subsample_ratio,
             )
+
+            # Backwards/forwards compatibility: some MotionDataset versions don't support allowed_label_ids.
+            if args.allowed_label_ids is not None:
+                sig = inspect.signature(motion.MotionDataset.__init__)
+                if "allowed_label_ids" in sig.parameters:
+                    ds_kwargs["allowed_label_ids"] = args.allowed_label_ids
+                else:
+                    raise TypeError(
+                        "--allowed_label_ids was provided, but motion_dataloader.MotionDataset does not support it. "
+                        "Remove --allowed_label_ids or update MotionDataset to accept it."
+                    )
+
+            ds = motion.MotionDataset(**ds_kwargs)
         except Exception as e:
             print(f"  ERROR creating dataset: {e}")
             continue
@@ -140,6 +164,8 @@ def main(argv: Optional[List[str]] = None) -> None:
             train_frac=args.train_frac,
             val_frac=args.val_frac,
             group_by_subject=bool(args.group_by_subject),
+            group_key=str(args.group_key),
+            group_split_restarts=int(args.group_split_restarts),
             ensure_label_coverage=bool(args.ensure_label_coverage),
             strict_label_coverage=bool(args.strict_label_coverage),
             min_groups_per_label=int(args.min_groups_per_label),

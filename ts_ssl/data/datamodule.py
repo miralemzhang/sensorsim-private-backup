@@ -39,6 +39,7 @@ class UnifiedDataModule(pl.LightningDataModule):
         batch_size: int = 64,
         val_split: float = 0.1,
         train_subsample_ratio: float = 1.0,
+        val_subsample_ratio: float = 0.2,
         num_workers: int = 4,
         pin_memory: bool = True,
         seed: int = 42,
@@ -71,6 +72,7 @@ class UnifiedDataModule(pl.LightningDataModule):
         self.batch_size = int(batch_size)
         self.val_split = float(val_split)
         self.train_subsample_ratio = float(train_subsample_ratio)
+        self.val_subsample_ratio = float(val_subsample_ratio)
         self.num_workers = int(num_workers)
         self.pin_memory = bool(pin_memory)
         self.seed = int(seed)
@@ -166,6 +168,7 @@ class UnifiedDataModule(pl.LightningDataModule):
                 axis_reduce=self.axis_reduce,  # type: ignore[arg-type]
                 return_id=self.return_id,
                 seed=self.seed,
+                patient_subsample_ratio=self.val_subsample_ratio,
             )
 
             self.train_dataset = train_ds
@@ -252,9 +255,18 @@ class UnifiedDataModule(pl.LightningDataModule):
     def val_dataloader(self) -> Optional[DataLoader]:
         if self.val_dataset is None or len(self.val_dataset) == 0:
             return None
+        val_set = self.val_dataset
+        # Only subsample validation set if val_subsample_ratio < 1.0
+        if self.val_subsample_ratio < 1.0:
+            n = len(val_set)
+            n_keep = max(1, int(round(n * self.val_subsample_ratio)))
+            g = torch.Generator().manual_seed(self.seed)
+            idx = torch.randperm(n, generator=g)[:n_keep].tolist()
+            from torch.utils.data import Subset
+            val_set = Subset(val_set, idx)
         if self._val_sampler is not None:
             return DataLoader(
-                self.val_dataset,
+                val_set,
                 batch_size=self.batch_size,
                 sampler=self._val_sampler,
                 shuffle=False,
@@ -264,7 +276,7 @@ class UnifiedDataModule(pl.LightningDataModule):
                 collate_fn=self._collate,
             )
         return DataLoader(
-            self.val_dataset,
+            val_set,
             batch_size=self.batch_size,
             shuffle=False,
             num_workers=self.num_workers,
