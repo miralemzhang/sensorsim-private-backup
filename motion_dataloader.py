@@ -453,8 +453,15 @@ def parse_subject_id(filename: str, dataset_name: str) -> Optional[str]:
         if match:
             return f'P{match.group(1)}'
     elif dataset_name == 'OpportunityUCIDataset':
-        # Format: Opportunity_S1-ADL1_...
-        match = re.search(r'_(S\d+-\w+)_', basename)
+        # Format: Opportunity_S1-ADL1_BACK_acc_20Hz_1703.85s.parquet
+        # Session token is Sx-ADLy / Sx-Drill. For subject-grouped splits we want the subject (Sx).
+        match = re.search(r'_(S\d+)-', basename)
+        if match:
+            return match.group(1)
+    elif dataset_name == 'MHEALTHDATASET':
+        # Format: MHEALTH_mHealth_subject10_chest_acc_20Hz_1966.05s.parquet
+        # We want group-by-subject to use the per-person identifier (e.g., subject10).
+        match = re.search(r'_(subject\d+)_', basename)
         if match:
             return match.group(1)
     else:
@@ -870,6 +877,13 @@ class MotionDataset(Dataset):
         for f in data_files:
             subject_id = parse_subject_id(f, self.dataset_name)
             sensor_type = get_sensor_type_from_filename(f, self.dataset_name)
+
+            session_id = None
+            if self.dataset_name == 'OpportunityUCIDataset':
+                # Example: Opportunity_S1-ADL1_BACK_acc_20Hz_1703.85s.parquet -> S1-ADL1
+                m = re.search(r'_(S\d+-[A-Za-z]+\d*)_', f)
+                if m:
+                    session_id = m.group(1)
             
             if subject_id is None:
                 continue
@@ -918,6 +932,7 @@ class MotionDataset(Dataset):
                 'filename': f,
                 'filepath': os.path.join(self.processed_dir, f),
                 'subject_id': subject_id,
+                'session_id': session_id,
                 'sensor_type': sensor_type,
                 'duration': duration,
                 'placement': placement_tag,
@@ -964,6 +979,7 @@ class MotionDataset(Dataset):
                     )
                     samples.append({
                         'subject_id': subject_id,
+                        'session_id': file_info.get('session_id'),
                         'files': {self.sensor_types[0]: file_info},
                         'duration': file_info['duration'],
                         'label_file': label_file,
@@ -1012,6 +1028,7 @@ class MotionDataset(Dataset):
                         )
                         samples.append({
                             'subject_id': subject_id,
+                            'session_id': pf.get('session_id'),
                             'files': matched_files,
                             'duration': min_duration,
                             'label_file': label_file,
@@ -1759,13 +1776,15 @@ def _group_stratified_split_indices(
     seed: int,
     train_frac: float,
     val_frac: float,
+    n_tries: int = 200,
 ):
     """Heuristic subject-grouped stratified split.
 
     Keeps all windows from the same group (e.g., subject) in one split while
     trying to match global label distribution across splits.
     """
-    rng = np.random.default_rng(int(seed))
+    base_seed = int(seed)
+    rng = np.random.default_rng(base_seed)
     labels = np.asarray(labels)
     groups = np.asarray(groups)
     if labels.shape[0] != groups.shape[0]:
@@ -1803,34 +1822,78 @@ def _group_stratified_split_indices(
         global_hist += h
     global_dist = global_hist / max(1, global_hist.sum())
 
-    # Greedy assignment, large groups first
-    order = sorted(group_names.tolist(), key=lambda g: group_sizes[str(g)], reverse=True)
-    splits = {"train": [], "val": [], "test": []}
-    split_hist = {
-        "train": np.zeros(k, dtype=np.int64),
-        "val": np.zeros(k, dtype=np.int64),
-        "test": np.zeros(k, dtype=np.int64),
-    }
-    split_size = {"train": 0, "val": 0, "test": 0}
+    # Greedy assignment with random restarts; pick best overall objective.
+    base_order = [str(g) for g in group_names.tolist()]
 
-    def score(split_name: str, add_hist: np.ndarray, add_size: int) -> float:
-        new_hist = split_hist[split_name] + add_hist
-        new_size = split_size[split_name] + add_size
-        dist = new_hist / max(1, new_hist.sum())
-        # L1 distance to global distribution + mild penalty for overshooting size.
-        return float(np.abs(dist - global_dist).sum()) + 0.001 * max(0, new_size - target_sizes.get(split_name, 0))
+    def _size_err(split_name: str, size: int) -> float:
+        tgt = int(target_sizes.get(split_name, 0))
+        return float(abs(int(size) - tgt)) / float(max(1, tgt))
 
-    for g in order:
-        g = str(g)
-        h = group_hists[g]
-        s = group_sizes[g]
+    def _dist_err(hist: np.ndarray) -> float:
+        dist = hist / max(1, hist.sum())
+        return float(np.abs(dist - global_dist).sum())
 
-        candidates = ["train", "val", "test"]
-        rng.shuffle(candidates)
-        best = min(candidates, key=lambda sp: score(sp, h, s))
-        splits[best].append(g)
-        split_hist[best] += h
-        split_size[best] += s
+    def _final_objective(split_hist: Dict[str, np.ndarray], split_size: Dict[str, int]) -> float:
+        # Encourage each split's distribution to match the global distribution and sizes to match targets.
+        obj = 0.0
+        size_weight = 4.0
+        dist_weight = 1.0
+        for sp in ("train", "val", "test"):
+            tgt = int(target_sizes.get(sp, 0))
+            size_ratio = float(min(1.0, split_size[sp] / float(max(1, tgt))))
+            obj += dist_weight * size_ratio * _dist_err(split_hist[sp])
+            obj += size_weight * _size_err(sp, split_size[sp])
+        return obj
+
+    best_splits = None
+    best_obj = float("inf")
+    n_tries = int(max(1, n_tries))
+    for t in range(n_tries):
+        trial_rng = np.random.default_rng(base_seed + 1337 * t)
+
+        # Size-first ordering with a tiny random jitter to escape bad greedy paths.
+        order = sorted(
+            base_order,
+            key=lambda g: (
+                -group_sizes[str(g)],
+                float(trial_rng.random()),
+            ),
+        )
+
+        splits = {"train": [], "val": [], "test": []}
+        split_hist = {
+            "train": np.zeros(k, dtype=np.int64),
+            "val": np.zeros(k, dtype=np.int64),
+            "test": np.zeros(k, dtype=np.int64),
+        }
+        split_size = {"train": 0, "val": 0, "test": 0}
+
+        def score(split_name: str, add_hist: np.ndarray, add_size: int) -> float:
+            new_hist = split_hist[split_name] + add_hist
+            new_size = split_size[split_name] + add_size
+            tgt = int(target_sizes.get(split_name, 0))
+            size_ratio = float(min(1.0, new_size / float(max(1, tgt))))
+            # Heavily encourage meeting target sizes; only then care strongly about label distribution.
+            return 4.0 * _size_err(split_name, new_size) + 1.0 * size_ratio * _dist_err(new_hist)
+
+        for g in order:
+            g = str(g)
+            h = group_hists[g]
+            s = group_sizes[g]
+
+            candidates = ["train", "val", "test"]
+            trial_rng.shuffle(candidates)
+            best = min(candidates, key=lambda sp: score(sp, h, s))
+            splits[best].append(g)
+            split_hist[best] += h
+            split_size[best] += s
+
+        obj = _final_objective(split_hist, split_size)
+        if obj < best_obj:
+            best_obj = obj
+            best_splits = splits
+
+    splits = best_splits if best_splits is not None else {"train": [], "val": [], "test": []}
 
     # Expand back to window indices
     train_idx = np.concatenate([group_indices[g] for g in splits["train"]]) if splits["train"] else np.array([], dtype=int)
@@ -1844,8 +1907,8 @@ def _group_stratified_split_indices(
     return train_idx.tolist(), val_idx.tolist(), test_idx.tolist()
 
 
-def compute_window_labels_and_groups(ds: "MotionDataset") -> Tuple[np.ndarray, List[str]]:
-    """Compute per-window labels and aligned group ids (subject_id).
+def compute_window_labels_and_groups(ds: "MotionDataset", *, group_key: str = "subject_id") -> Tuple[np.ndarray, List[str]]:
+    """Compute per-window labels and aligned group ids.
 
     Returns:
         labels: (N,) int labels
@@ -1858,10 +1921,11 @@ def compute_window_labels_and_groups(ds: "MotionDataset") -> Tuple[np.ndarray, L
     if not getattr(ds, "return_majority_label", False):
         raise ValueError("compute_window_labels_and_groups requires return_majority_label=True")
 
+    group_key = str(group_key)
     groups: List[str] = []
     for (sample_idx, _window_offset) in ds.valid_windows:
-        subj = ds.samples[int(sample_idx)].get("subject_id", "unknown")
-        groups.append(str(subj))
+        g = ds.samples[int(sample_idx)].get(group_key, "unknown")
+        groups.append(str(g))
 
     # ds.get_all_labels() iterates windows in the same order as ds.valid_windows.
     ys = ds.get_all_labels()
@@ -1882,6 +1946,8 @@ def make_or_load_frozen_split(
     train_frac: float = 0.7,
     val_frac: float = 0.15,
     group_by_subject: bool = False,
+    group_key: str = "subject_id",
+    group_split_restarts: int = 200,
     ensure_label_coverage: bool = False,
     strict_label_coverage: bool = False,
     min_groups_per_label: int = 3,
@@ -1894,7 +1960,8 @@ def make_or_load_frozen_split(
     If you change filtering knobs like max_windows/subsample_ratio/window_size,
     you should generate a new split file.
 
-    Note: ensure_label_coverage is currently a best-effort no-op (default False).
+    Note: with group_by_subject=True, ensure_label_coverage applies a best-effort
+    subject-level adjustment to cover feasible labels in train/val/test.
     """
     import json
     from collections import Counter
@@ -1911,28 +1978,177 @@ def make_or_load_frozen_split(
                 "test": list(payload["splits"]["test"]),
             }
 
-    ys, groups = compute_window_labels_and_groups(ds)
+    ys, groups = compute_window_labels_and_groups(ds, group_key=str(group_key))
     if ys.size == 0:
         return {"train": [], "val": [], "test": []}
 
-    if ensure_label_coverage and group_by_subject:
-        # We accept the flag for CLI compatibility. For now, use the standard
-        # grouped split heuristic; strict mode can be added if needed.
-        if strict_label_coverage:
-            warnings.warn(
-                "strict_label_coverage requested but not enforced; using standard grouped split heuristic.",
-                RuntimeWarning,
-            )
-        _ = int(min_groups_per_label)  # reserved for a future implementation
+    def _enforce_group_label_coverage(
+        labels: np.ndarray,
+        group_ids: List[str],
+        splits_in: Dict[str, List[int]],
+        *,
+        min_groups_per_label: int,
+        strict: bool,
+        seed: int,
+    ) -> Dict[str, List[int]]:
+        """Best-effort enforcement that each feasible label appears in train/val/test.
+
+        Operates at the group (subject) level to avoid leakage.
+        """
+        rng = np.random.default_rng(int(seed))
+
+        labels = np.asarray(labels, dtype=np.int64)
+        group_arr = np.asarray([str(g) for g in group_ids])
+        if labels.shape[0] != group_arr.shape[0]:
+            raise ValueError(f"labels/groups length mismatch: {labels.shape[0]} vs {group_arr.shape[0]}")
+
+        unique_labels = np.unique(labels)
+        group_names = np.unique(group_arr)
+
+        # Build per-group indices and label-sets
+        group_to_indices: Dict[str, np.ndarray] = {}
+        group_to_labelset: Dict[str, set] = {}
+        label_to_groups: Dict[int, set] = {int(l): set() for l in unique_labels.tolist()}
+
+        for g in group_names:
+            g = str(g)
+            idxs = np.where(group_arr == g)[0]
+            group_to_indices[g] = idxs
+            ls = set(int(x) for x in np.unique(labels[idxs]).tolist())
+            group_to_labelset[g] = ls
+            for l in ls:
+                label_to_groups[int(l)].add(g)
+
+        # Only enforce labels that appear in enough distinct groups.
+        enforce_labels = [l for l, gs in label_to_groups.items() if len(gs) >= int(min_groups_per_label)]
+
+        # Convert existing window-index splits into group splits.
+        split_to_groups: Dict[str, set] = {"train": set(), "val": set(), "test": set()}
+        for sp in ("train", "val", "test"):
+            idxs = np.asarray(splits_in.get(sp, []) or [], dtype=int)
+            if idxs.size == 0:
+                continue
+            split_to_groups[sp] = set(str(g) for g in np.unique(group_arr[idxs]).tolist())
+
+        # Helper: which labels are currently covered by a split
+        def covered_labels(split_name: str) -> set:
+            cov = set()
+            for g in split_to_groups[split_name]:
+                cov |= group_to_labelset.get(g, set())
+            return cov
+
+        # Iterate; try to fix missing labels by moving ONE group at a time.
+        # Keep it conservative to avoid thrashing.
+        for _pass in range(25):
+            changed = False
+
+            cov = {sp: covered_labels(sp) for sp in ("train", "val", "test")}
+            missing = {
+                sp: [l for l in enforce_labels if int(l) not in cov[sp]]
+                for sp in ("train", "val", "test")
+            }
+            if not any(missing[sp] for sp in ("train", "val", "test")):
+                break
+
+            # Address the split with the most missing labels first.
+            target_split = max(("train", "val", "test"), key=lambda sp: len(missing[sp]))
+            if not missing[target_split]:
+                break
+
+            l = int(missing[target_split][0])
+
+            # Candidate donor splits are those that have the label.
+            donor_splits = [sp for sp in ("train", "val", "test") if sp != target_split and l in cov[sp]]
+            rng.shuffle(donor_splits)
+
+            moved = False
+            for donor in donor_splits:
+                # Find groups in donor that contain label l
+                donor_groups = [g for g in split_to_groups[donor] if l in group_to_labelset.get(g, set())]
+                rng.shuffle(donor_groups)
+                for g in donor_groups:
+                    # Do not move if it would make donor lose label l
+                    donor_cov_without = cov[donor].copy()
+                    # If g is the only provider of some enforced label in donor, avoid moving.
+                    # Compute donor coverage without g cheaply by checking if any other group provides each label.
+                    ok = True
+                    for l2 in enforce_labels:
+                        l2 = int(l2)
+                        if l2 not in cov[donor]:
+                            continue
+                        if l2 in group_to_labelset.get(g, set()):
+                            # would donor still have l2?
+                            still = False
+                            for gg in split_to_groups[donor]:
+                                if gg == g:
+                                    continue
+                                if l2 in group_to_labelset.get(gg, set()):
+                                    still = True
+                                    break
+                            if not still:
+                                ok = False
+                                break
+                    if not ok:
+                        continue
+
+                    # Move group
+                    split_to_groups[donor].remove(g)
+                    split_to_groups[target_split].add(g)
+                    changed = True
+                    moved = True
+                    break
+                if moved:
+                    break
+
+            if not moved:
+                if strict:
+                    raise RuntimeError(
+                        f"Unable to enforce label coverage for dataset={getattr(ds, 'dataset_name', 'unknown')} "
+                        f"(missing label {l} in split {target_split})."
+                    )
+                # Best effort: stop trying.
+                break
+
+            if not changed:
+                break
+
+        # Expand groups back to window indices.
+        out: Dict[str, List[int]] = {}
+        for sp in ("train", "val", "test"):
+            idxs = []
+            for g in split_to_groups[sp]:
+                idxs.append(group_to_indices[g])
+            if idxs:
+                merged = np.concatenate(idxs)
+            else:
+                merged = np.array([], dtype=int)
+            rng.shuffle(merged)
+            out[sp] = merged.tolist()
+        return out
 
     if group_by_subject:
         train_idx, val_idx, test_idx = _group_stratified_split_indices(
-            ys, groups, seed=seed, train_frac=train_frac, val_frac=val_frac
+            ys,
+            groups,
+            seed=seed,
+            train_frac=train_frac,
+            val_frac=val_frac,
+            n_tries=int(group_split_restarts),
         )
     else:
         train_idx, val_idx, test_idx = _stratified_split_indices(ys, seed=seed, train_frac=train_frac, val_frac=val_frac)
 
     splits = {"train": train_idx, "val": val_idx, "test": test_idx}
+
+    if ensure_label_coverage and group_by_subject:
+        splits = _enforce_group_label_coverage(
+            ys,
+            groups,
+            splits,
+            min_groups_per_label=int(min_groups_per_label),
+            strict=bool(strict_label_coverage),
+            seed=int(seed),
+        )
 
     if split_path is not None:
         split_file = Path(split_path)
@@ -1948,12 +2164,13 @@ def make_or_load_frozen_split(
             "train_frac": float(train_frac),
             "val_frac": float(val_frac),
             "group_by_subject": bool(group_by_subject),
+            "group_key": str(group_key),
             "n_windows": int(ys.size),
             "splits": splits,
             "label_counts": {
-                "train": _counts(train_idx),
-                "val": _counts(val_idx),
-                "test": _counts(test_idx),
+                "train": _counts(list(splits.get("train", []) or [])),
+                "val": _counts(list(splits.get("val", []) or [])),
+                "test": _counts(list(splits.get("test", []) or [])),
             },
         }
         with split_file.open("w", encoding="utf-8") as f:
