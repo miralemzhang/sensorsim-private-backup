@@ -225,9 +225,12 @@ def build_experiment(cfg: Dict[str, Any]) -> Dict[str, Any]:
     elif method == "selfpab_legacy":
         from ts_ssl.methods.selfpab_legacy import build_selfpab_legacy_experiment
         return build_selfpab_legacy_experiment(cfg, build_trainer(cfg))
+    elif method == "ar_transformer":
+        from ts_ssl.methods.ar_transformer import build_ar_transformer_experiment
+        return build_ar_transformer_experiment(cfg, build_trainer(cfg))
     else:
         raise ValueError(f"Unknown method.name='{method}'. Expected one of: "
-                         "simclr, dino, patchtst, selfpab, selfpab_legacy, melp, melp_contrastive, ar_gru.")
+                         "simclr, dino, patchtst, selfpab, selfpab_legacy, melp, melp_contrastive, ar_gru, ar_transformer.")
     
 def infer_run_name(cfg: dict) -> str:
     method = cfg.get("method", {}).get("name", "unknown")

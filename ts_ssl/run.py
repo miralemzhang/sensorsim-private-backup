@@ -234,6 +234,11 @@ def apply_preset(cfg: Dict[str, Any]) -> Dict[str, Any]:
         if isinstance(g, dict):
             merge_into(["method", "params"], g)
 
+    if method == "ar_transformer":
+        g = preset.get("patchtst", {})
+        if isinstance(g, dict):
+            merge_into(["method", "params"], g)
+
     return cfg
 
 

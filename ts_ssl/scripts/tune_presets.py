@@ -18,6 +18,7 @@ METHOD_CONFIGS = [
     "selfpab.yaml",
     "melp.yaml",
     "ar_gru.yaml",
+    "ar_transformer.yaml",
 ]
 
 PRESETS = [
