@@ -31,7 +31,9 @@ class SelfPABModule(pl.LightningModule):
         self.native_hz = int(dcfg.get("native_hz", 20))
         self.hz = int(dcfg.get("hz", 20))
         self.window_sec = int(dcfg.get("window_sec", 60))
-        self.channels = int(dcfg.get("channels", 3))
+        # Canonical channel count is data.axes; data.channels is treated as an override
+        # for non-accelerometer modalities.
+        self.channels = int(dcfg.get("channels", dcfg.get("axes", 3)))
 
         # STFT params (legacy-like defaults)
         self.phase = bool(mcfg.get("phase", False))
@@ -194,7 +196,6 @@ class SelfPABModule(pl.LightningModule):
         self.log(f"{stage}/masked_recon", loss, on_step=True, on_epoch=True, prog_bar=False, sync_dist=True)
         return loss
 
-    @torch.no_grad()
     def encode(self, x: torch.Tensor) -> torch.Tensor:
         """Return pooled transformer representation [B, d_model] for evaluation.
         

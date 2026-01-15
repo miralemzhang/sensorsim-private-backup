@@ -62,6 +62,7 @@ class UnifiedDataModule(pl.LightningDataModule):
         # axes
         axes: int = 3,
         axis_reduce: str = "l2",
+        concat_files: int = 1,
         return_id: bool = False,
         patient_shuffle: bool = True,
         patient_shuffle_seed: int = 42,
@@ -105,6 +106,7 @@ class UnifiedDataModule(pl.LightningDataModule):
         self.stride = int(stride)
         self.axes = int(axes)
         self.axis_reduce = axis_reduce
+        self.concat_files = int(concat_files)
         self.return_id = bool(return_id)
 
         self.train_dataset = None
@@ -144,6 +146,7 @@ class UnifiedDataModule(pl.LightningDataModule):
                 cache_last_file=self.cache_last_file,
                 axes=self.axes,
                 axis_reduce=self.axis_reduce,  # type: ignore[arg-type]
+                concat_files=self.concat_files,
                 return_id=self.return_id,
                 seed=self.seed,
             )
@@ -166,6 +169,7 @@ class UnifiedDataModule(pl.LightningDataModule):
                 cache_last_file=self.cache_last_file,
                 axes=self.axes,
                 axis_reduce=self.axis_reduce,  # type: ignore[arg-type]
+                concat_files=self.concat_files,
                 return_id=self.return_id,
                 seed=self.seed,
                 patient_subsample_ratio=self.val_subsample_ratio,
@@ -201,6 +205,7 @@ class UnifiedDataModule(pl.LightningDataModule):
             input_format=self.input_format,
             parquet_columns=self.parquet_columns,
             max_files=self.max_files,
+            concat_files=self.concat_files,
             window_size=self.window_size,
             stride=self.stride,
             hz=self.hz,

@@ -204,7 +204,6 @@ class SelfPABLegacyModule(pl.LightningModule):
 
         return mag
 
-    @torch.no_grad()
     def encode(self, x: torch.Tensor) -> torch.Tensor:
         """
         Encode raw signal to pooled representation.

@@ -24,7 +24,9 @@ class MELPModule(pl.LightningModule):
         self.cfg = cfg
         mcfg = (cfg.get("method", {}) or {}).get("params", {}) or {}
         dcfg = (cfg.get("data", {}) or {})
-        self.channels = int(dcfg.get("channels", 3))
+        # Canonical channel count comes from data.axes (accelerometer x/y/z or magnitude).
+        # data.channels is treated as an optional override.
+        self.channels = int(dcfg.get("channels", dcfg.get("axes", 3)))
         self.window_sec = int(dcfg.get("window_sec", 60))
         self.hz = int(dcfg.get("hz", 20))
 
@@ -32,7 +34,13 @@ class MELPModule(pl.LightningModule):
         model_cfg = (cfg.get("model", {}) or {})
         params = (model_cfg.get("params", {}) or {})
         dcfg = cfg.get("data", {})
-        num_leads = int(dcfg.get("axes", 3))   # C dimension in [B,C,T]
+        num_leads = int(dcfg.get("axes", self.channels))   # C dimension in [B,C,T]
+        if int(self.channels) != int(num_leads):
+            raise ValueError(
+                "MELP requires consistent channel configuration: got data.axes="
+                f"{num_leads} but data.channels={self.channels}. "
+                "Set only data.axes (recommended) or make them match."
+            )
         params["num_leads"] = num_leads       # force consistency with datamodule
 
         self.backbone = ECGFMAccel(**params)
@@ -140,7 +148,6 @@ class MELPModule(pl.LightningModule):
 
         return loss
 
-    @torch.no_grad()
     def encode(self, x: torch.Tensor) -> torch.Tensor:
         """Return pooled MELP representation [B, D] for evaluation.
 

@@ -39,6 +39,7 @@ class AccelWindowDataset(Dataset):
         input_format: Literal["CT", "TC"] = "CT",
         parquet_columns: Optional[list[str]] = None,
         max_files: Optional[int] = None,
+        concat_files: int = 1,
         window_size: int = 1200,
         stride: Optional[int] = None,
         # fixed-duration fast windowing
@@ -58,20 +59,26 @@ class AccelWindowDataset(Dataset):
         self.parquet_columns = parquet_columns or ["X", "Y", "Z"]
         self.hz = hz
         self.native_hz = native_hz
+        self.concat_files = int(concat_files)
         self.window_size = int(window_size)  # target samples per window
         self.stride = int(stride) if stride is not None else int(window_size)  # target samples stride
+
+        if self.concat_files <= 0:
+            raise ValueError(f"concat_files must be >= 1, got {self.concat_files}")
 
         # internal indexing uses native sample counts (files are stored at native_hz)
         if self.hz <= 0 or self.native_hz <= 0:
             raise ValueError(f"Invalid hz/native_hz: {self.hz}/{self.native_hz}")
         if self.hz > self.native_hz:
             raise ValueError(f"Target hz ({self.hz}) cannot exceed native_hz ({self.native_hz})")
-        if not (self.native_hz / self.hz).is_integer():
+        ratio = float(self.native_hz) / float(self.hz)
+        ratio_rounded = int(round(ratio))
+        if abs(ratio - ratio_rounded) > 1e-6:
             raise ValueError(
                 f"native_hz ({self.native_hz}) must be evenly divisible by target hz ({self.hz}). "
-                f"Ratio is {self.native_hz / self.hz}"
+                f"Ratio is {ratio}"
             )
-        self.downsample_factor = int(self.native_hz / self.hz)
+        self.downsample_factor = ratio_rounded
         self._native_window_size = self.window_size * self.downsample_factor
         self._native_stride = self.stride * self.downsample_factor
         self.file_duration_sec = int(file_duration_sec)
@@ -119,13 +126,19 @@ class AccelWindowDataset(Dataset):
         # This is critical for large corpora (millions of files).
         self.window_index: list[WindowIndex] = []
         if self.assume_fixed_duration:
-            self._nwin_per_file = self._compute_windows_per_file(self._file_len_T)
-            if self._nwin_per_file <= 0:
+            if self.concat_files != 1 and not self.assume_fixed_duration:
+                raise ValueError("concat_files > 1 requires assume_fixed_duration=true")
+
+            self._group_len_T = self._file_len_T * self.concat_files
+            self._nwin_per_group = self._compute_windows_per_file(self._group_len_T)
+            if self._nwin_per_group <= 0:
                 raise ValueError(
                     "No windows per file. Check window_size/stride vs file_duration_sec*hz. "
-                    f"Got file_len_T={self._file_len_T}, window_size={self.window_size}, stride={self.stride}."
+                    f"Got group_len_T={self._group_len_T}, window_size={self.window_size}, stride={self.stride}."
                 )
         else:
+            if self.concat_files != 1:
+                raise ValueError("concat_files > 1 is only supported with assume_fixed_duration=true")
             # Fallback for variable-length data.
             self._build_window_index()
 
@@ -134,9 +147,14 @@ class AccelWindowDataset(Dataset):
         self._last_path: Optional[Path] = None
         self._last_x: Optional[torch.Tensor] = None
 
+        # Similar cache for concatenated file groups.
+        self._last_group_start: Optional[int] = None
+        self._last_group_x: Optional[torch.Tensor] = None
+
     def __len__(self) -> int:
         if self.assume_fixed_duration:
-            return len(self.file_paths) * self._nwin_per_file
+            n_groups = len(self.file_paths) // self.concat_files
+            return n_groups * self._nwin_per_group
         return len(self.window_index)
 
     def __getitem__(self, idx: int) -> torch.Tensor:
@@ -145,15 +163,20 @@ class AccelWindowDataset(Dataset):
         tries = 0
         cur_idx = int(idx)
         while True:
-            file_idx, start = self._map_index(cur_idx)
-            path = self.file_paths[file_idx]
             try:
-                x = self._load_file(path)
-                x = self._ensure_channel_first(x)  # [C, T]
+                group_start, start = self._map_index(cur_idx)
+
+                if self.concat_files == 1:
+                    path = self.file_paths[group_start]
+                    x = self._load_file(path)
+                    x = self._ensure_channel_first(x)  # [C, T]
+                else:
+                    x = self._load_group(group_start)
+
                 stop = start + self._native_window_size
                 if x.shape[1] < stop:
                     raise ValueError(
-                        f"Short file: need T>={stop} but got T={x.shape[1]} for {path}"
+                        f"Short sequence: need T>={stop} but got T={x.shape[1]} (concat_files={self.concat_files})"
                     )
 
                 xw = x[:, start:stop]
@@ -164,7 +187,7 @@ class AccelWindowDataset(Dataset):
                     xw = self._reduce_axes(xw)
                 xw = xw.float()
                 if self.return_id:
-                    return xw, torch.tensor(file_idx, dtype=torch.long)
+                    return xw, torch.tensor(group_start, dtype=torch.long)
                 return xw
             except Exception:
                 if not self.tolerate_bad_files:
@@ -207,15 +230,46 @@ class AccelWindowDataset(Dataset):
         return 1 + (last_start // self._native_stride)
 
     def _map_index(self, idx: int) -> tuple[int, int]:
-        """Map global idx -> (file_idx, start)."""
+        """Map global idx -> (group_start_file_idx, start)."""
         if self.assume_fixed_duration:
-            nwin = self._nwin_per_file
-            file_idx = idx // nwin
-            win_idx = idx - file_idx * nwin
+            nwin = self._nwin_per_group
+            group_idx = idx // nwin
+            win_idx = idx - group_idx * nwin
             start = win_idx * self._native_stride
-            return int(file_idx), int(start)
+            group_start = int(group_idx) * int(self.concat_files)
+            return int(group_start), int(start)
         wi = self.window_index[idx]
         return wi.file_idx, wi.start
+
+    def _load_group(self, group_start: int) -> torch.Tensor:
+        if self.concat_files == 1:
+            return self._load_file(self.file_paths[group_start])
+
+        if (
+            self.cache_last_file
+            and self._last_group_start == group_start
+            and self._last_group_x is not None
+        ):
+            return self._last_group_x
+
+        start = int(group_start)
+        end = start + int(self.concat_files)
+        if end > len(self.file_paths):
+            raise IndexError(
+                f"group_start={group_start} out of range for concat_files={self.concat_files} with {len(self.file_paths)} files"
+            )
+
+        xs = []
+        for path in self.file_paths[start:end]:
+            x = self._load_file(path)
+            x = self._ensure_channel_first(x)
+            xs.append(x)
+        x_cat = torch.cat(xs, dim=1)  # [C, T_total]
+
+        if self.cache_last_file:
+            self._last_group_start = group_start
+            self._last_group_x = x_cat
+        return x_cat
 
     def _load_file(self, path: Path) -> torch.Tensor:
         if self.cache_last_file and self._last_path == path and self._last_x is not None:

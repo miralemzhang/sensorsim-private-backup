@@ -58,7 +58,6 @@ class SimCLRModule(pl.LightningModule):
         z = self.encoder(x)
         return self.projection(z)
 
-    @torch.no_grad()
     def encode(self, x: torch.Tensor) -> torch.Tensor:
         """Return a pooled representation [B, D] for evaluation (no projection head)."""
         return self.encoder(x)

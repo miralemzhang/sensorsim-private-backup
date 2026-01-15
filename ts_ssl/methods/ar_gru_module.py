@@ -48,7 +48,6 @@ class ARGRUModule(pl.LightningModule):
         y_hat = self.head(h)  # [B, T-1, C]
         return y_hat
 
-    @torch.no_grad()
     def encode(self, x: torch.Tensor) -> torch.Tensor:
         """Return pooled RNN hidden representation [B, H]."""
         # x: [B, C, T] -> [B, T, C]

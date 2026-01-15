@@ -126,7 +126,6 @@ class DINOModule(pl.LightningModule):
         z = self.student(x)
         return self.student_head(z)
 
-    @torch.no_grad()
     def encode(self, x: torch.Tensor) -> torch.Tensor:
         """Return student backbone representation [B, D] for evaluation."""
         return self.student(x)
