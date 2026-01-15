@@ -655,6 +655,16 @@ def run_motion_linear_probe(cfg: Dict[str, Any], module: Any, out_dir: str | Non
     num_workers = 0 if preload else int(lp.get("num_workers", 4))
     pin_memory = bool(lp.get("pin_memory", True)) and not preload
 
+    flush_every_dataset = bool(ecfg.get("flush_every_dataset", True))
+    flush_plots_every_dataset = bool(ecfg.get("flush_plots_every_dataset", False))
+
+    split_path_or_dir = (
+        ecfg.get("split_path_or_dir", None)
+        or ecfg.get("split_dir", None)
+        or ecfg.get("frozen_split_dir", None)
+    )
+    allow_oob_splits = bool(ecfg.get("allow_oob_splits", False))
+
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     module = module.to(device)
     module.eval()
@@ -696,14 +706,55 @@ def run_motion_linear_probe(cfg: Dict[str, Any], module: Any, out_dir: str | Non
         }
     }
 
+    if split_path_or_dir is not None:
+        metadata["split_config"] = {
+            "mode": "frozen",
+            "split_path_or_dir": str(split_path_or_dir),
+            "allow_oob_splits": allow_oob_splits,
+        }
+    else:
+        metadata["split_config"] = {
+            "mode": "on_the_fly_stratified",
+            "train_frac": train_frac,
+            "val_frac": val_frac,
+            "seed": seed,
+        }
+
     results = {}
     dataset_histories = {}  # Store training curves
     dataset_keys = list(getattr(motion, "DATASET_CONFIGS").keys())
+    include_keys = ecfg.get("datasets", None) or ecfg.get("dataset_keys", None)
+    exclude_keys = ecfg.get("exclude_datasets", None) or ecfg.get("exclude_dataset_keys", None)
+
+    if include_keys is not None:
+        include_set = {str(x) for x in include_keys}
+        dataset_keys = [k for k in dataset_keys if str(k) in include_set]
+
+    if exclude_keys is not None:
+        exclude_set = {str(x) for x in exclude_keys}
+        dataset_keys = [k for k in dataset_keys if str(k) not in exclude_set]
+
+    if not dataset_keys:
+        raise ValueError(
+            "No datasets selected for evaluation. Set eval_motion.datasets (or remove include/exclude filters)."
+        )
+
+    metadata["datasets"] = {
+        "selected": list(dataset_keys),
+        "include": list(include_keys) if include_keys is not None else None,
+        "exclude": list(exclude_keys) if exclude_keys is not None else None,
+    }
     
     for ds_idx, key in enumerate(dataset_keys):
         print(f"\n{'='*60}")
         print(f"[{ds_idx+1}/{len(dataset_keys)}] Evaluating {key}")
         print(f"{'='*60}")
+
+        # Label filtering/encoding can be dataset-specific. By default we defer to MotionDataset's
+        # internal per-dataset defaults (TOP_K_LABELS). Optionally override Recofit only.
+        top_k_labels = ecfg.get("top_k_labels", None)
+        if str(key) == "Recofit" and ecfg.get("top_k_labels_recofit", None) is not None:
+            top_k_labels = ecfg.get("top_k_labels_recofit")
         
         ds = motion.MotionDataset(
             data_root=data_root,
@@ -714,6 +765,7 @@ def run_motion_linear_probe(cfg: Dict[str, Any], module: Any, out_dir: str | Non
             axial_mode=axial_mode,
             placement=ecfg.get("placement", None),
             label_column=ecfg.get("label_column", None),
+            top_k_labels=top_k_labels,
             mode=ecfg.get("mode", "nonoverlap"),
             preload=preload,
             return_majority_label=bool(ecfg.get("return_majority_label", True)),
@@ -753,9 +805,34 @@ def run_motion_linear_probe(cfg: Dict[str, Any], module: Any, out_dir: str | Non
             gc.collect()
             continue
 
-        train_idx, val_idx, test_idx = _stratified_split(
-            ys, seed=seed, train_frac=train_frac, val_frac=val_frac
-        )
+        if split_path_or_dir is not None:
+            if not hasattr(motion, "get_split_indices_for_dataset"):
+                raise AttributeError(
+                    "Frozen splits requested (eval_motion.split_path_or_dir set) but motion_dataloader.py "
+                    "does not define get_split_indices_for_dataset()."
+                )
+            splits, payload = motion.get_split_indices_for_dataset(
+                ds,
+                split_path_or_dir,
+                allow_oob=allow_oob_splits,
+            )
+            train_idx = splits.get("train", [])
+            val_idx = splits.get("val", [])
+            test_idx = splits.get("test", [])
+            print(
+                f"  Using frozen split: train={len(train_idx)} val={len(val_idx)} test={len(test_idx)} "
+                f"(from {split_path_or_dir})"
+            )
+            try:
+                split_meta = payload.get("metadata", {}) or {}
+                if split_meta:
+                    print(f"  Frozen split metadata keys: {sorted(split_meta.keys())}")
+            except Exception:
+                pass
+        else:
+            train_idx, val_idx, test_idx = _stratified_split(
+                ys, seed=seed, train_frac=train_frac, val_frac=val_frac
+            )
         
         if len(train_idx) == 0 or len(test_idx) == 0:
             print(f"  Skipping {key}: insufficient data after split")
@@ -793,18 +870,18 @@ def run_motion_linear_probe(cfg: Dict[str, Any], module: Any, out_dir: str | Non
         Zte, yte = _encode_dataset(module, dtest, device)
         print(f"    Test embeddings: {Zte.shape}")
 
-        # Delete dataloaders FIRST
+        # Delete embedding dataloaders FIRST
         del dtrain, dval, dtest
         gc.collect()  # Force GC to release references
 
-        # THEN clear cache
-        if hasattr(ds, 'clear_cache'):
-            ds.clear_cache()
-
-        # THEN delete dataset
-        del ds
-        gc.collect()
-        torch.cuda.empty_cache()
+        # NOTE: For full_finetune we still need `ds` (raw windows) for train/val/test.
+        # We'll clear/delete it later after evaluation.
+        if finetune_mode == "linear_probe":
+            if hasattr(ds, 'clear_cache'):
+                ds.clear_cache()
+            del ds
+            gc.collect()
+            torch.cuda.empty_cache()
 
         print(f"  Training ({finetune_mode})...")
         # Map labels to a dense [0..K-1] set based on ALL splits (train+val+test)
@@ -833,13 +910,29 @@ def run_motion_linear_probe(cfg: Dict[str, Any], module: Any, out_dir: str | Non
                 batch_size=bs
             )
         elif finetune_mode == "full_finetune":
+            # CrossEntropyLoss requires targets in [0, num_classes-1].
+            # MotionDataset labels are often non-zero-based (e.g. {1,2} for daphnet_fog),
+            # so wrap subsets with a label-mapper.
+            class _LabelMappedDataset(torch.utils.data.Dataset):
+                def __init__(self, base, label_map):
+                    self.base = base
+                    self.label_map = label_map
+
+                def __len__(self):
+                    return len(self.base)
+
+                def __getitem__(self, idx):
+                    x, y = self.base[idx]
+                    y_int = int(y)
+                    return x, int(self.label_map.get(y_int, 0))
+
             # Rebuild loaders for supervised training on raw windows
             dtrain_ft = DataLoader(
-                Subset(ds, train_idx), batch_size=bs, shuffle=True,
+                _LabelMappedDataset(Subset(ds, train_idx), label_map), batch_size=bs, shuffle=True,
                 num_workers=num_workers, pin_memory=pin_memory, persistent_workers=False
             )
             dval_ft = DataLoader(
-                Subset(ds, val_idx), batch_size=bs, shuffle=False,
+                _LabelMappedDataset(Subset(ds, val_idx), label_map), batch_size=bs, shuffle=False,
                 num_workers=num_workers, pin_memory=pin_memory, persistent_workers=False
             )
             head, train_hist, val_hist = _fit_full_finetune(
@@ -873,7 +966,7 @@ def run_motion_linear_probe(cfg: Dict[str, Any], module: Any, out_dir: str | Non
             y_true_list = []
             probs_list = []
             dtest_ft = DataLoader(
-                Subset(ds, test_idx), batch_size=bs, shuffle=False,
+                _LabelMappedDataset(Subset(ds, test_idx), label_map), batch_size=bs, shuffle=False,
                 num_workers=num_workers, pin_memory=pin_memory, persistent_workers=False
             )
             module.eval()
@@ -886,11 +979,16 @@ def run_motion_linear_probe(cfg: Dict[str, Any], module: Any, out_dir: str | Non
                     logits = head(z)
                     pb = torch.softmax(logits, dim=1).cpu()
                     probs_list.append(pb)
-                    y_true_list.append(torch.tensor([label_map.get(int(y), 0) for y in yb]).long())
+                    y_true_list.append(torch.as_tensor(yb).long().cpu())
                     del x, yb, z, logits, pb
             probs = torch.cat(probs_list, dim=0).numpy()
             y_true = torch.cat(y_true_list, dim=0).numpy()
             del dtest_ft, y_true_list, probs_list
+            if hasattr(ds, 'clear_cache'):
+                ds.clear_cache()
+            del ds
+            gc.collect()
+            torch.cuda.empty_cache()
 
         y_pred = probs.argmax(axis=1)
         metrics = _compute_metrics(y_true=y_true, y_pred=y_pred, y_prob=probs, num_classes=num_classes)
@@ -912,6 +1010,24 @@ def run_motion_linear_probe(cfg: Dict[str, Any], module: Any, out_dir: str | Non
             "val_n": len(val_idx),
             "test_n": len(test_idx),
             }
+
+        if flush_every_dataset:
+            try:
+                partial = {
+                    "linear_probe": results,
+                    "hz": hz,
+                    "window_sec": window_sec,
+                    "axial_mode": axial_mode,
+                    "timestamp": metadata["timestamp"],
+                }
+                _save_metadata(metadata, save_dir)
+                df_partial = _save_results_table(partial, save_dir)
+                if flush_plots_every_dataset:
+                    _plot_results(df_partial, save_dir)
+                    _plot_training_curves(dataset_histories, save_dir)
+                print(f"  ✓ Flushed partial results after {key}")
+            except Exception as e:
+                print(f"  ⚠ Failed to flush partial results after {key}: {e}")
 
         del Ztr, ytr, Zv, yv, Zte, yte, head
         del ytr_mapped, yv_mapped, yte_mapped
