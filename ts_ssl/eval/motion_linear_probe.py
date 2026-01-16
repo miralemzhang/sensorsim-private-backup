@@ -476,6 +476,11 @@ def _save_results_table(results: Dict[str, Any], save_dir: Path):
     
     return df
 
+def _load_backbone_from_path(backbone, ckpt_path):
+    ckpt = torch.load(ckpt_path, map_location="cpu")
+    state = ckpt.get("state_dict", ckpt)
+    backbone.load_state_dict(state, strict=False)
+    return backbone
 
 def _save_metadata(metadata: Dict[str, Any], save_dir: Path):
     """Save experiment metadata as JSON."""
@@ -605,7 +610,7 @@ def _plot_training_curves(dataset_histories: Dict[str, Tuple[List, List]], save_
     print(f"✓ Saved training curves to {curves_path}")
 
 
-def run_motion_linear_probe(cfg: Dict[str, Any], module: Any, out_dir: str | None = None) -> Dict[str, Any]:
+def run_motion_linear_probe(cfg: Dict[str, Any], module: Any, ckpt_path: str, out_dir: str | None = None) -> Dict[str, Any]:
     """
     Run per-dataset linear-probe evaluation on MotionFM downstream datasets.
     
@@ -749,6 +754,9 @@ def run_motion_linear_probe(cfg: Dict[str, Any], module: Any, out_dir: str | Non
         print(f"\n{'='*60}")
         print(f"[{ds_idx+1}/{len(dataset_keys)}] Evaluating {key}")
         print(f"{'='*60}")
+
+        module = _load_backbone_from_path(module, ckpt_path)
+        module = module.to(device)
 
         # Label filtering/encoding can be dataset-specific. By default we defer to MotionDataset's
         # internal per-dataset defaults (TOP_K_LABELS). Optionally override Recofit only.

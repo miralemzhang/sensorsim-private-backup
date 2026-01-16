@@ -356,7 +356,7 @@ def main() -> None:
             print(f"[ts_ssl] WARNING: load_state_dict missing={len(missing)} unexpected={len(unexpected)}", flush=True)
 
         # Run MotionFM linear probe (train head + test). This is a separate step.
-        motion_res = run_motion_linear_probe(cfg, module)
+        motion_res = run_motion_linear_probe(cfg, module, ckpt_path)
         print("[ts_ssl] MotionFM linear-probe done.", flush=True)
 
         print("[ts_ssl] MotionFM linear-probe summary (showing first 5):", flush=True)
