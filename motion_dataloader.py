@@ -206,16 +206,16 @@ UNWANTED_LABELS = {
 
 TOP_K_LABELS = {
     'daphnet_fog': None,       # 3 classes (freeze of gait detection)
-    'har70plus': 4,         # 7 classes
-    'harth': 7,             # 12 classes
+    'har70plus': 4,            # matches existing frozen splits
+    'harth': 7,                # matches existing frozen splits
     'HHAR': None,              # 6 classes
     'MHEALTHDATASET': None,    # 12 classes
     'OpportunityUCIDataset': None,  # Many gesture classes, keep top 5
     'PAMAP2_Dataset': None,    # 12 classes
-    'Recofit': 20,             # 73 classes, keep top 10
-    'SamosaTrainingDataset': 10,  # 28 classes, keep top 10
+    'Recofit': 7,              # Enforce top-7 labels for Recofit
+    'SamosaTrainingDataset': 10,  # matches existing frozen splits
     'USC-HAD': None,           # 12 classes
-    'wear_dataset': None,        # 18 classes, keep top 10
+    'wear_dataset': None,
     'wisdm': None,             # 18 classes
 }
 
