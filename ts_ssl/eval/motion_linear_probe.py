@@ -562,8 +562,16 @@ def _plot_results(df: pd.DataFrame, save_dir: Path):
     print(f"✓ Saved plots to {plot_path}")
 
 
-def _plot_training_curves(dataset_histories: Dict[str, Tuple[List, List]], save_dir: Path):
-    """Plot training curves for each dataset."""
+def _plot_training_curves(
+    dataset_histories: Dict[str, Tuple[List, List]],
+    save_dir: Path,
+    *,
+    finetune_mode: str = "linear_probe",
+):
+    """Plot training curves (train/val loss) for each dataset.
+
+    `finetune_mode` is used only to label the output filename.
+    """
     
     # Select up to 12 datasets to plot (avoid overcrowding)
     datasets_to_plot = list(dataset_histories.keys())[:12]
@@ -604,7 +612,8 @@ def _plot_training_curves(dataset_histories: Dict[str, Tuple[List, List]], save_
     
     plt.tight_layout()
     
-    curves_path = save_dir / "linear_probe_training_curves.png"
+    safe_mode = str(finetune_mode).replace("/", "_")
+    curves_path = save_dir / f"finetune_loss_curves__{safe_mode}.png"
     plt.savefig(curves_path, dpi=150, bbox_inches='tight')
     plt.close()
     print(f"✓ Saved training curves to {curves_path}")
@@ -726,7 +735,7 @@ def run_motion_linear_probe(cfg: Dict[str, Any], module: Any, ckpt_path: str, ou
         }
 
     results = {}
-    dataset_histories = {}  # Store training curves
+    dataset_histories = {}  # Store training curves (train_loss, val_loss) per dataset
     dataset_keys = list(getattr(motion, "DATASET_CONFIGS").keys())
     include_keys = ecfg.get("datasets", None) or ecfg.get("dataset_keys", None)
     exclude_keys = ecfg.get("exclude_datasets", None) or ecfg.get("exclude_dataset_keys", None)
@@ -1032,7 +1041,7 @@ def run_motion_linear_probe(cfg: Dict[str, Any], module: Any, ckpt_path: str, ou
                 df_partial = _save_results_table(partial, save_dir)
                 if flush_plots_every_dataset:
                     _plot_results(df_partial, save_dir)
-                    _plot_training_curves(dataset_histories, save_dir)
+                    _plot_training_curves(dataset_histories, save_dir, finetune_mode=finetune_mode)
                 print(f"  ✓ Flushed partial results after {key}")
             except Exception as e:
                 print(f"  ⚠ Failed to flush partial results after {key}: {e}")
@@ -1064,7 +1073,7 @@ def run_motion_linear_probe(cfg: Dict[str, Any], module: Any, ckpt_path: str, ou
     
     # Create plots
     _plot_results(df, save_dir)
-    _plot_training_curves(dataset_histories, save_dir)
+    _plot_training_curves(dataset_histories, save_dir, finetune_mode=finetune_mode)
 
     # Print summary
     print(f"\n{'='*80}")
