@@ -764,6 +764,10 @@ def run_motion_linear_probe(cfg: Dict[str, Any], module: Any, ckpt_path: str, ou
         print(f"[{ds_idx+1}/{len(dataset_keys)}] Evaluating {key}")
         print(f"{'='*60}")
 
+        max_windows_per_class=None
+        if key=='capture24':
+            max_windows_per_class=2000
+
         module = _load_backbone_from_path(module, ckpt_path)
         module = module.to(device)
 
@@ -789,6 +793,7 @@ def run_motion_linear_probe(cfg: Dict[str, Any], module: Any, ckpt_path: str, ou
             max_files_per_dataset=ecfg.get("max_files_per_dataset", None),
             max_windows=ecfg.get("max_windows", None),
             subsample_ratio=ecfg.get("subsample_ratio", None),
+            max_windows_per_class=max_windows_per_class
         )
 
         if len(ds) == 0:

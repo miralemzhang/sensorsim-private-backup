@@ -14,6 +14,7 @@ from dataclasses import dataclass, field
 import torch
 from torch.utils.data import Dataset, DataLoader
 import warnings
+import random
 
 
 # ============================================================================
@@ -62,6 +63,9 @@ LABEL_ENCODERS = {
     },
     'har70plus': {
         '1': 0, '3': 1, '4': 2, '5': 3, '6': 4, '7': 5, '8': 6,
+    },
+    'capture24': {
+        '7030 sleeping': 0, 'home activity': 1, 'transportation': 2, 'leisure': 3, 'mixed-activity': 4, '': -1,
     },
     'HHAR': {
         # Activity labels: stand, sit, stairsdown, stairsup, bike, walk
@@ -175,6 +179,9 @@ CORRUPTED_FILES = {
         'WEAR_S10_left_arm_20Hz_3985.00s.parquet',  # Has NaN values in triaxial channels
     ],
     'daphnet_fog': [],
+    'FoGTurning': [],
+    'OdayFoG': [],
+    'capture24': [],
     'har70plus': [],
     'harth': [],
     'HHAR': [],
@@ -193,6 +200,9 @@ UNWANTED_LABELS = {
     'OpportunityUCIDataset': ['0', '-1', '3', '6'],  # null and missing
     'MHEALTHDATASET': ['0'],  # null/rest
     'daphnet_fog': ['0'],
+    'FoGTurning': [],
+    'OdayFoG': [],
+    'capture24': [''],
     'har70plus': [],  # keep all
     'harth': [],  # keep all
     'wisdm': [],  # keep all
@@ -206,6 +216,8 @@ UNWANTED_LABELS = {
 
 TOP_K_LABELS = {
     'daphnet_fog': None,       # 3 classes (freeze of gait detection)
+    'FoGTurning': None,        # binary (freeze of gait detection)
+    'OdayFoG': None,           # binary (freeze of gait detection)
     'har70plus': 4,            # matches existing frozen splits
     'harth': 7,                # matches existing frozen splits
     'HHAR': None,              # 6 classes
@@ -221,6 +233,8 @@ TOP_K_LABELS = {
 
 PRIORITY_LABELS = {
     'daphnet_fog': [('2', 0.05)],  # Freezing of gait
+    'FoGTurning': [('1', 0.05)],  # Freezing of gait
+    'OdayFoG': [('1', 0.05)],  # Freezing of gait
 }
 
 # Label frequencies for each dataset (sorted by count descending)
@@ -232,6 +246,8 @@ LABEL_FREQUENCIES = {
     'har70plus': ['1', '7', '6', '8', '3', '5', '4'],
     # Integer-labeled datasets (stored as strings)
     'daphnet_fog': ['1', '0', '2'],
+    'FoGTurning': ['1', '0'],
+    'OdayFoG': ['1', '0'],
     'HHAR': ['5', '1', '0', '4', '3', '2', '-1', '-2', '6', '7'],  # walk, sit, stand, bike, stairsup, stairsdown, null, unknown
     'MHEALTHDATASET': ['0', '5', '1', '2', '3', '4', '9', '10', '11', '7', '8', '6', '12'],
     'harth': ['7', '1', '6', '8', '13', '2', '3', '4', '5', '14', '130', '140', '131', '129', '12'],
@@ -277,14 +293,47 @@ LABEL_FREQUENCIES = {
 
 # Dataset configurations
 DATASET_CONFIGS = {
-    'daphnet_fog': DatasetConfig(
-        name='DaphnetFOG',
+    # 'daphnet_fog': DatasetConfig(
+    #     name='DaphnetFOG',
+    #     format_type='standard',
+    #     has_separate_labels=True,
+    #     available_sensors=['accelerometer'],
+    #     sensor_patterns={'accelerometer': []},  # No explicit sensor in filename
+    #     default_sensor='accelerometer',
+    #     placement_patterns=['ankle', 'thigh', 'trunk'],
+    # ),
+    # 'FoGTurning': DatasetConfig(
+    #     name='FoGTurning',
+    #     format_type='standard',
+    #     has_separate_labels=True,
+    #     available_sensors=['accelerometer', 'gyroscope'],
+    #     sensor_patterns={
+    #         'accelerometer': ['acc'],
+    #         'gyroscope': ['gyro'],
+    #     },
+    #     default_sensor='accelerometer',
+    #     placement_patterns=['shank'],
+    # ),
+    # 'OdayFoG': DatasetConfig(
+    #     name='OdayFoG',
+    #     format_type='standard',
+    #     has_separate_labels=True,
+    #     available_sensors=['accelerometer'],
+    #     sensor_patterns={
+    #         'accelerometer': ['acc'],
+    #         'gyroscope': ['gyro'],
+    #     },
+    #     default_sensor='accelerometer',
+    #     placement_patterns=['wrist', 'ankle', 'chest', 'foot', 'head', 'lumbar', 'thigh'],
+    # ),
+    'capture24': DatasetConfig(
+        name='Capture24',
         format_type='standard',
         has_separate_labels=True,
         available_sensors=['accelerometer'],
         sensor_patterns={'accelerometer': []},  # No explicit sensor in filename
         default_sensor='accelerometer',
-        placement_patterns=['ankle', 'thigh', 'trunk'],
+        placement_patterns=['wrist'],
     ),
     'har70plus': DatasetConfig(
         name='HAR70Plus',
@@ -532,7 +581,7 @@ def get_label_file_for_data_file(data_file: str, dataset_name: str, processed_di
         label_path = os.path.join(processed_dir, label_name)
         if os.path.exists(label_path):
             return label_path
-    elif dataset_name == 'HHAR':
+    elif dataset_name == 'HHAR' or dataset_name == "FoGTurning" or dataset_name == "OdayFoG":
         # HHAR: label file has same name + _labels
         label_name = basename.replace('.parquet', '_labels.parquet')
         label_path = os.path.join(processed_dir, label_name)
@@ -664,6 +713,8 @@ class MotionDataset(Dataset):
         max_files_per_dataset: Optional[int] = None,  # NEW
         max_windows: Optional[int] = None,  # NEW
         subsample_ratio: Optional[float] = None,  # NEW
+        max_windows_per_class: Optional[int] = None,  # NEW
+        balance_classes: bool = False,  # NEW - alternative approach
     ):
         self.data_root = data_root
         self.dataset_name = dataset_name
@@ -742,6 +793,8 @@ class MotionDataset(Dataset):
         # (index building may use cache for label filtering)
         self._sample_cache: Dict[int, Tuple[np.ndarray, np.ndarray]] = {}
         
+        self.max_windows_per_class = max_windows_per_class
+        self.balance_classes = balance_classes
         # Calculate number of windows per sample and build index
         # This filters out windows with majority unwanted labels
         self._build_sample_index()
@@ -1042,7 +1095,6 @@ class MotionDataset(Dataset):
                             'duration': min_duration,
                             'label_file': label_file,
                         })
-        
          # APPLY max_files_per_dataset LIMIT
         if self.max_files_per_dataset is not None and len(samples) > self.max_files_per_dataset:
             print(f"  Limiting to {self.max_files_per_dataset} files (from {len(samples)} discovered)")
@@ -1137,7 +1189,7 @@ class MotionDataset(Dataset):
                 else:
                     print(f"  {lbl}: {self.label_distribution[lbl]:,} windows")
             print(f"{'='*60}\n")
-        
+
         # Report filtering stats
         windows_after_filter = len(self.valid_windows)
         if self.total_windows_before_filter > 0:
@@ -1147,6 +1199,67 @@ class MotionDataset(Dataset):
             print(f"Windows after filtering: {windows_after_filter:,}")
             print(f"Dropped: {self.total_windows_before_filter - windows_after_filter:,} ({drop_rate*100:.1f}%)")
         
+        if window_labels_list is not None and (self.max_windows_per_class is not None or self.balance_classes):
+        
+            # Group windows by class
+            class_to_windows = {}
+            for i, label in enumerate(window_labels_list):
+                if label == -1:  # Skip unwanted labels
+                    continue
+                if label not in class_to_windows:
+                    class_to_windows[label] = []
+                class_to_windows[label].append(i)
+            
+            # Determine cap per class
+            if self.balance_classes:
+                # Use size of smallest class
+                cap = min(len(indices) for indices in class_to_windows.values())
+                print(f"  Balancing classes to smallest class size: {cap} windows per class")
+            else:
+                cap = self.max_windows_per_class
+                print(f"  Capping each class to max {cap} windows")
+            
+            # Sample from each class
+            selected_indices = []
+            for label, indices in sorted(class_to_windows.items()):
+                if len(indices) <= cap:
+                    selected_indices.extend(indices)
+                else:
+                    # Randomly sample 'cap' windows from this class
+                    sampled = random.sample(indices, cap)
+                    selected_indices.extend(sampled)
+            
+            selected_indices.sort()  # Keep in original order
+            
+            # Update valid_windows and window_labels
+            self.valid_windows = [self.valid_windows[i] for i in selected_indices]
+            self.window_labels = np.array([window_labels_list[i] for i in selected_indices], dtype=np.int64)
+            window_labels_list = self.window_labels.tolist()
+            
+            # Also update random starts proportionally
+            if len(self.valid_random_starts) > 0:
+                old_count = windows_after_filter  # Now this is defined
+                new_count = len(self.valid_windows)
+                ratio = new_count / max(1, old_count)
+                new_random_count = int(len(self.valid_random_starts) * ratio)
+                self.valid_random_starts = self.valid_random_starts[:new_random_count]
+            
+            # Recompute label distribution after balancing
+            valid_labels = self.window_labels[self.window_labels != -1]
+            unique, counts = np.unique(valid_labels, return_counts=True)
+            self.label_distribution = dict(zip(unique.tolist(), counts.tolist()))
+            
+            print(f"\n{'='*60}")
+            print(f"Label Distribution After Class Balancing")
+            print(f"{'='*60}")
+            for lbl in sorted(self.label_distribution.keys()):
+                if hasattr(self, 'idx_to_label') and self.idx_to_label:
+                    label_name = self.idx_to_label.get(lbl, f"Label_{lbl}")
+                    print(f"  {lbl} ({label_name}): {self.label_distribution[lbl]:,} windows")
+                else:
+                    print(f"  {lbl}: {self.label_distribution[lbl]:,} windows")
+            print(f"{'='*60}\n")
+
         # STEP 2: Apply max_windows limit (hard cap on total windows)
         if self.max_windows is not None and len(self.valid_windows) > self.max_windows:
             print(f"  Limiting to {self.max_windows} windows (from {len(self.valid_windows)} valid)")
@@ -1161,7 +1274,6 @@ class MotionDataset(Dataset):
         
         # STEP 3: Apply subsample_ratio (random sampling of windows)
         if self.subsample_ratio is not None and self.subsample_ratio < 1.0:
-            import random
             n_keep = int(len(self.valid_windows) * self.subsample_ratio)
             print(f"  Subsampling {self.subsample_ratio*100:.1f}% of windows: "
                 f"{len(self.valid_windows)} → {n_keep}")
