@@ -293,17 +293,41 @@ LABEL_FREQUENCIES = {
 
 # Dataset configurations
 DATASET_CONFIGS = {
-    # 'daphnet_fog': DatasetConfig(
-    #     name='DaphnetFOG',
-    #     format_type='standard',
-    #     has_separate_labels=True,
-    #     available_sensors=['accelerometer'],
-    #     sensor_patterns={'accelerometer': []},  # No explicit sensor in filename
-    #     default_sensor='accelerometer',
-    #     placement_patterns=['ankle', 'thigh', 'trunk'],
-    # ),
-    # 'FoGTurning': DatasetConfig(
-    #     name='FoGTurning',
+    'daphnet_fog': DatasetConfig(
+        name='DaphnetFOG',
+        format_type='standard',
+        has_separate_labels=True,
+        available_sensors=['accelerometer'],
+        sensor_patterns={'accelerometer': []},  # No explicit sensor in filename
+        default_sensor='accelerometer',
+        placement_patterns=['ankle', 'thigh', 'trunk'],
+    ),
+    'FoGTurning': DatasetConfig(
+        name='FoGTurning',
+        format_type='standard',
+        has_separate_labels=True,
+        available_sensors=['accelerometer', 'gyroscope'],
+        sensor_patterns={
+            'accelerometer': ['acc'],
+            'gyroscope': ['gyro'],
+        },
+        default_sensor='accelerometer',
+        placement_patterns=['shank'],
+    ),
+    'OdayFoG': DatasetConfig(
+        name='OdayFoG',
+        format_type='standard',
+        has_separate_labels=True,
+        available_sensors=['accelerometer'],
+        sensor_patterns={
+            'accelerometer': ['acc'],
+            'gyroscope': ['gyro'],
+        },
+        default_sensor='accelerometer',
+        placement_patterns=['wrist', 'ankle', 'chest', 'foot', 'head', 'lumbar', 'thigh'],
+    ),
+    # 'PADS_PDLabeled': DatasetConfig(
+    #     name='PADS_PDLabeled',
     #     format_type='standard',
     #     has_separate_labels=True,
     #     available_sensors=['accelerometer', 'gyroscope'],
@@ -312,19 +336,7 @@ DATASET_CONFIGS = {
     #         'gyroscope': ['gyro'],
     #     },
     #     default_sensor='accelerometer',
-    #     placement_patterns=['shank'],
-    # ),
-    # 'OdayFoG': DatasetConfig(
-    #     name='OdayFoG',
-    #     format_type='standard',
-    #     has_separate_labels=True,
-    #     available_sensors=['accelerometer'],
-    #     sensor_patterns={
-    #         'accelerometer': ['acc'],
-    #         'gyroscope': ['gyro'],
-    #     },
-    #     default_sensor='accelerometer',
-    #     placement_patterns=['wrist', 'ankle', 'chest', 'foot', 'head', 'lumbar', 'thigh'],
+    #     placement_patterns=['rightwrist', 'leftwrist'],
     # ),
     'capture24': DatasetConfig(
         name='Capture24',
