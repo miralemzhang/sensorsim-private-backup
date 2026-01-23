@@ -63,6 +63,7 @@ class UnifiedDataModule(pl.LightningDataModule):
         axes: int = 3,
         axis_reduce: str = "l2",
         concat_files: int = 1,
+        require_consecutive_files: bool = True,
         return_id: bool = False,
         patient_shuffle: bool = True,
         patient_shuffle_seed: int = 42,
@@ -107,6 +108,7 @@ class UnifiedDataModule(pl.LightningDataModule):
         self.axes = int(axes)
         self.axis_reduce = axis_reduce
         self.concat_files = int(concat_files)
+        self.require_consecutive_files = bool(require_consecutive_files)
         self.return_id = bool(return_id)
 
         self.train_dataset = None
@@ -121,12 +123,6 @@ class UnifiedDataModule(pl.LightningDataModule):
         # Patient-level split + sampling (avoids materializing huge window index lists).
         # Enabled when split_csv is provided (expects patient_id,split with train/val).
         if self.split_csv is not None:
-            if self.train_subsample_ratio != 1.0:
-                raise ValueError(
-                    "train_subsample_ratio is not supported with split_csv patient split yet. "
-                    "Use max_files for quick runs."
-                )
-
             train_ds = PatientGroupedAccelWindowDataset(
                 data_root=self.data_root,
                 split_csv=self.split_csv,
@@ -147,8 +143,10 @@ class UnifiedDataModule(pl.LightningDataModule):
                 axes=self.axes,
                 axis_reduce=self.axis_reduce,  # type: ignore[arg-type]
                 concat_files=self.concat_files,
+                require_consecutive_files=self.require_consecutive_files,
                 return_id=self.return_id,
                 seed=self.seed,
+                patient_subsample_ratio=self.train_subsample_ratio,
             )
             val_ds = PatientGroupedAccelWindowDataset(
                 data_root=self.data_root,
@@ -170,6 +168,7 @@ class UnifiedDataModule(pl.LightningDataModule):
                 axes=self.axes,
                 axis_reduce=self.axis_reduce,  # type: ignore[arg-type]
                 concat_files=self.concat_files,
+                require_consecutive_files=self.require_consecutive_files,
                 return_id=self.return_id,
                 seed=self.seed,
                 patient_subsample_ratio=self.val_subsample_ratio,

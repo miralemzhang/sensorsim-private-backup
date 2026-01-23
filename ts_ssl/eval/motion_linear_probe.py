@@ -145,7 +145,9 @@ def _encode_dataset(module, dl, device):
         with torch.cuda.amp.autocast(enabled=use_amp):
             z = module.encode(x)
 
-        Z_chunks.append(z)  # keep on GPU
+        # Some backbones may emit fp16 under autocast; keep embeddings in fp32 for
+        # stable, consistent linear-probe training.
+        Z_chunks.append(z.float())  # keep on GPU
         Y_chunks.append(y if torch.is_tensor(y) else torch.tensor(y))
 
     Z = torch.cat(Z_chunks, dim=0)
@@ -170,6 +172,14 @@ def _fit_linear_head(
 ):
     """Fit linear head with improved memory management."""
     torch.manual_seed(seed)
+
+    # Keep features in fp32 for linear head training.
+    # (Z_* are CPU tensors coming from _encode_dataset)
+    if Z_train.dtype != torch.float32:
+        Z_train = Z_train.float()
+    if Z_val.dtype != torch.float32:
+        Z_val = Z_val.float()
+
     head = nn.Linear(Z_train.shape[1], num_classes).to(device)
     opt = torch.optim.AdamW(head.parameters(), lr=lr, weight_decay=weight_decay)
     loss_fn = nn.CrossEntropyLoss()
@@ -188,7 +198,7 @@ def _fit_linear_head(
         
         for i in range(0, Z_train.shape[0], bs):
             idx = perm[i:i+bs]
-            xb = Z_train[idx].to(device)
+            xb = Z_train[idx].to(device, dtype=head.weight.dtype)
             yb = y_train[idx].to(device).long()
             logits = head(xb)
             loss = loss_fn(logits, yb)
@@ -206,7 +216,7 @@ def _fit_linear_head(
 
         head.eval()
         with torch.no_grad():
-            logits = head(Z_val.to(device))
+            logits = head(Z_val.to(device, dtype=head.weight.dtype))
             vloss = loss_fn(logits, y_val.to(device).long()).item()
             val_history.append(vloss)
             del logits
@@ -432,7 +442,8 @@ def _save_results_table(results: Dict[str, Any], save_dir: Path):
     
     # Save formatted text table
     txt_path = save_dir / "linear_probe_results.txt"
-    with open(txt_path, "w") as f:
+    # Some cluster environments default to ASCII locales; force UTF-8.
+    with open(txt_path, "w", encoding="utf-8") as f:
         f.write("="*80 + "\n")
         f.write("LINEAR PROBE EVALUATION RESULTS\n")
         f.write("="*80 + "\n\n")
@@ -454,7 +465,8 @@ def _save_results_table(results: Dict[str, Any], save_dir: Path):
                 f.write(f"{dataset:<25} {'N/A':>10} {int(row['n_samples']):>10} {int(row['n_classes']):>10} {'ERROR':>15}\n")
             else:
                 acc = row["accuracy"]
-                f.write(f"{dataset:<25} {acc:>10.4f} {int(row['n_samples']):>10} {int(row['n_classes']):>10} {'✓':>15}\n")
+                # Keep status ASCII-safe to avoid locale-dependent encoding failures.
+                f.write(f"{dataset:<25} {acc:>10.4f} {int(row['n_samples']):>10} {int(row['n_classes']):>10} {'OK':>15}\n")
         
         f.write("\n" + "-"*80 + "\n\n")
         
@@ -656,7 +668,10 @@ def run_motion_linear_probe(cfg: Dict[str, Any], module: Any, ckpt_path: str, ou
     train_frac = float(lp.get("train_frac", 0.7))
     val_frac = float(lp.get("val_frac", 0.15))
 
-    ft = (ecfg.get("finetune", {}) or {})
+    # Finetune config:
+    # - preferred: eval_motion.finetune.* (specific to MotionFM evaluation)
+    # - fallback: run.finetune.* (older configs/scripts)
+    ft = (ecfg.get("finetune", None) or (cfg.get("run", {}) or {}).get("finetune", {}) or {})
     finetune_mode = str(ft.get("mode", "linear_probe"))
     ft_epochs = int(ft.get("epochs") or epochs)
     ft_lr = float(ft.get("lr") or lr)
@@ -867,88 +882,77 @@ def run_motion_linear_probe(cfg: Dict[str, Any], module: Any, ckpt_path: str, ou
 
         print(f"  Split sizes - train: {len(train_idx)}, val: {len(val_idx)}, test: {len(test_idx)}")
 
-        dtrain = DataLoader(
-            Subset(ds, train_idx), batch_size=bs, shuffle=False,
-            num_workers=num_workers, pin_memory=pin_memory, persistent_workers=False
-        )
-        dval = DataLoader(
-            Subset(ds, val_idx), batch_size=bs, shuffle=False,
-            num_workers=num_workers, pin_memory=pin_memory, persistent_workers=False
-        )
-        dtest = DataLoader(
-            Subset(ds, test_idx), batch_size=bs, shuffle=False,
-            num_workers=num_workers, pin_memory=pin_memory, persistent_workers=False
-        )
+        # CrossEntropyLoss requires targets in [0, num_classes-1].
+        # MotionDataset labels are often non-zero-based (e.g. {1,2} for daphnet_fog),
+        # so wrap subsets with a label-mapper.
+        class _LabelMappedDataset(torch.utils.data.Dataset):
+            def __init__(self, base, label_map):
+                self.base = base
+                self.label_map = label_map
 
-        print(f"  Encoding training set...")
-        Ztr, ytr = _encode_dataset(module, dtrain, device)
-        print(f"    Train embeddings: {Ztr.shape}")
-        
-        print(f"  Encoding validation set...")
-        Zv, yv = _encode_dataset(module, dval, device)
-        print(f"    Val embeddings: {Zv.shape}")
-        
-        print(f"  Encoding test set...")
-        Zte, yte = _encode_dataset(module, dtest, device)
-        print(f"    Test embeddings: {Zte.shape}")
+            def __len__(self):
+                return len(self.base)
 
-        # Delete embedding dataloaders FIRST
-        del dtrain, dval, dtest
-        gc.collect()  # Force GC to release references
+            def __getitem__(self, idx):
+                x, y = self.base[idx]
+                y_int = int(y)
+                return x, int(self.label_map.get(y_int, 0))
 
-        # NOTE: For full_finetune we still need `ds` (raw windows) for train/val/test.
-        # We'll clear/delete it later after evaluation.
-        if finetune_mode == "linear_probe":
-            if hasattr(ds, 'clear_cache'):
-                ds.clear_cache()
-            del ds
-            gc.collect()
-            torch.cuda.empty_cache()
-
-        print(f"  Training ({finetune_mode})...")
-        # Map labels to a dense [0..K-1] set based on ALL splits (train+val+test)
-        # This ensures all splits use the same class mapping
-        all_labels = np.concatenate([ytr.numpy(), yv.numpy(), yte.numpy()])
-        unique_all = np.unique(all_labels)
-        label_map = {old: new for new, old in enumerate(unique_all)}
-        num_classes = len(unique_all)
-
+        # Build a stable label map using labels present in this dataset.
+        # We keep it deterministic (sorted) so runs are comparable.
+        unique_all = np.unique(ys)
+        label_map = {int(old): int(new) for new, old in enumerate(sorted(unique_all.tolist()))}
+        num_classes = len(label_map)
         print(f"  Label mapping ({num_classes} classes): {label_map}")
 
-        ytr_mapped = torch.tensor([label_map.get(int(y), 0) for y in ytr])
-        yv_mapped = torch.tensor([label_map.get(int(y), 0) for y in yv])
-        yte_mapped = torch.tensor([label_map.get(int(y), 0) for y in yte])
-
-        # Verify all splits have mapped labels
-        print(f"  Mapped label ranges - train: {ytr_mapped.min()}-{ytr_mapped.max()}, "
-            f"val: {yv_mapped.min()}-{yv_mapped.max()}, "
-            f"test: {yte_mapped.min()}-{yte_mapped.max()}")
-
+        print(f"  Training ({finetune_mode})...")
         if finetune_mode == "linear_probe":
+            # Encode embeddings and fit a linear head.
+            dtrain = DataLoader(
+                Subset(ds, train_idx), batch_size=bs, shuffle=False,
+                num_workers=num_workers, pin_memory=pin_memory, persistent_workers=False
+            )
+            dval = DataLoader(
+                Subset(ds, val_idx), batch_size=bs, shuffle=False,
+                num_workers=num_workers, pin_memory=pin_memory, persistent_workers=False
+            )
+            dtest = DataLoader(
+                Subset(ds, test_idx), batch_size=bs, shuffle=False,
+                num_workers=num_workers, pin_memory=pin_memory, persistent_workers=False
+            )
+
+            print(f"  Encoding training set...")
+            Ztr, ytr = _encode_dataset(module, dtrain, device)
+            print(f"    Train embeddings: {Ztr.shape}")
+
+            print(f"  Encoding validation set...")
+            Zv, yv = _encode_dataset(module, dval, device)
+            print(f"    Val embeddings: {Zv.shape}")
+
+            print(f"  Encoding test set...")
+            Zte, yte = _encode_dataset(module, dtest, device)
+            print(f"    Test embeddings: {Zte.shape}")
+
+            ytr_mapped = torch.tensor([label_map.get(int(y), 0) for y in ytr])
+            yv_mapped = torch.tensor([label_map.get(int(y), 0) for y in yv])
+            yte_mapped = torch.tensor([label_map.get(int(y), 0) for y in yte])
+
             head, train_hist, val_hist = _fit_linear_head(
                 Ztr, ytr_mapped, Zv, yv_mapped,
                 num_classes=num_classes, epochs=epochs, lr=lr,
                 weight_decay=wd, seed=seed, device=device,
-                batch_size=bs
+                batch_size=bs,
             )
+
+            # We no longer need raw ds in linear probe mode.
+            del dtrain, dval, dtest
+            if hasattr(ds, "clear_cache"):
+                ds.clear_cache()
+            del ds
+            gc.collect()
+            torch.cuda.empty_cache()
         elif finetune_mode == "full_finetune":
-            # CrossEntropyLoss requires targets in [0, num_classes-1].
-            # MotionDataset labels are often non-zero-based (e.g. {1,2} for daphnet_fog),
-            # so wrap subsets with a label-mapper.
-            class _LabelMappedDataset(torch.utils.data.Dataset):
-                def __init__(self, base, label_map):
-                    self.base = base
-                    self.label_map = label_map
-
-                def __len__(self):
-                    return len(self.base)
-
-                def __getitem__(self, idx):
-                    x, y = self.base[idx]
-                    y_int = int(y)
-                    return x, int(self.label_map.get(y_int, 0))
-
-            # Rebuild loaders for supervised training on raw windows
+            # Supervised finetune backbone + head on raw windows.
             dtrain_ft = DataLoader(
                 _LabelMappedDataset(Subset(ds, train_idx), label_map), batch_size=bs, shuffle=True,
                 num_workers=num_workers, pin_memory=pin_memory, persistent_workers=False
@@ -1051,8 +1055,11 @@ def run_motion_linear_probe(cfg: Dict[str, Any], module: Any, ckpt_path: str, ou
             except Exception as e:
                 print(f"  ⚠ Failed to flush partial results after {key}: {e}")
 
-        del Ztr, ytr, Zv, yv, Zte, yte, head
-        del ytr_mapped, yv_mapped, yte_mapped
+        # Cleanup (some tensors may not exist for full_finetune)
+        if finetune_mode == "linear_probe":
+            del Ztr, ytr, Zv, yv, Zte, yte
+            del ytr_mapped, yv_mapped, yte_mapped
+        del head
         gc.collect()
         torch.cuda.empty_cache()
 

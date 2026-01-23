@@ -14,7 +14,135 @@ from dataclasses import dataclass, field
 import torch
 from torch.utils.data import Dataset, DataLoader
 import warnings
-import random
+
+
+# ==========================================================================
+# NHANES label utilities (patient-level)
+# ==========================================================================
+
+def load_nhanes_dd_labels(
+    labels_csv_path: str,
+    *,
+    seqn_col: str = "SEQN",
+) -> pd.DataFrame:
+    """Load NHANES derived labels (DD) CSV.
+
+    Expected schema includes a patient identifier column (default: SEQN).
+    Returns a DataFrame with SEQN coerced to a *string* key for joins.
+    """
+    df = pd.read_csv(labels_csv_path)
+    if seqn_col not in df.columns:
+        raise ValueError(f"NHANES labels CSV missing required column '{seqn_col}'")
+    df = df.copy()
+    # Keep as string to match split CSV patient_id keys.
+    df[seqn_col] = df[seqn_col].astype(str).str.strip()
+    return df
+
+
+def compute_nhanes_dpq_sum(
+    df: pd.DataFrame,
+    *,
+    dpq_cols: Optional[List[str]] = None,
+    out_col: str = "DPQ_SUM",
+    overwrite: bool = False,
+) -> pd.DataFrame:
+    """Compute DPQ sum from DPQ010..DPQ100.
+
+    By default writes into DPQ_SUM to match the existing CSV convention.
+
+    Notes:
+      - Values are coerced to numeric with errors='coerce'.
+      - Rows with all-NaN DPQ items produce NaN sum.
+    """
+    if dpq_cols is None:
+        dpq_cols = [
+            "DPQ010",
+            "DPQ020",
+            "DPQ030",
+            "DPQ040",
+            "DPQ050",
+            "DPQ060",
+            "DPQ070",
+            "DPQ080",
+            "DPQ090",
+            "DPQ100",
+        ]
+
+    missing = [c for c in dpq_cols if c not in df.columns]
+    if missing:
+        raise ValueError(f"Missing DPQ columns needed for sum: {missing}")
+
+    if (out_col in df.columns) and (not overwrite):
+        return df
+
+    out = df.copy()
+    dpq_numeric = out[dpq_cols].apply(pd.to_numeric, errors="coerce")
+    # If all items are NaN, keep NaN; otherwise sum skipping NaNs.
+    all_nan = dpq_numeric.isna().all(axis=1)
+    s = dpq_numeric.sum(axis=1, skipna=True)
+    s[all_nan] = np.nan
+    out[out_col] = s
+    return out
+
+
+def build_nhanes_label_map(
+    labels_df: pd.DataFrame,
+    *,
+    seqn_col: str = "SEQN",
+    target: Literal["dpq_sum", "depression", "slq060"] = "dpq_sum",
+    dpq_sum_col: str = "DPQ_SUM",
+    depression_threshold: float = 5.0,
+) -> Dict[str, Union[float, int]]:
+    """Build a patient_id->label map for NHANES patient-level targets.
+
+    target:
+      - dpq_sum: float regression target
+      - depression: int {0,1} with (dpq_sum > threshold)
+      - slq060: int {0,1} mapping {1:1 (yes), 2:0 (no)}
+    """
+    if seqn_col not in labels_df.columns:
+        raise ValueError(f"labels_df missing required column '{seqn_col}'")
+    df = labels_df.copy()
+    df[seqn_col] = df[seqn_col].astype(str).str.strip()
+
+    if target in {"dpq_sum", "depression"}:
+        if dpq_sum_col not in df.columns:
+            df = compute_nhanes_dpq_sum(df, out_col=dpq_sum_col, overwrite=False)
+        y = pd.to_numeric(df[dpq_sum_col], errors="coerce")
+        if target == "dpq_sum":
+            out = {
+                str(pid): float(val)
+                for pid, val in zip(df[seqn_col].tolist(), y.tolist())
+                if pd.notna(pid) and pd.notna(val)
+            }
+            return out
+        # depression
+        out = {
+            str(pid): int(float(val) > float(depression_threshold))
+            for pid, val in zip(df[seqn_col].tolist(), y.tolist())
+            if pd.notna(pid) and pd.notna(val)
+        }
+        return out
+
+    if target == "slq060":
+        if "SLQ060" not in df.columns:
+            raise ValueError("labels_df missing required column 'SLQ060'")
+        raw = pd.to_numeric(df["SLQ060"], errors="coerce")
+        out: Dict[str, int] = {}
+        for pid, val in zip(df[seqn_col].tolist(), raw.tolist()):
+            if pd.isna(pid) or pd.isna(val):
+                continue
+            ival = int(val)
+            if ival == 1:
+                out[str(pid)] = 1
+            elif ival == 2:
+                out[str(pid)] = 0
+            else:
+                # ignore other codes (e.g. 7/9)
+                continue
+        return out
+
+    raise ValueError(f"Unknown target: {target}")
 
 
 # ============================================================================
@@ -218,16 +346,16 @@ TOP_K_LABELS = {
     'daphnet_fog': None,       # 3 classes (freeze of gait detection)
     'FoGTurning': None,        # binary (freeze of gait detection)
     'OdayFoG': None,           # binary (freeze of gait detection)
-    'har70plus': 4,            # matches existing frozen splits
-    'harth': 7,                # matches existing frozen splits
+    'har70plus': 4,         # 7 classes
+    'harth': 7,             # 12 classes
     'HHAR': None,              # 6 classes
     'MHEALTHDATASET': None,    # 12 classes
     'OpportunityUCIDataset': None,  # Many gesture classes, keep top 5
     'PAMAP2_Dataset': None,    # 12 classes
-    'Recofit': 7,              # Enforce top-7 labels for Recofit
-    'SamosaTrainingDataset': 10,  # matches existing frozen splits
+    'Recofit': 7,              # many classes; keep top-7 for a stable downstream setup
+    'SamosaTrainingDataset': 10,  # 28 classes, keep top 10
     'USC-HAD': None,           # 12 classes
-    'wear_dataset': None,
+    'wear_dataset': None,        # 18 classes, keep top 10
     'wisdm': None,             # 18 classes
 }
 
@@ -326,18 +454,6 @@ DATASET_CONFIGS = {
         default_sensor='accelerometer',
         placement_patterns=['wrist', 'ankle', 'chest', 'foot', 'head', 'lumbar', 'thigh'],
     ),
-    # 'PADS_PDLabeled': DatasetConfig(
-    #     name='PADS_PDLabeled',
-    #     format_type='standard',
-    #     has_separate_labels=True,
-    #     available_sensors=['accelerometer', 'gyroscope'],
-    #     sensor_patterns={
-    #         'accelerometer': ['acc'],
-    #         'gyroscope': ['gyro'],
-    #     },
-    #     default_sensor='accelerometer',
-    #     placement_patterns=['rightwrist', 'leftwrist'],
-    # ),
     'capture24': DatasetConfig(
         name='Capture24',
         format_type='standard',
@@ -724,9 +840,8 @@ class MotionDataset(Dataset):
         max_unwanted_frac: float = 0.5,
         max_files_per_dataset: Optional[int] = None,  # NEW
         max_windows: Optional[int] = None,  # NEW
-        subsample_ratio: Optional[float] = None,  # NEW
         max_windows_per_class: Optional[int] = None,  # NEW
-        balance_classes: bool = False,  # NEW - alternative approach
+        subsample_ratio: Optional[float] = None,  # NEW
     ):
         self.data_root = data_root
         self.dataset_name = dataset_name
@@ -741,6 +856,7 @@ class MotionDataset(Dataset):
         self.max_unwanted_frac = float(max_unwanted_frac)
         self.max_files_per_dataset = max_files_per_dataset
         self.max_windows = max_windows
+        self.max_windows_per_class = max_windows_per_class
         self.subsample_ratio = subsample_ratio
         
         # Store priority labels for this dataset
@@ -805,8 +921,6 @@ class MotionDataset(Dataset):
         # (index building may use cache for label filtering)
         self._sample_cache: Dict[int, Tuple[np.ndarray, np.ndarray]] = {}
         
-        self.max_windows_per_class = max_windows_per_class
-        self.balance_classes = balance_classes
         # Calculate number of windows per sample and build index
         # This filters out windows with majority unwanted labels
         self._build_sample_index()
@@ -1107,6 +1221,7 @@ class MotionDataset(Dataset):
                             'duration': min_duration,
                             'label_file': label_file,
                         })
+        
          # APPLY max_files_per_dataset LIMIT
         if self.max_files_per_dataset is not None and len(samples) > self.max_files_per_dataset:
             print(f"  Limiting to {self.max_files_per_dataset} files (from {len(samples)} discovered)")
@@ -1201,7 +1316,7 @@ class MotionDataset(Dataset):
                 else:
                     print(f"  {lbl}: {self.label_distribution[lbl]:,} windows")
             print(f"{'='*60}\n")
-
+        
         # Report filtering stats
         windows_after_filter = len(self.valid_windows)
         if self.total_windows_before_filter > 0:
@@ -1211,68 +1326,38 @@ class MotionDataset(Dataset):
             print(f"Windows after filtering: {windows_after_filter:,}")
             print(f"Dropped: {self.total_windows_before_filter - windows_after_filter:,} ({drop_rate*100:.1f}%)")
         
-        if window_labels_list is not None and (self.max_windows_per_class is not None or self.balance_classes):
-        
-            # Group windows by class
-            class_to_windows = {}
-            for i, label in enumerate(window_labels_list):
-                if label == -1:  # Skip unwanted labels
-                    continue
-                if label not in class_to_windows:
-                    class_to_windows[label] = []
-                class_to_windows[label].append(i)
-            
-            # Determine cap per class
-            if self.balance_classes:
-                # Use size of smallest class
-                cap = min(len(indices) for indices in class_to_windows.values())
-                print(f"  Balancing classes to smallest class size: {cap} windows per class")
-            else:
-                cap = self.max_windows_per_class
-                print(f"  Capping each class to max {cap} windows")
-            
-            # Sample from each class
-            selected_indices = []
-            for label, indices in sorted(class_to_windows.items()):
-                if len(indices) <= cap:
-                    selected_indices.extend(indices)
-                else:
-                    # Randomly sample 'cap' windows from this class
-                    sampled = random.sample(indices, cap)
-                    selected_indices.extend(sampled)
-            
-            selected_indices.sort()  # Keep in original order
-            
-            # Update valid_windows and window_labels
-            self.valid_windows = [self.valid_windows[i] for i in selected_indices]
-            self.window_labels = np.array([window_labels_list[i] for i in selected_indices], dtype=np.int64)
-            window_labels_list = self.window_labels.tolist()
-            
-            # Also update random starts proportionally
-            if len(self.valid_random_starts) > 0:
-                old_count = windows_after_filter  # Now this is defined
-                new_count = len(self.valid_windows)
-                ratio = new_count / max(1, old_count)
-                new_random_count = int(len(self.valid_random_starts) * ratio)
-                self.valid_random_starts = self.valid_random_starts[:new_random_count]
-            
-            # Recompute label distribution after balancing
-            valid_labels = self.window_labels[self.window_labels != -1]
-            unique, counts = np.unique(valid_labels, return_counts=True)
-            self.label_distribution = dict(zip(unique.tolist(), counts.tolist()))
-            
-            print(f"\n{'='*60}")
-            print(f"Label Distribution After Class Balancing")
-            print(f"{'='*60}")
-            for lbl in sorted(self.label_distribution.keys()):
-                if hasattr(self, 'idx_to_label') and self.idx_to_label:
-                    label_name = self.idx_to_label.get(lbl, f"Label_{lbl}")
-                    print(f"  {lbl} ({label_name}): {self.label_distribution[lbl]:,} windows")
-                else:
-                    print(f"  {lbl}: {self.label_distribution[lbl]:,} windows")
-            print(f"{'='*60}\n")
-
         # STEP 2: Apply max_windows limit (hard cap on total windows)
+        # STEP 2a: Optional per-class cap (applies only when majority labels are available)
+        if (
+            self.max_windows_per_class is not None
+            and self.max_windows_per_class > 0
+            and hasattr(self, "window_labels")
+            and self.window_labels is not None
+            and len(self.window_labels) == len(self.valid_windows)
+        ):
+            k = int(self.max_windows_per_class)
+            labels = self.window_labels
+            # Ignore unwanted label (-1) for capping; keep all unwanted windows (if any) as-is.
+            kept_indices = []
+            unwanted_idx = np.flatnonzero(labels == -1)
+            if unwanted_idx.size:
+                kept_indices.append(unwanted_idx)
+
+            for lbl in np.unique(labels[labels != -1]):
+                idx = np.flatnonzero(labels == lbl)
+                if idx.size:
+                    kept_indices.append(idx[:k])
+
+            if kept_indices:
+                keep = np.sort(np.concatenate(kept_indices))
+                if keep.size < len(self.valid_windows):
+                    print(
+                        f"  Applying max_windows_per_class={k}: "
+                        f"{len(self.valid_windows)} -> {int(keep.size)} windows"
+                    )
+                    self.valid_windows = [self.valid_windows[i] for i in keep.tolist()]
+                    self.window_labels = self.window_labels[keep]
+
         if self.max_windows is not None and len(self.valid_windows) > self.max_windows:
             print(f"  Limiting to {self.max_windows} windows (from {len(self.valid_windows)} valid)")
             self.valid_windows = self.valid_windows[:self.max_windows]
@@ -1286,6 +1371,7 @@ class MotionDataset(Dataset):
         
         # STEP 3: Apply subsample_ratio (random sampling of windows)
         if self.subsample_ratio is not None and self.subsample_ratio < 1.0:
+            import random
             n_keep = int(len(self.valid_windows) * self.subsample_ratio)
             print(f"  Subsampling {self.subsample_ratio*100:.1f}% of windows: "
                 f"{len(self.valid_windows)} → {n_keep}")
@@ -1953,80 +2039,156 @@ def _group_stratified_split_indices(
     global_hist = np.zeros(k, dtype=np.int64)
     for h in group_hists.values():
         global_hist += h
-    global_dist = global_hist / max(1, global_hist.sum())
+    global_total = int(global_hist.sum())
 
-    # Greedy assignment with random restarts; pick best overall objective.
+    # Target per-split label histograms: match global label proportions at the desired split sizes.
+    split_fracs = {
+        "train": float(train_frac),
+        "val": float(val_frac),
+        "test": float(max(0.0, 1.0 - float(train_frac) - float(val_frac))),
+    }
+    target_hists = {
+        sp: (global_hist.astype(np.float64) * split_fracs[sp]) for sp in ("train", "val", "test")
+    }
+
+    # Randomized initialization + local search; pick best overall objective.
     base_order = [str(g) for g in group_names.tolist()]
 
     def _size_err(split_name: str, size: int) -> float:
         tgt = int(target_sizes.get(split_name, 0))
         return float(abs(int(size) - tgt)) / float(max(1, tgt))
 
-    def _dist_err(hist: np.ndarray) -> float:
-        dist = hist / max(1, hist.sum())
-        return float(np.abs(dist - global_dist).sum())
+    def _hist_err(split_name: str, hist: np.ndarray) -> float:
+        # L1 distance to the target histogram (normalized by global_total).
+        tgt = target_hists[split_name]
+        return float(np.abs(hist.astype(np.float64) - tgt).sum()) / float(max(1, global_total))
 
     def _final_objective(split_hist: Dict[str, np.ndarray], split_size: Dict[str, int]) -> float:
-        # Encourage each split's distribution to match the global distribution and sizes to match targets.
         obj = 0.0
-        size_weight = 4.0
-        dist_weight = 1.0
+        size_weight = 3.0
+        hist_weight = 2.0
         for sp in ("train", "val", "test"):
-            tgt = int(target_sizes.get(sp, 0))
-            size_ratio = float(min(1.0, split_size[sp] / float(max(1, tgt))))
-            obj += dist_weight * size_ratio * _dist_err(split_hist[sp])
+            obj += hist_weight * _hist_err(sp, split_hist[sp])
             obj += size_weight * _size_err(sp, split_size[sp])
         return obj
 
-    best_splits = None
+    best_assign = None
     best_obj = float("inf")
+
+    groups_list = [str(g) for g in base_order]
+    n_groups = len(groups_list)
+    hists = np.stack([group_hists[g] for g in groups_list], axis=0)  # (G, K)
+    sizes = np.asarray([group_sizes[g] for g in groups_list], dtype=np.int64)  # (G,)
+
+    split_names = ("train", "val", "test")
+
+    # Minimum number of groups per split (helps avoid tiny val/test splits).
+    # Heuristic based on number of available groups.
+    min_groups_per_split = 1
+    if n_groups >= 6:
+        min_groups_per_split = 2
+    if n_groups >= 9:
+        min_groups_per_split = 3
+
+    def init_assignment(trial_rng: np.random.Generator) -> np.ndarray:
+        # Assign groups while roughly meeting size targets.
+        order = np.arange(n_groups)
+        trial_rng.shuffle(order)
+        assign = np.full(n_groups, -1, dtype=np.int64)
+        cur_sizes = np.zeros(3, dtype=np.int64)
+        targets = np.asarray([target_sizes["train"], target_sizes["val"], target_sizes["test"]], dtype=np.int64)
+
+        # Seed each split with at least `min_groups_per_split` groups if possible.
+        cursor = 0
+        for sp_i in range(3):
+            for _ in range(int(min_groups_per_split)):
+                if cursor >= n_groups:
+                    break
+                gi = int(order[cursor])
+                assign[gi] = sp_i
+                cur_sizes[sp_i] += int(sizes[gi])
+                cursor += 1
+
+        for gi in order[cursor:]:
+            gi = int(gi)
+            if assign[gi] != -1:
+                continue
+            # Prefer the split most under target.
+            deficits = targets - cur_sizes
+            # If all are over target (can happen due to coarse group sizes), pick smallest split.
+            if np.all(deficits <= 0):
+                choice = int(np.argmin(cur_sizes))
+            else:
+                choice = int(np.argmax(deficits))
+            assign[gi] = choice
+            cur_sizes[choice] += int(sizes[gi])
+        return assign
+
+    def assignment_stats(assign: np.ndarray):
+        split_hist = {sp: np.zeros(k, dtype=np.int64) for sp in split_names}
+        split_size = {sp: 0 for sp in split_names}
+        for sp_i, sp in enumerate(split_names):
+            idxs = np.where(assign == sp_i)[0]
+            if idxs.size:
+                split_hist[sp] = hists[idxs].sum(axis=0)
+                split_size[sp] = int(sizes[idxs].sum())
+        return split_hist, split_size
+
+    def objective(assign: np.ndarray) -> float:
+        split_hist, split_size = assignment_stats(assign)
+        return _final_objective(split_hist, split_size)
+
     n_tries = int(max(1, n_tries))
     for t in range(n_tries):
         trial_rng = np.random.default_rng(base_seed + 1337 * t)
+        assign = init_assignment(trial_rng)
 
-        # Size-first ordering with a tiny random jitter to escape bad greedy paths.
-        order = sorted(
-            base_order,
-            key=lambda g: (
-                -group_sizes[str(g)],
-                float(trial_rng.random()),
-            ),
-        )
+        # Local search: single-group moves that improve objective.
+        cur_obj = objective(assign)
+        # Limit iterations; increase a bit with number of groups.
+        n_steps = int(max(500, 80 * n_groups))
 
-        splits = {"train": [], "val": [], "test": []}
-        split_hist = {
-            "train": np.zeros(k, dtype=np.int64),
-            "val": np.zeros(k, dtype=np.int64),
-            "test": np.zeros(k, dtype=np.int64),
-        }
-        split_size = {"train": 0, "val": 0, "test": 0}
+        for _ in range(n_steps):
+            gi = int(trial_rng.integers(0, n_groups))
+            src = int(assign[gi])
+            dst = int(trial_rng.integers(0, 3))
+            if dst == src:
+                continue
 
-        def score(split_name: str, add_hist: np.ndarray, add_size: int) -> float:
-            new_hist = split_hist[split_name] + add_hist
-            new_size = split_size[split_name] + add_size
-            tgt = int(target_sizes.get(split_name, 0))
-            size_ratio = float(min(1.0, new_size / float(max(1, tgt))))
-            # Heavily encourage meeting target sizes; only then care strongly about label distribution.
-            return 4.0 * _size_err(split_name, new_size) + 1.0 * size_ratio * _dist_err(new_hist)
+            # Avoid emptying a split completely.
+            if int(np.sum(assign == src)) <= int(min_groups_per_split):
+                continue
 
-        for g in order:
-            g = str(g)
-            h = group_hists[g]
-            s = group_sizes[g]
+            # Soft constraint: don't let a move blow up size mismatch too much.
+            split_hist, split_size = assignment_stats(assign)
+            src_name = split_names[src]
+            dst_name = split_names[dst]
+            src_size_new = int(split_size[src_name] - int(sizes[gi]))
+            dst_size_new = int(split_size[dst_name] + int(sizes[gi]))
+            if src_size_new <= 0:
+                continue
+            # If a move overshoots the destination massively, skip.
+            if dst_size_new > int(target_sizes[dst_name] * 1.25) and split_size[dst_name] > int(target_sizes[dst_name] * 0.9):
+                continue
 
-            candidates = ["train", "val", "test"]
-            trial_rng.shuffle(candidates)
-            best = min(candidates, key=lambda sp: score(sp, h, s))
-            splits[best].append(g)
-            split_hist[best] += h
-            split_size[best] += s
+            trial = assign.copy()
+            trial[gi] = dst
+            new_obj = objective(trial)
+            if new_obj < cur_obj:
+                assign = trial
+                cur_obj = new_obj
 
-        obj = _final_objective(split_hist, split_size)
-        if obj < best_obj:
-            best_obj = obj
-            best_splits = splits
+        if cur_obj < best_obj:
+            best_obj = cur_obj
+            best_assign = assign
 
-    splits = best_splits if best_splits is not None else {"train": [], "val": [], "test": []}
+    if best_assign is None:
+        best_assign = np.zeros(n_groups, dtype=np.int64)
+
+    splits = {"train": [], "val": [], "test": []}
+    for sp_i, sp in enumerate(split_names):
+        idxs = np.where(best_assign == sp_i)[0]
+        splits[sp] = [groups_list[int(i)] for i in idxs.tolist()]
 
     # Expand back to window indices
     train_idx = np.concatenate([group_indices[g] for g in splits["train"]]) if splits["train"] else np.array([], dtype=int)
@@ -2282,6 +2444,75 @@ def make_or_load_frozen_split(
             strict=bool(strict_label_coverage),
             seed=int(seed),
         )
+
+    # For rare labels (appearing in fewer than min_groups_per_label groups), it is generally
+    # impossible to cover train/val/test without leakage. As a pragmatic default, keep these
+    # rare-label groups in the train split so downstream training can still see them.
+    if group_by_subject and int(min_groups_per_label) > 1:
+        rng = np.random.default_rng(int(seed) + 4242)
+        labels = np.asarray(ys, dtype=np.int64)
+        group_arr = np.asarray([str(g) for g in groups])
+
+        # Build label->groups cardinalities
+        label_to_groups: Dict[int, set] = {}
+        for l in np.unique(labels).tolist():
+            l = int(l)
+            label_to_groups[l] = set(str(g) for g in np.unique(group_arr[labels == l]).tolist())
+        rare_labels = [l for l, gs in label_to_groups.items() if len(gs) < int(min_groups_per_label)]
+        if rare_labels:
+            # Precompute group -> window indices
+            group_names = np.unique(group_arr)
+            group_to_indices: Dict[str, np.ndarray] = {str(g): np.where(group_arr == str(g))[0] for g in group_names.tolist()}
+
+            train_set = set(int(i) for i in (splits.get("train", []) or []))
+            val_set = set(int(i) for i in (splits.get("val", []) or []))
+            test_set = set(int(i) for i in (splits.get("test", []) or []))
+
+            for l in rare_labels:
+                for g in label_to_groups[int(l)]:
+                    idxs = set(int(i) for i in group_to_indices.get(str(g), np.array([], dtype=int)).tolist())
+                    if not idxs:
+                        continue
+                    # Move the entire group into train.
+                    val_set -= idxs
+                    test_set -= idxs
+                    train_set |= idxs
+
+            # After forcing rare-label groups into train, re-run best-effort coverage enforcement
+            # (for feasible labels) to avoid accidentally removing a label from val/test.
+            splits = {"train": sorted(train_set), "val": sorted(val_set), "test": sorted(test_set)}
+            if ensure_label_coverage:
+                try:
+                    splits = _enforce_group_label_coverage(
+                        ys,
+                        groups,
+                        splits,
+                        min_groups_per_label=int(min_groups_per_label),
+                        strict=False,
+                        seed=int(seed) + 99,
+                    )
+                except Exception:
+                    # Keep best-effort; do not fail split creation here.
+                    pass
+
+                # Guarantee rare-label groups remain in train.
+                train_set = set(int(i) for i in (splits.get("train", []) or []))
+                val_set = set(int(i) for i in (splits.get("val", []) or []))
+                test_set = set(int(i) for i in (splits.get("test", []) or []))
+                for l in rare_labels:
+                    for g in label_to_groups[int(l)]:
+                        idxs = set(int(i) for i in group_to_indices.get(str(g), np.array([], dtype=int)).tolist())
+                        val_set -= idxs
+                        test_set -= idxs
+                        train_set |= idxs
+
+            train_idx = np.fromiter(train_set, dtype=int)
+            val_idx = np.fromiter(val_set, dtype=int)
+            test_idx = np.fromiter(test_set, dtype=int)
+            rng.shuffle(train_idx)
+            rng.shuffle(val_idx)
+            rng.shuffle(test_idx)
+            splits = {"train": train_idx.tolist(), "val": val_idx.tolist(), "test": test_idx.tolist()}
 
     if split_path is not None:
         split_file = Path(split_path)

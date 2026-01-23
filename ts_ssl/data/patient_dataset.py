@@ -122,7 +122,7 @@ class PatientGroupedAccelWindowDataset(Dataset):
         *,
         data_root: str | Path,
         split_csv: str | Path,
-        split: Literal["train", "val"],
+        split: Literal["train", "val", "test"],
         file_extension: str = ".parquet",
         input_format: Literal["CT", "TC"] = "CT",
         parquet_columns: Optional[list[str]] = None,
@@ -145,6 +145,7 @@ class PatientGroupedAccelWindowDataset(Dataset):
         return_id: bool = False,
         seed: int = 42,
         patient_subsample_ratio: float = 1.0,
+        allowed_patient_ids: Optional[set[str]] = None,
     ):
         self.file_extension = file_extension
         self.input_format = input_format
@@ -165,6 +166,7 @@ class PatientGroupedAccelWindowDataset(Dataset):
         self.return_id = bool(return_id)
         self.seed = int(seed)
         self.patient_subsample_ratio = float(patient_subsample_ratio)
+        self.allowed_patient_ids = allowed_patient_ids
 
         if self.concat_files <= 0:
             raise ValueError(f"concat_files must be >= 1, got {self.concat_files}")
@@ -206,6 +208,13 @@ class PatientGroupedAccelWindowDataset(Dataset):
         if split not in split_map:
             raise ValueError(f"split '{split}' not found in {split_csv}. Available: {sorted(split_map.keys())}")
         patient_ids = split_map[split]
+        if self.allowed_patient_ids is not None:
+            patient_ids = [pid for pid in patient_ids if pid in self.allowed_patient_ids]
+            if not patient_ids:
+                raise ValueError(
+                    f"No patients remain after allowed_patient_ids filter for split='{split}'. "
+                    f"Check labels vs split_csv."
+                )
         if self.patient_subsample_ratio < 1.0:
             if not (0.0 < self.patient_subsample_ratio <= 1.0):
                 raise ValueError(

@@ -260,6 +260,12 @@ def main() -> None:
 
     cfg = apply_preset(cfg)
 
+    # Resolve sensor selection into explicit columns/channels early.
+    # This ensures modules are initialized with the correct input channel count.
+    from ts_ssl.data.sensor_config import resolve_data_columns_and_channels
+
+    cfg = resolve_data_columns_and_channels(cfg)
+
     exp = build_experiment(cfg)
 
     # Print param counts early

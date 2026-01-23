@@ -35,6 +35,8 @@ def build_datamodule(cfg: Dict[str, Any]) -> UnifiedDataModule:
         cache_last_file=dcfg.get("cache_last_file", True),
         axes=dcfg.get("axes", 3),
         axis_reduce=dcfg.get("axis_reduce", "l2"),
+        concat_files=dcfg.get("concat_files", 1),
+        require_consecutive_files=dcfg.get("require_consecutive_files", True),
         return_id=return_id,
         patient_shuffle=dcfg.get("patient_shuffle", True),
         patient_shuffle_seed=dcfg.get("patient_shuffle_seed", dcfg.get("seed", 42)),

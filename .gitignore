@@ -32,3 +32,8 @@ shell_scripts/
 
 # test runs
 **/smoke_pipeline.py
+
+# .log files
+*.log
+# all output folders
+**/outputs/*

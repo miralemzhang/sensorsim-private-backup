@@ -199,6 +199,15 @@ def build_trainer(cfg: Dict[str, Any]) -> pl.Trainer:
 
 
 def build_experiment(cfg: Dict[str, Any]) -> Dict[str, Any]:
+    # Resolve sensor selection (if configured) into parquet_columns/channels
+    # before constructing modules that need a fixed input channel count.
+    try:
+        from ts_ssl.data.sensor_config import resolve_data_columns_and_channels
+
+        cfg = resolve_data_columns_and_channels(cfg)
+    except Exception as e:
+        raise RuntimeError(f"Failed to resolve data columns/channels: {e}")
+
     method = cfg.get("method", {}).get("name", None)
     if not method:
         raise ValueError("Config must set method.name (e.g., simclr, dino, ar_gru).")
