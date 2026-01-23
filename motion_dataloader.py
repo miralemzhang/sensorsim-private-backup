@@ -89,7 +89,7 @@ def build_nhanes_label_map(
     labels_df: pd.DataFrame,
     *,
     seqn_col: str = "SEQN",
-    target: Literal["dpq_sum", "depression", "slq060"] = "dpq_sum",
+    target: Literal["dpq_sum", "depression", "depression_severity", "slq060"] = "dpq_sum",
     dpq_sum_col: str = "DPQ_SUM",
     depression_threshold: float = 5.0,
 ) -> Dict[str, Union[float, int]]:
@@ -98,6 +98,7 @@ def build_nhanes_label_map(
     target:
       - dpq_sum: float regression target
       - depression: int {0,1} with (dpq_sum > threshold)
+            - depression_severity: int {0..4} from DPQ sum thresholds
       - slq060: int {0,1} mapping {1:1 (yes), 2:0 (no)}
     """
     if seqn_col not in labels_df.columns:
@@ -105,7 +106,7 @@ def build_nhanes_label_map(
     df = labels_df.copy()
     df[seqn_col] = df[seqn_col].astype(str).str.strip()
 
-    if target in {"dpq_sum", "depression"}:
+    if target in {"dpq_sum", "depression", "depression_severity"}:
         if dpq_sum_col not in df.columns:
             df = compute_nhanes_dpq_sum(df, out_col=dpq_sum_col, overwrite=False)
         y = pd.to_numeric(df[dpq_sum_col], errors="coerce")
@@ -116,12 +117,36 @@ def build_nhanes_label_map(
                 if pd.notna(pid) and pd.notna(val)
             }
             return out
-        # depression
-        out = {
-            str(pid): int(float(val) > float(depression_threshold))
-            for pid, val in zip(df[seqn_col].tolist(), y.tolist())
-            if pd.notna(pid) and pd.notna(val)
-        }
+        if target == "depression":
+            out = {
+                str(pid): int(float(val) > float(depression_threshold))
+                for pid, val in zip(df[seqn_col].tolist(), y.tolist())
+                if pd.notna(pid) and pd.notna(val)
+            }
+            return out
+
+        # depression_severity (PHQ-9 style bins on DPQ sum)
+        # 0: no (<5)
+        # 1: mild [5,10)
+        # 2: moderate [10,15)
+        # 3: moderately severe [15,20)
+        # 4: severe >=20
+        out: Dict[str, int] = {}
+        for pid, val in zip(df[seqn_col].tolist(), y.tolist()):
+            if pd.isna(pid) or pd.isna(val):
+                continue
+            s = float(val)
+            if s < 5.0:
+                c = 0
+            elif s < 10.0:
+                c = 1
+            elif s < 15.0:
+                c = 2
+            elif s < 20.0:
+                c = 3
+            else:
+                c = 4
+            out[str(pid)] = int(c)
         return out
 
     if target == "slq060":

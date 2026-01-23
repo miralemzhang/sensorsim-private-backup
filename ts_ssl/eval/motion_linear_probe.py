@@ -417,14 +417,47 @@ def _compute_metrics(y_true: np.ndarray, y_pred: np.ndarray, y_prob: np.ndarray 
 
     # AUC metrics require probabilities
     if y_prob is not None:
+        # Some downstream splits can be missing classes. For AUROC, compute over only
+        # the classes actually present in y_true (OVR macro across those present classes).
+        present = np.unique(y_true).astype(int)
+
         if num_classes == 2:
-            # Binary: use positive class probability
-            pos = y_prob[:, 1]
-            out["auc_roc"] = float(roc_auc_score(y_true, pos))
-            out["auc_pr"] = float(average_precision_score(y_true, pos))
+            # Binary: only defined if both classes appear.
+            if present.size < 2:
+                out["auc_roc"] = float("nan")
+                out["auc_pr"] = float("nan")
+            else:
+                pos = y_prob[:, 1]
+                out["auc_roc"] = float(roc_auc_score(y_true, pos))
+                out["auc_pr"] = float(average_precision_score(y_true, pos))
         else:
-            out["auc_roc_ovr_macro"] = float(roc_auc_score(y_true, y_prob, multi_class="ovr", average="macro"))
-            out["auc_pr_macro"] = float(average_precision_score(y_true, y_prob, average="macro"))
+            if present.size < 2:
+                out["auc_roc_ovr_macro"] = float("nan")
+                out["auc_pr_macro"] = float("nan")
+            else:
+                # Restrict probabilities to present classes only.
+                y_prob_sub = y_prob[:, present]
+
+                # AUROC (OVR macro) across present classes.
+                aucs: List[float] = []
+                for j in range(len(present)):
+                    y_true_bin = (y_true == present[j]).astype(int)
+                    try:
+                        aucs.append(float(roc_auc_score(y_true_bin, y_prob_sub[:, j])))
+                    except ValueError:
+                        # Should be rare (e.g., all-0 or all-1 after filtering), but be safe.
+                        continue
+                out["auc_roc_ovr_macro"] = float(np.mean(aucs)) if len(aucs) else float("nan")
+
+                # Keep PR AUC behavior aligned: macro over present classes.
+                aps: List[float] = []
+                for j in range(len(present)):
+                    y_true_bin = (y_true == present[j]).astype(int)
+                    try:
+                        aps.append(float(average_precision_score(y_true_bin, y_prob_sub[:, j])))
+                    except ValueError:
+                        continue
+                out["auc_pr_macro"] = float(np.mean(aps)) if len(aps) else float("nan")
 
     return out
 
