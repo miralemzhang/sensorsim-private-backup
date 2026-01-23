@@ -142,7 +142,7 @@ def _encode_dataset(module, dl, device):
 
         x = x.to(device, non_blocking=True)
 
-        with torch.cuda.amp.autocast(enabled=use_amp):
+        with torch.amp.autocast(enabled=use_amp, device_type="cuda"):
             z = module.encode(x)
 
         # Some backbones may emit fp16 under autocast; keep embeddings in fp32 for
@@ -347,6 +347,60 @@ def _predict_probs(head: nn.Module, Z: torch.Tensor, device: torch.device) -> to
         del Zb, logits, pb
     return torch.cat(probs, dim=0)
 
+@torch.no_grad()
+def _predict_probs_aggregate_mean(
+    module: Any,
+    head: nn.Module,
+    dl: DataLoader,
+    device: torch.device,
+    base_window_size: int,   # in samples
+) -> Tuple[np.ndarray, np.ndarray]:
+    """
+    For each batch of long windows x: (B, C, L_long),
+    split into k subwindows of length base_window_size, run model on each,
+    average probs over k => (B, num_classes).
+    Returns: (probs, y_true)
+    """
+    module.eval()
+    head.eval()
+
+    all_probs = []
+    all_y = []
+
+    use_amp = (device.type == "cuda")
+
+    for batch in tqdm(dl, total=len(dl)):
+        x_long = batch[0].to(device, non_blocking=True).float()  # (B,C,L)
+        y = batch[1]
+        B, C, L = x_long.shape
+
+        k = L // base_window_size
+        if k <= 0:
+            continue
+
+        L_use = k * base_window_size
+        if L_use != L:
+            x_long = x_long[..., :L_use]
+
+        # (B,C,k,base) -> (B*k,C,base)
+        x_sub = x_long.view(B, C, k, base_window_size).permute(0, 2, 1, 3).contiguous()
+        x_sub = x_sub.view(B * k, C, base_window_size)
+
+        with torch.amp.autocast(enabled=use_amp, device_type="cuda"):
+            z = module.encode(x_sub)
+            logits = head(z)
+            p_sub = torch.softmax(logits, dim=1)  # (B*k, num_classes)
+
+        p_sub = p_sub.view(B, k, -1).mean(dim=1)  # (B, num_classes)
+
+        all_probs.append(p_sub.cpu())
+        all_y.append(torch.as_tensor(y).long().cpu())
+
+        del x_long, x_sub, z, logits, p_sub
+
+    probs = torch.cat(all_probs, dim=0).numpy()
+    y_true = torch.cat(all_y, dim=0).numpy()
+    return probs, y_true
 
 def _compute_metrics(y_true: np.ndarray, y_pred: np.ndarray, y_prob: np.ndarray | None, num_classes: int) -> Dict[str, float]:
     """Compute classification metrics. Uses sklearn when available; otherwise returns accuracy/f1 (micro) only."""
@@ -404,7 +458,7 @@ def _plot_confusion(cm: np.ndarray, class_names: List[str] | None, title: str, o
     plt.close()
 
 
-def _save_results_table(results: Dict[str, Any], save_dir: Path):
+def _save_results_table(results: Dict[str, Any], save_dir: Path, csv_name: str = "linear_probe_results.csv"):
     """Save results as CSV and formatted text table."""
     rows = []
     for dataset_name, res in results["linear_probe"].items():
@@ -436,7 +490,7 @@ def _save_results_table(results: Dict[str, Any], save_dir: Path):
     df = pd.concat([df_valid, df_error], ignore_index=True)
     
     # Save CSV
-    csv_path = save_dir / "linear_probe_results.csv"
+    csv_path = save_dir / csv_name
     df.to_csv(csv_path, index=False)
     print(f"\n✓ Saved results table to {csv_path}")
     
@@ -489,7 +543,7 @@ def _save_results_table(results: Dict[str, Any], save_dir: Path):
     return df
 
 def _load_backbone_from_path(backbone, ckpt_path):
-    ckpt = torch.load(ckpt_path, map_location="cpu")
+    ckpt = torch.load(ckpt_path, map_location="cpu", weights_only=True)
     state = ckpt.get("state_dict", ckpt)
     backbone.load_state_dict(state, strict=False)
     return backbone
@@ -660,6 +714,19 @@ def run_motion_linear_probe(cfg: Dict[str, Any], module: Any, ckpt_path: str, ou
     window_size = int(hz * window_sec)
     axial_mode = _infer_axial_mode(cfg)
 
+    extra_secs = ecfg.get("extra_eval_window_secs", []) or []
+    extra_secs = [int(s) for s in extra_secs if int(s) > 0 and int(s) != int(window_sec)]
+    extra_agg = str(ecfg.get("extra_eval_agg", "mean_prob"))
+    save_prefix = str(ecfg.get("extra_eval_save_prefix", "linear_probe_results"))
+    extra_results_by_sec = {s: {} for s in extra_secs}
+
+    split_dirs_by_window_sec = ecfg.get("split_dirs_by_window_sec", None)  # dict like {"10": "...", "30": "..."}
+    def _split_dir_for(sec: int):
+        if isinstance(split_dirs_by_window_sec, dict):
+            if str(sec) in split_dirs_by_window_sec:
+                return split_dirs_by_window_sec[str(sec)]
+        return ecfg.get("split_path_or_dir", None)
+
     lp = (ecfg.get("linear_probe", {}) or {})
     epochs = int(lp.get("epochs", 20))
     lr = float(lp.get("lr", 1e-3))
@@ -687,11 +754,12 @@ def run_motion_linear_probe(cfg: Dict[str, Any], module: Any, ckpt_path: str, ou
     flush_every_dataset = bool(ecfg.get("flush_every_dataset", True))
     flush_plots_every_dataset = bool(ecfg.get("flush_plots_every_dataset", False))
 
-    split_path_or_dir = (
-        ecfg.get("split_path_or_dir", None)
-        or ecfg.get("split_dir", None)
-        or ecfg.get("frozen_split_dir", None)
-    )
+    # split_path_or_dir = (
+    #     ecfg.get("split_path_or_dir", None)
+    #     or ecfg.get("split_dir", None)
+    #     or ecfg.get("frozen_split_dir", None)
+    # )
+    split_path_or_dir = _split_dir_for(int(window_sec))
     allow_oob_splits = bool(ecfg.get("allow_oob_splits", False))
 
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
@@ -1036,6 +1104,93 @@ def run_motion_linear_probe(cfg: Dict[str, Any], module: Any, ckpt_path: str, ou
             "val_n": len(val_idx),
             "test_n": len(test_idx),
             }
+        
+        # ---- Extra eval on larger windows (aggregate mean prob) ----
+        for big_sec in extra_secs:
+            big_window_size = int(hz * big_sec)
+
+            # Build a dataset that yields *big* windows
+            ds_big = motion.MotionDataset(
+                data_root=data_root,
+                dataset_name=key,
+                sampling_rate=float(hz),
+                window_size=int(big_window_size),
+                sensor_types=ecfg.get("sensor_types", "accelerometer"),
+                axial_mode=axial_mode,
+                placement=ecfg.get("placement", None),
+                label_column=ecfg.get("label_column", None),
+                top_k_labels=top_k_labels,
+                mode=ecfg.get("mode", "nonoverlap"),
+                preload=preload,
+                return_majority_label=bool(ecfg.get("return_majority_label", True)),
+                max_files_per_dataset=ecfg.get("max_files_per_dataset", None),
+                max_windows=ecfg.get("max_windows", None),
+                subsample_ratio=ecfg.get("subsample_ratio", None),
+                max_windows_per_class=max_windows_per_class,
+            )
+
+            if len(ds_big) == 0:
+                extra_results_by_sec[big_sec][key] = {"acc": float("nan"), "n": 0, "num_classes": 0, "error": "no_valid_windows"}
+                continue
+
+            split_dir_big = _split_dir_for(int(big_sec))
+            if split_dir_big is None:
+                raise ValueError(f"No split dir provided for {big_sec}s. Set eval_motion.split_dirs_by_window_sec['{big_sec}'].")
+
+            splits, payload = motion.get_split_indices_for_dataset(ds_big, split_dir_big, allow_oob=allow_oob_splits)
+            train_idx_b = splits.get("train", [])
+            val_idx_b = splits.get("val", [])
+            test_idx_b = splits.get("test", [])
+
+            n_big = len(ds_big)
+            for name, idx in [("train", train_idx_b), ("val", val_idx_b), ("test", test_idx_b)]:
+                if len(idx) == 0:
+                    raise ValueError(f"{key} {big_sec}s: empty {name} split from {split_dir_big}")
+                if np.max(idx) >= n_big or np.min(idx) < 0:
+                    raise ValueError(f"{key} {big_sec}s: {name} split indices out of bounds for dataset len={n_big} (split dir {split_dir_big})")
+    
+            # Build label array for *this* dataset instance (needed for mapping + num_classes)
+            if hasattr(ds_big, "get_all_labels"):
+                ys_big = ds_big.get_all_labels()
+            else:
+                ys_big = np.asarray([int(ds_big[i][1]) for i in range(len(ds_big))], dtype=int)
+
+            # Label mapping based on labels present in this dataset (or restrict to train/val/test union)
+            unique_all_b = np.unique(ys_big[np.concatenate([train_idx_b, val_idx_b, test_idx_b])])
+            label_map_b = {int(old): int(new) for new, old in enumerate(sorted(unique_all_b.tolist()))}
+            num_classes_b = len(label_map_b)
+
+            dtest_big = DataLoader(
+                _LabelMappedDataset(Subset(ds_big, test_idx_b), label_map_b),
+                batch_size=bs, shuffle=False,
+                num_workers=num_workers, pin_memory=pin_memory, persistent_workers=False
+            )
+
+            # sanity: big window should be multiple of base window (else we crop)
+            if extra_agg != "mean_prob":
+                raise ValueError(f"Unsupported extra_eval_agg={extra_agg} (only mean_prob supported)")
+
+            probs_b, y_true_b = _predict_probs_aggregate_mean(
+                module=module, head=head, dl=dtest_big, device=device, base_window_size=window_size
+            )
+            y_pred_b = probs_b.argmax(axis=1)
+            metrics_b = _compute_metrics(y_true=y_true_b, y_pred=y_pred_b, y_prob=probs_b, num_classes=num_classes_b)
+
+            extra_results_by_sec[big_sec][key] = {
+                **metrics_b,
+                "n": int(len(ys_big)),
+                "num_classes": int(num_classes_b),
+                "train_n": int(len(train_idx_b)),
+                "val_n": int(len(val_idx_b)),
+                "test_n": int(len(test_idx_b)),
+            }
+
+            # cleanup big dataset
+            del dtest_big
+            if hasattr(ds_big, "clear_cache"): ds_big.clear_cache()
+            del ds_big
+            gc.collect()
+            torch.cuda.empty_cache()
 
         if flush_every_dataset:
             try:
@@ -1082,6 +1237,16 @@ def run_motion_linear_probe(cfg: Dict[str, Any], module: Any, ckpt_path: str, ou
     
     # Save results table
     df = _save_results_table(final_results, save_dir)
+
+    for big_sec, res_map in extra_results_by_sec.items():
+        extra_payload = {
+            "linear_probe": res_map,
+            "hz": hz,
+            "window_sec": int(big_sec),
+            "axial_mode": axial_mode,
+            "timestamp": metadata["timestamp"],
+        }
+        _save_results_table(extra_payload, save_dir, csv_name=f"{save_prefix}__{big_sec}s.csv")
     
     # Create plots
     _plot_results(df, save_dir)
