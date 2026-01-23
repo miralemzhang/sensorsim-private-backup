@@ -1,0 +1,60 @@
+{
+  "source_split_dir": "ts_ssl/eval/downstream_splits_subject_10s",
+  "arm_keywords": [
+    "wrist",
+    "hand",
+    "watch",
+    "forearm",
+    "upperarm",
+    "lowerarm",
+    "arm",
+    "lua",
+    "lwr",
+    "rua",
+    "rwr"
+  ],
+  "preferred_order": [
+    "wrist",
+    "hand",
+    "watch",
+    "forearm",
+    "upperarm",
+    "lowerarm",
+    "arm",
+    "lwr",
+    "rwr",
+    "lua",
+    "rua"
+  ],
+  "datasets_with_any_arm_placement": [
+    "FoGTurning",
+    "HHAR",
+    "MHEALTHDATASET",
+    "OdayFoG",
+    "OpportunityUCIDataset",
+    "PAMAP2_Dataset",
+    "Recofit",
+    "daphnet_fog",
+    "har70plus",
+    "harth",
+    "wear_dataset",
+    "wisdm"
+  ],
+  "defaults": {
+    "FoGTurning": "shank",
+    "HHAR": "watch",
+    "MHEALTHDATASET": "rarm",
+    "OdayFoG": "wrist",
+    "OpportunityUCIDataset": [
+      "lwr",
+      "rwr"
+    ],
+    "PAMAP2_Dataset": "hand",
+    "Recofit": "rightarm",
+    "daphnet_fog": "ankle",
+    "har70plus": "thigh",
+    "harth": "thigh",
+    "wear_dataset": "left_arm",
+    "wisdm": "phone"
+  }
+}

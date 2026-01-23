@@ -893,6 +893,34 @@ def run_motion_linear_probe(cfg: Dict[str, Any], module: Any, ckpt_path: str, ou
         if str(key) == "Recofit" and ecfg.get("top_k_labels_recofit", None) is not None:
             top_k_labels = ecfg.get("top_k_labels_recofit")
         
+        requested_placement = ecfg.get("placement", None)
+        # If placement is not explicitly set, but we're using frozen splits, we can still
+        # enforce a per-dataset default placement *via the split indices*.
+        if split_path_or_dir is not None and requested_placement is None:
+            try:
+                import json
+                from pathlib import Path
+
+                p = Path(split_path_or_dir)
+                split_dir = p if p.is_dir() else p.parent
+                defaults_path = split_dir / "default_arm_placements.json"
+                if defaults_path.exists():
+                    payload = json.loads(defaults_path.read_text(encoding="utf-8"))
+                    defaults = payload.get("defaults", {}) if isinstance(payload, dict) else {}
+                    if isinstance(defaults, dict) and key in defaults:
+                        requested_placement = defaults.get(key)
+                        if requested_placement is not None:
+                            print(f"  Default placement from frozen splits: {key} -> {requested_placement}")
+            except Exception as e:
+                print(f"  Warning: failed to load default placements from frozen splits: {e}")
+        ds_placement = requested_placement
+        placement_for_split = None
+        if split_path_or_dir is not None and requested_placement is not None:
+            # Frozen split indices are defined against the unfiltered dataset indexing.
+            # Enforce placement via split-time subsetting instead.
+            ds_placement = None
+            placement_for_split = requested_placement
+
         ds = motion.MotionDataset(
             data_root=data_root,
             dataset_name=key,
@@ -900,7 +928,7 @@ def run_motion_linear_probe(cfg: Dict[str, Any], module: Any, ckpt_path: str, ou
             window_size=int(window_size),
             sensor_types=ecfg.get("sensor_types", "accelerometer"),
             axial_mode=axial_mode,
-            placement=ecfg.get("placement", None),
+            placement=ds_placement,
             label_column=ecfg.get("label_column", None),
             top_k_labels=top_k_labels,
             mode=ecfg.get("mode", "nonoverlap"),
@@ -953,6 +981,7 @@ def run_motion_linear_probe(cfg: Dict[str, Any], module: Any, ckpt_path: str, ou
                 ds,
                 split_path_or_dir,
                 allow_oob=allow_oob_splits,
+                placement=placement_for_split,
             )
             train_idx = splits.get("train", [])
             val_idx = splits.get("val", [])

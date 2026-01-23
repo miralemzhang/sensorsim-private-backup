@@ -116,9 +116,9 @@ eval_motion:
   extra_eval_agg: mean_prob
   extra_eval_save_prefix: linear_probe_results
   split_dirs_by_window_sec:
-    "10": /u/aanand2/motion_benchmark/ts_ssl/eval/downstream_splits_subject_10s
-    "30": /u/aanand2/motion_benchmark/ts_ssl/eval/downstream_splits_subject_30s
-    "60": /u/aanand2/motion_benchmark/ts_ssl/eval/downstream_splits_subject_60s
+    "10": ts_ssl/eval/downstream_splits_subject_10s
+    "30": ts_ssl/eval/downstream_splits_subject_30s
+    "60": ts_ssl/eval/downstream_splits_subject_60s
   mode: nonoverlap
   preload: true
   return_majority_label: true

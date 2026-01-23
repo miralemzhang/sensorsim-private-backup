@@ -194,6 +194,9 @@ class DatasetConfig:
     label_type: str = 'dense'  # 'dense' or 'single'
     # Body placement patterns
     placement_patterns: List[str] = field(default_factory=list)
+    # Optional default placement constraint (string or list of placement tags).
+    # This does not change indexing by itself; callers can choose to apply it.
+    default_placement: Optional[Union[str, List[str]]] = None
 
 
 # Sensor name mappings - canonical name -> dataset-specific patterns
@@ -454,6 +457,7 @@ DATASET_CONFIGS = {
         sensor_patterns={'accelerometer': []},  # No explicit sensor in filename
         default_sensor='accelerometer',
         placement_patterns=['ankle', 'thigh', 'trunk'],
+        default_placement='ankle',
     ),
     'FoGTurning': DatasetConfig(
         name='FoGTurning',
@@ -466,6 +470,7 @@ DATASET_CONFIGS = {
         },
         default_sensor='accelerometer',
         placement_patterns=['shank'],
+        default_placement='shank',
     ),
     'OdayFoG': DatasetConfig(
         name='OdayFoG',
@@ -478,6 +483,7 @@ DATASET_CONFIGS = {
         },
         default_sensor='accelerometer',
         placement_patterns=['wrist', 'ankle', 'chest', 'foot', 'head', 'lumbar', 'thigh'],
+        default_placement='wrist',
     ),
     'capture24': DatasetConfig(
         name='Capture24',
@@ -496,6 +502,7 @@ DATASET_CONFIGS = {
         sensor_patterns={'accelerometer': []},
         default_sensor='accelerometer',
         placement_patterns=['back', 'thigh'],
+        default_placement='thigh',
     ),
     'harth': DatasetConfig(
         name='HARTH',
@@ -505,6 +512,7 @@ DATASET_CONFIGS = {
         sensor_patterns={'accelerometer': []},
         default_sensor='accelerometer',
         placement_patterns=['back', 'thigh'],
+        default_placement='thigh',
     ),
     'HHAR': DatasetConfig(
         name='HHAR',
@@ -517,6 +525,7 @@ DATASET_CONFIGS = {
         },
         label_postfix_pattern=r'_labels\.parquet$',
         placement_patterns=['phones', 'watch'],
+        default_placement='watch',
     ),
     'MHEALTHDATASET': DatasetConfig(
         name='MHEALTH',
@@ -529,6 +538,7 @@ DATASET_CONFIGS = {
             'magnetometer': ['mag'],
         },
         placement_patterns=['chest', 'lankle', 'rarm'],
+        default_placement='rarm',
     ),
     'OpportunityUCIDataset': DatasetConfig(
         name='Opportunity',
@@ -537,6 +547,7 @@ DATASET_CONFIGS = {
         available_sensors=['accelerometer'],
         sensor_patterns={'accelerometer': ['acc']},
         placement_patterns=['BACK', 'HIP', 'LH', 'LUA', 'LWR', 'RH', 'RKN', 'RUA', 'RWR'],
+        default_placement=['lwr', 'rwr'],
     ),
     'PAMAP2_Dataset': DatasetConfig(
         name='PAMAP2',
@@ -549,6 +560,7 @@ DATASET_CONFIGS = {
             'magnetometer': ['mag'],
         },
         placement_patterns=['ankle', 'chest', 'hand'],
+        default_placement='hand',
     ),
     'Recofit': DatasetConfig(
         name='Recofit',
@@ -560,6 +572,7 @@ DATASET_CONFIGS = {
             'gyroscope': ['Gyroscope'],
         },
         placement_patterns=['rightarm'],
+        default_placement='rightarm',
     ),
     # 'SamosaTrainingDataset': DatasetConfig(
     #     name='SAMoSA',
@@ -593,6 +606,7 @@ DATASET_CONFIGS = {
         sensor_patterns={'accelerometer': []},
         default_sensor='accelerometer',
         placement_patterns=['left_arm', 'right_arm', 'left_leg', 'right_leg'],
+        default_placement='left_arm',
     ),
     'wisdm': DatasetConfig(
         name='WISDM',
@@ -605,6 +619,7 @@ DATASET_CONFIGS = {
         },
         label_postfix_pattern=r'_labels\.parquet$',
         placement_patterns=['phone'],
+        default_placement='phone',
     ),
 }
 
@@ -1964,12 +1979,20 @@ def resolve_split_path(
     split_path_or_dir: Union[str, "os.PathLike[str]"],
     *,
     dataset_name: str,
+    placement: Optional[Union[str, List[str]]] = None,
 ) -> str:
     """Resolve a {dataset}_splits.json path from either a directory or a file path."""
     from pathlib import Path
 
     p = Path(split_path_or_dir)
     if p.is_dir():
+        # Only resolve to a placement-specific split file if placement is a single string.
+        if isinstance(placement, str) and placement:
+            placement_norm = str(placement).strip().lower()
+            if placement_norm:
+                cand = p / f"{dataset_name}_{placement_norm}_only_splits.json"
+                if cand.exists():
+                    return str(cand)
         return str(p / f"{dataset_name}_splits.json")
     return str(p)
 
@@ -1979,6 +2002,7 @@ def get_split_indices_for_dataset(
     split_path_or_dir: Union[str, "os.PathLike[str]"],
     *,
     allow_oob: bool = False,
+    placement: Optional[Union[str, List[str]]] = None,
 ) -> Tuple[Dict[str, List[int]], Dict]:
     """Load train/val/test indices for a MotionDataset from a frozen split JSON.
 
@@ -1986,9 +2010,13 @@ def get_split_indices_for_dataset(
         splits: dict with keys train/val/test and list[int] indices.
         payload: the full JSON payload (metadata + splits).
     """
+    import json
+    import warnings
     from pathlib import Path
 
-    split_path = Path(resolve_split_path(split_path_or_dir, dataset_name=ds.dataset_name))
+    split_path = Path(
+        resolve_split_path(split_path_or_dir, dataset_name=ds.dataset_name, placement=placement)
+    )
     if not split_path.exists():
         raise FileNotFoundError(f"Frozen split file not found: {split_path}")
 
@@ -2027,6 +2055,74 @@ def get_split_indices_for_dataset(
             + f" Dropped OOB indices. Sizes now train/val/test={len(train_idx)}/{len(val_idx)}/{len(test_idx)}"
         )
 
+    # Optional placement subsetting:
+    # IMPORTANT: do NOT construct ds with placement filtering when using frozen splits, because
+    # split indices are defined against the unfiltered dataset's window indexing.
+    if placement:
+        # Normalize into a sorted list of placement tags.
+        if isinstance(placement, str):
+            placement_list = [placement]
+        else:
+            placement_list = list(placement)
+        placement_norms = sorted({str(p).strip().lower() for p in placement_list if str(p).strip()})
+        if placement_norms:
+            # If we resolved to a placement-specific split file (e.g. *_wrist_only_splits.json),
+            # trust it and just annotate metadata.
+            if len(placement_norms) == 1 and split_path.name.endswith(f"_{placement_norms[0]}_only_splits.json"):
+                payload.setdefault("metadata", {})
+                payload["metadata"]["placement_filter"] = placement_norms[0]
+            else:
+                by_place_path = split_path.parent / f"{ds.dataset_name}_splits_by_placement.json"
+                if by_place_path.exists():
+                    with by_place_path.open("r", encoding="utf-8") as f:
+                        by_place = json.load(f)
+                    if not isinstance(by_place, dict):
+                        raise ValueError(f"Invalid splits_by_placement JSON: {by_place_path}")
+
+                    def _from_map_union(split_name: str) -> List[int]:
+                        block = by_place.get(split_name, {}) or {}
+                        if not isinstance(block, dict):
+                            raise ValueError(f"Invalid splits_by_placement JSON (expected dict at {split_name}): {by_place_path}")
+                        avail = {str(k).strip().lower() for k in block.keys()}
+                        missing = [p for p in placement_norms if p not in avail]
+                        if missing:
+                            raise KeyError(
+                                f"Placements {missing} not found in {by_place_path} for split '{split_name}'. "
+                                f"Available: {sorted(avail)}"
+                            )
+                        idx_set = set()
+                        for ptag in placement_norms:
+                            for i in (block.get(ptag, []) or []):
+                                idx_set.add(int(i))
+                        return sorted(idx_set)
+
+                    train_idx = _from_map_union("train")
+                    val_idx = _from_map_union("val")
+                    test_idx = _from_map_union("test")
+                    payload.setdefault("metadata", {})
+                    payload["metadata"]["placement_filter"] = placement_norms
+                    payload["metadata"]["placement_source"] = str(by_place_path)
+                else:
+                    # Fallback: filter the loaded indices by inspecting ds window metadata.
+                    # This is slower but avoids needing a *_splits_by_placement.json sidecar.
+                    def _keep(idxs: List[int]) -> List[int]:
+                        kept: List[int] = []
+                        for i in idxs:
+                            try:
+                                ptag = ds.get_window_placement(int(i))
+                            except Exception:
+                                ptag = None
+                            if ptag is not None and str(ptag).lower() in set(placement_norms):
+                                kept.append(int(i))
+                        return kept
+
+                    train_idx = _keep(train_idx)
+                    val_idx = _keep(val_idx)
+                    test_idx = _keep(test_idx)
+                    payload.setdefault("metadata", {})
+                    payload["metadata"]["placement_filter"] = placement_norms
+                    payload["metadata"]["placement_source"] = "ds.get_window_placement"
+
     return {"train": train_idx, "val": val_idx, "test": test_idx}, payload
 
 
@@ -2050,6 +2146,7 @@ def get_dataset_info(dataset_name: str) -> Dict:
         'available_sensors': config.available_sensors,
         'has_separate_labels': config.has_separate_labels,
         'placements': config.placement_patterns,
+        'default_placement': config.default_placement,
         'format_type': config.format_type,
     }
 
