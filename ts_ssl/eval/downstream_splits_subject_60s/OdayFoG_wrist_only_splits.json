@@ -1,0 +1,54 @@
+{
+  "base_split": "ts_ssl/eval/downstream_splits_subject_60s/OdayFoG_splits.json",
+  "dataset": "OdayFoG",
+  "note": "Wrist/arm-only subset resplit by subject to recover feasible label coverage. Fallback brute-force partition used; val is optional and may be empty.",
+  "required_splits": [
+    "train",
+    "test"
+  ],
+  "splits": {
+    "test": [
+      220,
+      221,
+      222,
+      223,
+      248,
+      249,
+      250,
+      251
+    ],
+    "train": [
+      69,
+      70,
+      86,
+      87,
+      261,
+      262,
+      296,
+      297,
+      298,
+      299,
+      300,
+      301,
+      338,
+      339,
+      340,
+      341,
+      342,
+      343,
+      344,
+      345,
+      388,
+      389,
+      390,
+      391,
+      392,
+      393,
+      394,
+      395,
+      405,
+      406
+    ],
+    "val": []
+  }
+}

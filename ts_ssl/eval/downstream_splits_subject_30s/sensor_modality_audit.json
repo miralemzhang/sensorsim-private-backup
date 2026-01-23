@@ -1,0 +1,163 @@
+{
+  "datasets": {
+    "FoGTurning": {
+      "available_sensors": [
+        "accelerometer",
+        "gyroscope"
+      ],
+      "candidate_n_windows": {
+        "accelerometer": 284,
+        "accelerometer+gyroscope": 284,
+        "gyroscope": 284
+      },
+      "expected_n_windows": 284,
+      "matched_sensor_config": "accelerometer",
+      "status": "OK"
+    },
+    "HHAR": {
+      "available_sensors": [
+        "accelerometer",
+        "gyroscope"
+      ],
+      "candidate_n_windows": {
+        "accelerometer": 8586,
+        "accelerometer+gyroscope": 140,
+        "gyroscope": 9041
+      },
+      "expected_n_windows": 8586,
+      "matched_sensor_config": "accelerometer",
+      "status": "OK"
+    },
+    "MHEALTHDATASET": {
+      "available_sensors": [
+        "accelerometer",
+        "gyroscope",
+        "magnetometer"
+      ],
+      "candidate_n_windows": {
+        "accelerometer": 672,
+        "accelerometer+gyroscope": 448,
+        "accelerometer+gyroscope+magnetometer": 448,
+        "gyroscope": 448,
+        "magnetometer": 448
+      },
+      "expected_n_windows": 672,
+      "matched_sensor_config": "accelerometer",
+      "status": "OK"
+    },
+    "OdayFoG": {
+      "available_sensors": [
+        "accelerometer"
+      ],
+      "candidate_n_windows": {
+        "accelerometer": 1059
+      },
+      "expected_n_windows": 1059,
+      "matched_sensor_config": "accelerometer",
+      "status": "OK"
+    },
+    "OpportunityUCIDataset": {
+      "available_sensors": [
+        "accelerometer"
+      ],
+      "candidate_n_windows": {
+        "accelerometer": 7164
+      },
+      "expected_n_windows": 7164,
+      "matched_sensor_config": "accelerometer",
+      "status": "OK"
+    },
+    "PAMAP2_Dataset": {
+      "available_sensors": [
+        "accelerometer",
+        "gyroscope",
+        "magnetometer"
+      ],
+      "candidate_n_windows": {
+        "accelerometer": 3840,
+        "accelerometer+gyroscope": 3840,
+        "accelerometer+gyroscope+magnetometer": 3840,
+        "gyroscope": 1920,
+        "magnetometer": 1920
+      },
+      "expected_n_windows": 3840,
+      "matched_sensor_config": "accelerometer",
+      "status": "OK"
+    },
+    "Recofit": {
+      "available_sensors": [
+        "accelerometer",
+        "gyroscope"
+      ],
+      "candidate_n_windows": {
+        "accelerometer": 1795,
+        "accelerometer+gyroscope": 1795,
+        "gyroscope": 1795
+      },
+      "expected_n_windows": 1795,
+      "matched_sensor_config": "accelerometer",
+      "status": "OK"
+    },
+    "daphnet_fog": {
+      "available_sensors": [
+        "accelerometer"
+      ],
+      "candidate_n_windows": {
+        "accelerometer": 1782
+      },
+      "expected_n_windows": 1782,
+      "matched_sensor_config": "accelerometer",
+      "status": "OK"
+    },
+    "har70plus": {
+      "available_sensors": [
+        "accelerometer"
+      ],
+      "candidate_n_windows": {
+        "accelerometer": 2984
+      },
+      "expected_n_windows": 2984,
+      "matched_sensor_config": "accelerometer",
+      "status": "OK"
+    },
+    "harth": {
+      "available_sensors": [
+        "accelerometer"
+      ],
+      "candidate_n_windows": {
+        "accelerometer": 8310
+      },
+      "expected_n_windows": 8310,
+      "matched_sensor_config": "accelerometer",
+      "status": "OK"
+    },
+    "wear_dataset": {
+      "available_sensors": [
+        "accelerometer"
+      ],
+      "candidate_n_windows": {
+        "accelerometer": 5620
+      },
+      "expected_n_windows": 5620,
+      "matched_sensor_config": "accelerometer",
+      "status": "OK"
+    },
+    "wisdm": {
+      "available_sensors": [
+        "accelerometer",
+        "gyroscope"
+      ],
+      "candidate_n_windows": {
+        "accelerometer": 7340,
+        "accelerometer+gyroscope": 3230,
+        "gyroscope": 5999
+      },
+      "expected_n_windows": 7340,
+      "matched_sensor_config": "accelerometer",
+      "status": "OK"
+    }
+  },
+  "sampling_rate": 20.0,
+  "split_dir": "ts_ssl/eval/downstream_splits_subject_30s",
+  "window_sec": 30
+}

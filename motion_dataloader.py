@@ -835,6 +835,7 @@ class MotionDataset(Dataset):
         label_column: Optional[str] = None,
         top_k_labels: Optional[int] = None,
         preload: bool = False,
+        labels_only: bool = False,
         mode: Literal['overlap', 'nonoverlap'] = 'nonoverlap',
         return_majority_label: bool = True,
         max_unwanted_frac: float = 0.5,
@@ -851,6 +852,7 @@ class MotionDataset(Dataset):
         self.placement = placement
         self.label_column = label_column
         self.preload = preload
+        self.labels_only = bool(labels_only)
         self.mode = mode
         self.return_majority_label = return_majority_label
         self.max_unwanted_frac = float(max_unwanted_frac)
@@ -917,9 +919,10 @@ class MotionDataset(Dataset):
             self.idx_to_label = None
             self.num_classes = None  # Will need to be inferred from data
         
-        # Initialize sample cache BEFORE building index
-        # (index building may use cache for label filtering)
+        # Initialize caches BEFORE building index.
+        # (index building may use caches for label filtering)
         self._sample_cache: Dict[int, Tuple[np.ndarray, np.ndarray]] = {}
+        self._label_cache: Dict[int, np.ndarray] = {}
         
         # Calculate number of windows per sample and build index
         # This filters out windows with majority unwanted labels
@@ -928,6 +931,49 @@ class MotionDataset(Dataset):
         # Preload all samples into memory if requested
         if preload:
             self._preload_all_samples()
+
+    def _get_sample_labels(self, sample_idx: int) -> Optional[np.ndarray]:
+        """Load and encode labels for a sample without loading sensor data.
+
+        This is primarily used to speed up frozen split generation for large
+        datasets where reading full sensor parquets is expensive.
+        """
+        if sample_idx in self._label_cache:
+            return self._label_cache[sample_idx]
+
+        sample = self.samples[sample_idx]
+
+        # If labels are in a separate file, load just the label parquet.
+        if sample.get('label_file') is not None:
+            label_df = pd.read_parquet(sample['label_file'])
+
+            labels = None
+            if self.label_column and self.label_column in label_df.columns:
+                labels = label_df[self.label_column].values
+            elif 'label' in label_df.columns:
+                labels = label_df['label'].values
+            elif 'activity' in label_df.columns:
+                labels = label_df['activity'].values
+            elif 'activityID' in label_df.columns:
+                labels = label_df['activityID'].values
+            else:
+                for col in label_df.columns:
+                    if col not in ['timestamp', 'timestamp_s', 'timestamp_sec', 'time_s', 'subject_id']:
+                        labels = label_df[col].values
+                        break
+
+            if labels is None:
+                return None
+
+            labels = self._resample_labels(labels)
+            labels = self._encode_labels(labels)
+            self._label_cache[sample_idx] = labels
+            return labels
+
+        # Otherwise fall back to full loading (labels embedded in sensor file).
+        _signal, labels = self._get_sample_data(sample_idx)
+        self._label_cache[sample_idx] = labels
+        return labels
     
     def _setup_top_k_encoding(self, k: int):
         """Set up label encoding using only top K most frequent labels.
@@ -1018,6 +1064,36 @@ class MotionDataset(Dataset):
     def clear_cache(self):
         """Clear the sample cache to free memory."""
         self._sample_cache.clear()
+
+    def get_sample_placement(self, sample_idx: int) -> Optional[str]:
+        """Return the body placement/device tag for a discovered sample, if available.
+
+        Placement is inferred during discovery from the filename (see
+        get_placement_from_filename) and stored on each per-sensor file record.
+        """
+        if sample_idx < 0 or sample_idx >= len(self.samples):
+            raise IndexError(f"sample_idx {sample_idx} out of range [0, {len(self.samples)})")
+
+        sample = self.samples[sample_idx]
+        files = sample.get('files')
+        if not isinstance(files, dict):
+            return None
+
+        # Placement should be consistent across matched sensors; take the first non-empty.
+        for st in self.sensor_types:
+            fi = files.get(st)
+            if isinstance(fi, dict):
+                placement = fi.get('placement')
+                if placement:
+                    return str(placement).lower()
+        return None
+
+    def get_window_placement(self, window_idx: int) -> Optional[str]:
+        """Return placement tag for a window index into this dataset."""
+        if window_idx < 0 or window_idx >= len(self.valid_windows):
+            raise IndexError(f"window_idx {window_idx} out of range [0, {len(self.valid_windows)})")
+        sample_idx, _window_offset = self.valid_windows[window_idx]
+        return self.get_sample_placement(int(sample_idx))
     
     def get_memory_usage(self) -> float:
         """Get current cache memory usage in MB."""
@@ -1245,8 +1321,8 @@ class MotionDataset(Dataset):
             sample['num_windows'] = num_windows
             self.total_windows_before_filter += num_windows
             
-            # Load labels
-            _, encoded_labels = self._get_sample_data(sample_idx)
+            # Load labels (avoid loading full sensor files when possible)
+            encoded_labels = self._get_sample_labels(sample_idx)
             
             if encoded_labels is not None:
                 # Resample to target rate
@@ -1273,29 +1349,33 @@ class MotionDataset(Dataset):
                             label_window = encoded_labels[start:end]
                             window_label = self._get_window_label(label_window)
                             window_labels_list.append(window_label)
-                
-                # Handle random starts for overlap mode
-                max_start = resampled_length - self.window_size
-                if max_start > 0:
-                    all_starts = np.arange(max_start + 1)
-                    all_ends = all_starts + self.window_size
-                    all_num_unwanted = cumsum[all_ends] - cumsum[all_starts]
-                    valid_mask = all_num_unwanted <= threshold
-                    valid_starts = all_starts[valid_mask]
-                    
-                    for start in valid_starts:
-                        self.valid_random_starts.append((sample_idx, int(start)))
+
+                # Handle random starts for overlap mode (stride=1).
+                # IMPORTANT: Only compute these when actually in overlap mode;
+                # otherwise this is O(T) per recording and can be extremely slow.
+                if self.mode == 'overlap':
+                    max_start = resampled_length - self.window_size
+                    if max_start > 0:
+                        all_starts = np.arange(max_start + 1)
+                        all_ends = all_starts + self.window_size
+                        all_num_unwanted = cumsum[all_ends] - cumsum[all_starts]
+                        valid_mask = all_num_unwanted <= threshold
+                        valid_starts = all_starts[valid_mask]
+
+                        for start in valid_starts:
+                            self.valid_random_starts.append((sample_idx, int(start)))
             else:
                 # No labels - keep all windows
                 for window_offset in range(num_windows):
                     self.valid_windows.append((sample_idx, window_offset))
                     if window_labels_list is not None:
                         window_labels_list.append(0)  # Dummy label
-                
-                max_start = resampled_length - self.window_size
-                if max_start > 0:
-                    for start in range(max_start + 1):
-                        self.valid_random_starts.append((sample_idx, start))
+
+                if self.mode == 'overlap':
+                    max_start = resampled_length - self.window_size
+                    if max_start > 0:
+                        for start in range(max_start + 1):
+                            self.valid_random_starts.append((sample_idx, start))
         
         # Convert to numpy array for fast access
         if window_labels_list is not None:
@@ -1491,6 +1571,12 @@ class MotionDataset(Dataset):
                 data = df[['x', 'y', 'z']].values
                 if labels is None:
                     labels = df['label'].values  # RAW labels, not encoded yet
+                    # IMPORTANT: for embedded-label datasets (e.g., Recofit), labels live at the
+                    # original sampling rate in the sensor parquet. If we downsample the signal
+                    # (e.g., to 5 Hz) but do not resample the labels, the later length-alignment
+                    # step will truncate labels to the beginning of the recording, effectively
+                    # deleting later activities and causing many windows to become -1.
+                    labels = self._resample_labels(labels)
             else:
                 df = pd.read_parquet(filepath)
                 if 'x' in df.columns:
@@ -1643,6 +1729,11 @@ class MotionDataset(Dataset):
         
         Both modes filter out windows with majority unwanted labels.
         """
+        if getattr(self, "labels_only", False):
+            raise RuntimeError(
+                "MotionDataset was created with labels_only=True; signal windows are not available. "
+                "Recreate the dataset with labels_only=False for training/evaluation."
+            )
         if self.mode == 'overlap':
             # Overlap mode: index into valid_random_starts
             if idx < 0 or idx >= len(self.valid_random_starts):

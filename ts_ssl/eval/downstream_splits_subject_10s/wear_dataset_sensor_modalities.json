@@ -1,0 +1,12 @@
+{
+  "available_sensors": [
+    "accelerometer"
+  ],
+  "dataset": "wear_dataset",
+  "num_channels": 3,
+  "requested_sensor_types": [
+    "accelerometer"
+  ],
+  "sampling_rate": 20.0,
+  "window_size": 200
+}
