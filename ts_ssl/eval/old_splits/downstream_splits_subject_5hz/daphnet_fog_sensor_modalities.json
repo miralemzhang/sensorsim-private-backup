@@ -1,0 +1,12 @@
+{
+  "available_sensors": [
+    "accelerometer"
+  ],
+  "dataset": "daphnet_fog",
+  "num_channels": 3,
+  "requested_sensor_types": [
+    "accelerometer"
+  ],
+  "sampling_rate": 5.0,
+  "window_size": 150
+}

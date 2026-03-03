@@ -1,0 +1,170 @@
+{
+  "datasets": {
+    "FoGTurning": {
+      "available_sensors": [
+        "accelerometer",
+        "gyroscope"
+      ],
+      "candidate_n_windows": {
+        "accelerometer": 852,
+        "accelerometer+gyroscope": 852,
+        "gyroscope": 852
+      },
+      "expected_n_windows": 852,
+      "matched_sensor_config": "accelerometer",
+      "status": "OK"
+    },
+    "HHAR": {
+      "available_sensors": [
+        "accelerometer",
+        "gyroscope"
+      ],
+      "candidate_n_windows": {
+        "accelerometer": 25740,
+        "accelerometer+gyroscope": 425,
+        "gyroscope": 27120
+      },
+      "expected_n_windows": 25740,
+      "matched_sensor_config": "accelerometer",
+      "status": "OK"
+    },
+    "MHEALTHDATASET": {
+      "available_sensors": [
+        "accelerometer",
+        "gyroscope",
+        "magnetometer"
+      ],
+      "candidate_n_windows": {
+        "accelerometer": 2076,
+        "accelerometer+gyroscope": 1384,
+        "accelerometer+gyroscope+magnetometer": 1384,
+        "gyroscope": 1384,
+        "magnetometer": 1384
+      },
+      "expected_n_windows": 2076,
+      "matched_sensor_config": "accelerometer",
+      "status": "OK"
+    },
+    "OdayFoG": {
+      "available_sensors": [
+        "accelerometer"
+      ],
+      "candidate_n_windows": {
+        "accelerometer": 3636
+      },
+      "expected_n_windows": 3636,
+      "matched_sensor_config": "accelerometer",
+      "status": "OK"
+    },
+    "OdayFoG_wrist_only": {
+      "available_sensors": [],
+      "candidate_n_windows": {},
+      "expected_n_windows": null,
+      "matched_sensor_config": null,
+      "status": "unknown (split missing n_windows)"
+    },
+    "OpportunityUCIDataset": {
+      "available_sensors": [
+        "accelerometer"
+      ],
+      "candidate_n_windows": {
+        "accelerometer": 21321
+      },
+      "expected_n_windows": 21321,
+      "matched_sensor_config": "accelerometer",
+      "status": "OK"
+    },
+    "PAMAP2_Dataset": {
+      "available_sensors": [
+        "accelerometer",
+        "gyroscope",
+        "magnetometer"
+      ],
+      "candidate_n_windows": {
+        "accelerometer": 11628,
+        "accelerometer+gyroscope": 11628,
+        "accelerometer+gyroscope+magnetometer": 11628,
+        "gyroscope": 5814,
+        "magnetometer": 5814
+      },
+      "expected_n_windows": 11628,
+      "matched_sensor_config": "accelerometer",
+      "status": "OK"
+    },
+    "Recofit": {
+      "available_sensors": [
+        "accelerometer",
+        "gyroscope"
+      ],
+      "candidate_n_windows": {
+        "accelerometer": 5362,
+        "accelerometer+gyroscope": 5362,
+        "gyroscope": 5362
+      },
+      "expected_n_windows": 5362,
+      "matched_sensor_config": "accelerometer",
+      "status": "OK"
+    },
+    "daphnet_fog": {
+      "available_sensors": [
+        "accelerometer"
+      ],
+      "candidate_n_windows": {
+        "accelerometer": 5349
+      },
+      "expected_n_windows": 5349,
+      "matched_sensor_config": "accelerometer",
+      "status": "OK"
+    },
+    "har70plus": {
+      "available_sensors": [
+        "accelerometer"
+      ],
+      "candidate_n_windows": {
+        "accelerometer": 8906
+      },
+      "expected_n_windows": 8906,
+      "matched_sensor_config": "accelerometer",
+      "status": "OK"
+    },
+    "harth": {
+      "available_sensors": [
+        "accelerometer"
+      ],
+      "candidate_n_windows": {
+        "accelerometer": 24764
+      },
+      "expected_n_windows": 24764,
+      "matched_sensor_config": "accelerometer",
+      "status": "OK"
+    },
+    "wear_dataset": {
+      "available_sensors": [
+        "accelerometer"
+      ],
+      "candidate_n_windows": {
+        "accelerometer": 16596
+      },
+      "expected_n_windows": 16596,
+      "matched_sensor_config": "accelerometer",
+      "status": "OK"
+    },
+    "wisdm": {
+      "available_sensors": [
+        "accelerometer",
+        "gyroscope"
+      ],
+      "candidate_n_windows": {
+        "accelerometer": 22053,
+        "accelerometer+gyroscope": 9698,
+        "gyroscope": 18019
+      },
+      "expected_n_windows": 22053,
+      "matched_sensor_config": "accelerometer",
+      "status": "OK"
+    }
+  },
+  "sampling_rate": 20.0,
+  "split_dir": "ts_ssl/eval/downstream_splits_subject_10s",
+  "window_sec": 10
+}

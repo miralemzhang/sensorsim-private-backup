@@ -562,6 +562,18 @@ DATASET_CONFIGS = {
         placement_patterns=['ankle', 'chest', 'hand'],
         default_placement='hand',
     ),
+    'WearGait-PD': DatasetConfig(
+        name='WearGaitPD',
+        format_type='standard',
+        has_separate_labels=True,
+        available_sensors=['accelerometer'],
+        sensor_patterns={
+            'accelerometer': ['acc'],
+        },
+        default_sensor='accelerometer',
+        placement_patterns=['l-wrist', 'r-wrist'],
+        default_placement=['l-wrist', 'r-wrist'],
+    ),
     'Recofit': DatasetConfig(
         name='Recofit',
         format_type='embedded_label',
@@ -749,12 +761,31 @@ def get_label_file_for_data_file(data_file: str, dataset_name: str, processed_di
         label_path = os.path.join(processed_dir, label_name)
         if os.path.exists(label_path):
             return label_path
-    elif dataset_name == 'HHAR' or dataset_name == "FoGTurning" or dataset_name == "OdayFoG":
+    elif dataset_name == 'WearGait-PD':
+        # WearGait-PD: label file has same name + _labels
+        label_name = basename.replace('.parquet', '_labels.parquet')
+        label_path = os.path.join(processed_dir, label_name)
+        if os.path.exists(label_path):
+            return label_path
+    elif dataset_name == 'HHAR' or dataset_name == "FoGTurning":
         # HHAR: label file has same name + _labels
         label_name = basename.replace('.parquet', '_labels.parquet')
         label_path = os.path.join(processed_dir, label_name)
         if os.path.exists(label_path):
             return label_path
+    elif dataset_name == "OdayFoG":
+        # OdayFoG: label file is {stem}_labels.parquet (stem excludes placement/sensor)
+        # Data file: OdayFoG_subject1_v24_t1_ankle_l_acc_20Hz_83.92s.parquet
+        # Label file: OdayFoG_subject1_v24_t1_labels.parquet
+        placement = get_placement_from_filename(basename, dataset_name)
+        if placement:
+            split_token = f'_{placement}'
+            if split_token in basename:
+                stem = basename.split(split_token)[0]
+                label_name = f'{stem}_labels.parquet'
+                label_path = os.path.join(processed_dir, label_name)
+                if os.path.exists(label_path):
+                    return label_path
     elif dataset_name == 'MHEALTHDATASET':
         # MHEALTH: label file is MHEALTH_mHealth_{subject}_labels.parquet
         # Signal file: MHEALTH_mHealth_subject10_chest_acc_20Hz_1966.05s.parquet
@@ -933,9 +964,31 @@ class MotionDataset(Dataset):
                 )
         
         # Set up paths
-        self.processed_dir = os.path.join(data_root, dataset_name, 'processed')
-        if not os.path.exists(self.processed_dir):
-            raise ValueError(f"Processed directory not found: {self.processed_dir}")
+        # Allow data_root to be a comma-separated list of candidate roots (mirrors ts_ssl patient dataset behavior).
+        data_root_str = str(data_root)
+        candidate_roots = [r.strip() for r in data_root_str.split(",") if r.strip()]
+        if not candidate_roots:
+            candidate_roots = [data_root_str]
+
+        chosen_root: Optional[str] = None
+        processed_dir: Optional[str] = None
+        tried: List[str] = []
+        for root in candidate_roots:
+            pdir = os.path.join(root, dataset_name, "processed")
+            tried.append(pdir)
+            if os.path.exists(pdir):
+                chosen_root = root
+                processed_dir = pdir
+                break
+
+        if processed_dir is None:
+            tried_msg = "\n".join(f"  - {p}" for p in tried)
+            raise ValueError(
+                "Processed directory not found. Tried:\n" + tried_msg
+            )
+
+        self.data_root = chosen_root if chosen_root is not None else data_root_str
+        self.processed_dir = processed_dir
         
         # Discover samples (but don't build index yet)
         self.samples = self._discover_samples()
@@ -1004,6 +1057,13 @@ class MotionDataset(Dataset):
 
             if labels is None:
                 return None
+
+            if len(labels) == 1 and (isinstance(labels[0], (np.ndarray, list)) or (hasattr(labels[0], '__len__') and not isinstance(labels[0], str))):
+                labels = np.asarray(labels[0])
+            
+            # Handle case where labels are stored as a list/array in a single row (e.g. OdayFoG)
+            if len(labels) == 1 and isinstance(labels[0], (list, np.ndarray)):
+                labels = np.array(labels[0])
 
             labels = self._resample_labels(labels)
             labels = self._encode_labels(labels)
@@ -1662,6 +1722,17 @@ class MotionDataset(Dataset):
                         break
             
             if labels is not None:
+                # DEBUG PRINT
+                # print(f"DEBUG: Loaded labels. Shape: {labels.shape}, Sample first: {labels[0] if len(labels)>0 else 'empty'}")
+                if len(labels) == 1:
+                     print(f"INFO: Single row label file. Type of first element: {type(labels[0])}")
+
+                # Handle case where labels are stored as a list/array in a single row
+                if len(labels) == 1 and isinstance(labels[0], (list, np.ndarray)):
+                    print(f"DEBUG: Unwrapping label array. Original shape: {labels.shape}, Inner type: {type(labels[0])}")
+                    labels = np.array(labels[0])
+                    print(f"DEBUG: Unwrapped labels shape: {labels.shape}, dtype: {labels.dtype}")
+                    
                 labels = self._resample_labels(labels)
         
         # Handle SAMoSA labels from filename

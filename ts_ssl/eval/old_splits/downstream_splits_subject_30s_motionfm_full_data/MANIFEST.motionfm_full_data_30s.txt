@@ -1,0 +1,18 @@
+# MotionFM_full_data frozen splits (30s)
+Generated: 2026-02-12T12:51:39.580419
+Source: /work/hdd/besp/shared_data/MotionFM_full_data/*/*_splits.json
+Count: 12
+
+sha256_first16  filename
+f8eef22ea207e941  FoGTurning_splits.json
+63f58805c80a2247  HHAR_splits.json
+c62cefd863618428  MHEALTHDATASET_splits.json
+3a08ed173a16752c  OdayFoG_splits.json
+d62fb121a9a66431  OpportunityUCIDataset_splits.json
+33cc124ac87999bb  PAMAP2_Dataset_splits.json
+5ae6a72954d7dd20  Recofit_splits.json
+1c07c08c5e6dce1c  daphnet_fog_splits.json
+23a180c3849d6438  har70plus_splits.json
+d40de9b9be9f0fc1  harth_splits.json
+a31e79ae9657f9df  wear_dataset_splits.json
+8f5830849dcc2656  wisdm_splits.json
