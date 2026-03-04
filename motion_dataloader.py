@@ -9,7 +9,7 @@ import re
 import glob
 import numpy as np
 import pandas as pd
-from typing import List, Optional, Tuple, Dict, Union, Literal
+from typing import List, Optional, Tuple, Dict, Union, Literal, Iterable
 from dataclasses import dataclass, field
 import torch
 from torch.utils.data import Dataset, DataLoader
@@ -902,7 +902,7 @@ class MotionDataset(Dataset):
         window_size: int = 200,
         sensor_types: Union[str, List[str]] = 'accelerometer',
         axial_mode: Literal['triaxial', 'uniaxial'] = 'triaxial',
-        placement: Optional[str] = None,
+        placement: Optional[Union[str, List[str]]] = None,
         label_column: Optional[str] = None,
         top_k_labels: Optional[int] = None,
         preload: bool = False,
@@ -920,6 +920,9 @@ class MotionDataset(Dataset):
         self.sampling_rate = sampling_rate
         self.window_size = window_size
         self.axial_mode = axial_mode
+        # Placement filtering is used for dataset window indexing.
+        # If placement is not provided, default to the dataset's configured default placement
+        # (so frozen split JSONs generated for default placement remain consistent).
         self.placement = placement
         self.label_column = label_column
         self.preload = preload
@@ -954,6 +957,26 @@ class MotionDataset(Dataset):
         if dataset_name not in DATASET_CONFIGS:
             raise ValueError(f"Unknown dataset: {dataset_name}. Available: {list(DATASET_CONFIGS.keys())}")
         self.config = DATASET_CONFIGS[dataset_name]
+
+        # Apply default placement if caller didn't specify one.
+        # Supports either a single placement string or a list of placements.
+        if self.placement is None and self.config.default_placement is not None:
+            self.placement = self.config.default_placement
+
+        # Normalize placement filter into a list of lowercase tags for fast membership checks.
+        self._placement_tags: Optional[List[str]]
+        if self.placement is None:
+            self._placement_tags = None
+        elif isinstance(self.placement, str):
+            tag = self.placement.strip().lower()
+            self._placement_tags = [tag] if tag else None
+        else:
+            tags: List[str] = []
+            for p in list(self.placement):
+                s = str(p).strip().lower()
+                if s:
+                    tags.append(s)
+            self._placement_tags = sorted(set(tags)) if tags else None
         
         # Validate sensor types
         for st in self.sensor_types:
@@ -1249,8 +1272,10 @@ class MotionDataset(Dataset):
                 continue
             
             # Filter by placement if specified
-            if self.placement and self.placement.lower() not in f.lower():
-                continue
+            if self._placement_tags is not None:
+                f_low = f.lower()
+                if not any(tag in f_low for tag in self._placement_tags):
+                    continue
             
             # For SAMoSA, the IMU file contains all sensors, so we don't filter by sensor type
             if self.config.format_type == 'samosa_imu':
@@ -1953,7 +1978,7 @@ def create_motion_dataloader(
     window_size: int = 200,
     sensor_types: Union[str, List[str]] = 'accelerometer',
     axial_mode: Literal['triaxial', 'uniaxial'] = 'triaxial',
-    placement: Optional[str] = None,
+    placement: Optional[Union[str, List[str]]] = None,
     label_column: Optional[str] = None,
     top_k_labels: Optional[int] = None,
     preload: bool = False,

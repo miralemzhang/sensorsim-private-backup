@@ -47,10 +47,10 @@ def _infer_axial_mode(cfg: Dict[str, Any]) -> str:
     return "uniaxial" if axes == 1 else "triaxial"
 
 
-def _infer_hz_and_window(cfg: Dict[str, Any]) -> Tuple[int, int]:
+def _infer_hz_and_window(cfg: Dict[str, Any]) -> Tuple[float, int]:
     ecfg = (cfg.get("eval_motion", {}) or {})
     dcfg = (cfg.get("data", {}) or {})
-    hz = int(ecfg.get("sampling_rate") or dcfg.get("hz", 20))
+    hz = float(ecfg.get("sampling_rate") or dcfg.get("hz", 20))
     window_sec = int(ecfg.get("window_sec") or dcfg.get("window_sec", 60))
     return hz, window_sec
 
@@ -124,6 +124,49 @@ def _stratified_split(labels: np.ndarray, seed: int, train_frac: float, val_frac
     rng.shuffle(val_idx)
     rng.shuffle(test_idx)
     return train_idx.tolist(), val_idx.tolist(), test_idx.tolist()
+def _subsample_indices_stratified(
+    indices: list[int] | np.ndarray,
+    labels: np.ndarray,
+    ratio: float,
+    seed: int,
+) -> list[int]:
+    """Deterministically subsample a set of indices while preserving class coverage.
+
+    Picks approximately `ratio` of indices per class from the provided `indices`.
+    This is designed to be safe with frozen splits because it *does not* change dataset
+    window indexing; it only selects a subset of the split indices.
+    """
+    if ratio is None:
+        return list(indices)
+
+    r = float(ratio)
+    if r >= 1.0:
+        return list(indices)
+    if not (0.0 < r <= 1.0):
+        raise ValueError(f"train_subsample_ratio must be in (0,1], got {ratio}")
+
+    idx = np.asarray(indices, dtype=int)
+    if idx.size == 0:
+        return []
+
+    y = labels[idx]
+    rng = np.random.default_rng(int(seed))
+
+    kept: list[np.ndarray] = []
+    for cls in np.unique(y):
+        cls_idx = idx[y == cls]
+        if cls_idx.size == 0:
+            continue
+        rng.shuffle(cls_idx)
+        n_keep = max(1, int(round(cls_idx.size * r)))
+        kept.append(cls_idx[:n_keep])
+
+    if not kept:
+        return []
+
+    out = np.concatenate(kept)
+    rng.shuffle(out)
+    return out.tolist()
 
 
 @torch.inference_mode()
@@ -131,6 +174,9 @@ def _encode_dataset(module, dl, device):
     module.eval()
     Z_chunks = []
     Y_chunks = []
+
+    if len(dl) == 0:
+        return torch.empty((0, 0), dtype=torch.float32), torch.empty((0,), dtype=torch.long)
 
     use_amp = (device.type == "cuda")
     for batch in tqdm(dl, total=len(dl)):
@@ -149,6 +195,9 @@ def _encode_dataset(module, dl, device):
         # stable, consistent linear-probe training.
         Z_chunks.append(z.float())  # keep on GPU
         Y_chunks.append(y if torch.is_tensor(y) else torch.tensor(y))
+
+    if not Z_chunks:
+        return torch.empty((0, 0), dtype=torch.float32), torch.empty((0,), dtype=torch.long)
 
     Z = torch.cat(Z_chunks, dim=0)
     Y = torch.cat([t if torch.is_tensor(t) else torch.tensor(t) for t in Y_chunks], dim=0)
@@ -177,7 +226,9 @@ def _fit_linear_head(
     # (Z_* are CPU tensors coming from _encode_dataset)
     if Z_train.dtype != torch.float32:
         Z_train = Z_train.float()
-    if Z_val.dtype != torch.float32:
+
+    has_val = (Z_val is not None) and (Z_val.ndim == 2) and (Z_val.shape[0] > 0) and (Z_val.shape[1] == Z_train.shape[1])
+    if has_val and (Z_val.dtype != torch.float32):
         Z_val = Z_val.float()
 
     head = nn.Linear(Z_train.shape[1], num_classes).to(device)
@@ -185,6 +236,7 @@ def _fit_linear_head(
     loss_fn = nn.CrossEntropyLoss()
 
     best_val = float("inf")
+    best_train = float("inf")
     best_state = None
     train_history = []
     val_history = []
@@ -215,18 +267,26 @@ def _fit_linear_head(
         train_history.append(avg_train_loss)
 
         head.eval()
-        with torch.no_grad():
-            logits = head(Z_val.to(device, dtype=head.weight.dtype))
-            vloss = loss_fn(logits, y_val.to(device).long()).item()
-            val_history.append(vloss)
-            del logits
-        
-        if vloss < best_val:
-            best_val = vloss
-            best_state = {k: v.detach().cpu().clone() for k, v in head.state_dict().items()}
-        
+        if has_val:
+            with torch.no_grad():
+                logits = head(Z_val.to(device, dtype=head.weight.dtype))
+                vloss = loss_fn(logits, y_val.to(device).long()).item()
+                val_history.append(vloss)
+                del logits
+
+            if vloss < best_val:
+                best_val = vloss
+                best_state = {k: v.detach().cpu().clone() for k, v in head.state_dict().items()}
+        else:
+            if avg_train_loss < best_train:
+                best_train = avg_train_loss
+                best_state = {k: v.detach().cpu().clone() for k, v in head.state_dict().items()}
+
         if (epoch + 1) % 5 == 0:
-            print(f"    Epoch {epoch+1}/{epochs}: train_loss={avg_train_loss:.4f}, val_loss={vloss:.4f}")
+            if has_val:
+                print(f"    Epoch {epoch+1}/{epochs}: train_loss={avg_train_loss:.4f}, val_loss={val_history[-1]:.4f}")
+            else:
+                print(f"    Epoch {epoch+1}/{epochs}: train_loss={avg_train_loss:.4f}")
 
     if best_state is not None:
         head.load_state_dict(best_state)
@@ -256,6 +316,24 @@ def _fit_full_finetune(
     for p in module.parameters():
         p.requires_grad = True
 
+    def _build_encode_head(backbone: Any, head: nn.Module, device: torch.device) -> nn.Module:
+        class _EncodeHead(nn.Module):
+            def __init__(self, bb: Any, hd: nn.Module):
+                super().__init__()
+                self.backbone = bb
+                self.head = hd
+
+            def forward(self, x: torch.Tensor) -> torch.Tensor:
+                z = self.backbone.encode(x)
+                return self.head(z)
+
+        m: nn.Module = _EncodeHead(backbone, head).to(device)
+        if device.type == "cuda" and torch.cuda.device_count() > 1:
+            n = int(torch.cuda.device_count())
+            print(f"    Using DataParallel for full_finetune over {n} GPUs")
+            m = nn.DataParallel(m)
+        return m
+
     # Infer embedding dim from a single batch
     xb, yb = next(iter(train_dl))
     xb = xb.to(device).float()
@@ -270,6 +348,8 @@ def _fit_full_finetune(
     opt = torch.optim.AdamW(params, lr=lr, weight_decay=weight_decay)
     loss_fn = nn.CrossEntropyLoss()
 
+    encode_head = _build_encode_head(module, head, device)
+
     best_val = float("inf")
     best_state = None
     train_hist: List[float] = []
@@ -283,15 +363,14 @@ def _fit_full_finetune(
         for batch in train_dl:
             x, y = batch[0].to(device, non_blocking=True).float(), batch[1].to(device, non_blocking=True).long()
             opt.zero_grad(set_to_none=True)
-            z = module.encode(x)
-            logits = head(z)
+            logits = encode_head(x)
             loss = loss_fn(logits, y)
             loss.backward()
             if max_grad_norm is not None:
                 torch.nn.utils.clip_grad_norm_(params, float(max_grad_norm))
             opt.step()
             losses.append(loss.item())
-            del x, y, z, logits, loss
+            del x, y, logits, loss
 
         train_loss = float(np.mean(losses)) if losses else float("nan")
         train_hist.append(train_loss)
@@ -303,11 +382,10 @@ def _fit_full_finetune(
         with torch.no_grad():
             for batch in val_dl:
                 x, y = batch[0].to(device, non_blocking=True).float(), batch[1].to(device, non_blocking=True).long()
-                z = module.encode(x)
-                logits = head(z)
+                logits = encode_head(x)
                 loss = loss_fn(logits, y)
                 vlosses.append(loss.item())
-                del x, y, z, logits, loss
+                del x, y, logits, loss
 
         val_loss = float(np.mean(vlosses)) if vlosses else float("inf")
         val_hist.append(val_loss)
@@ -331,6 +409,23 @@ def _fit_full_finetune(
     module.eval()
     head.eval()
     return head, train_hist, val_hist
+
+
+def _build_encode_head_for_eval(module: Any, head: nn.Module, device: torch.device) -> nn.Module:
+    class _EncodeHead(nn.Module):
+        def __init__(self, bb: Any, hd: nn.Module):
+            super().__init__()
+            self.backbone = bb
+            self.head = hd
+
+        def forward(self, x: torch.Tensor) -> torch.Tensor:
+            z = self.backbone.encode(x)
+            return self.head(z)
+
+    m: nn.Module = _EncodeHead(module, head).to(device)
+    if device.type == "cuda" and torch.cuda.device_count() > 1:
+        m = nn.DataParallel(m)
+    return m
 
 
 @torch.no_grad()
@@ -417,9 +512,27 @@ def _compute_metrics(y_true: np.ndarray, y_pred: np.ndarray, y_prob: np.ndarray 
 
     # AUC metrics require probabilities
     if y_prob is not None:
+        y_prob = np.asarray(y_prob)
+        if y_prob.ndim != 2 or y_prob.shape[0] != y_true.shape[0]:
+            # Malformed probabilities; keep AUC metrics unset.
+            return out
+
+        # If some rows have non-finite probabilities (NaN/Inf), sklearn AUC will raise.
+        # Keep the core classification metrics above computed on all rows, but compute
+        # AUC/AUPRC on the subset with finite probability vectors.
+        finite_mask = np.isfinite(y_prob).all(axis=1)
+        if not bool(np.all(finite_mask)):
+            y_true_auc = y_true[finite_mask]
+            y_prob_auc = y_prob[finite_mask]
+        else:
+            y_true_auc = y_true
+            y_prob_auc = y_prob
+
         # Some downstream splits can be missing classes. For AUROC, compute over only
         # the classes actually present in y_true (OVR macro across those present classes).
-        present = np.unique(y_true).astype(int)
+        present = np.unique(y_true_auc).astype(int)
+        # Defensive: ignore negative labels and labels outside probability columns.
+        present = present[(present >= 0) & (present < int(y_prob_auc.shape[1]))]
 
         if num_classes == 2:
             # Binary: only defined if both classes appear.
@@ -427,21 +540,21 @@ def _compute_metrics(y_true: np.ndarray, y_pred: np.ndarray, y_prob: np.ndarray 
                 out["auc_roc"] = float("nan")
                 out["auc_pr"] = float("nan")
             else:
-                pos = y_prob[:, 1]
-                out["auc_roc"] = float(roc_auc_score(y_true, pos))
-                out["auc_pr"] = float(average_precision_score(y_true, pos))
+                pos = y_prob_auc[:, 1]
+                out["auc_roc"] = float(roc_auc_score(y_true_auc, pos))
+                out["auc_pr"] = float(average_precision_score(y_true_auc, pos))
         else:
             if present.size < 2:
                 out["auc_roc_ovr_macro"] = float("nan")
                 out["auc_pr_macro"] = float("nan")
             else:
                 # Restrict probabilities to present classes only.
-                y_prob_sub = y_prob[:, present]
+                y_prob_sub = y_prob_auc[:, present]
 
                 # AUROC (OVR macro) across present classes.
                 aucs: List[float] = []
                 for j in range(len(present)):
-                    y_true_bin = (y_true == present[j]).astype(int)
+                    y_true_bin = (y_true_auc == present[j]).astype(int)
                     try:
                         aucs.append(float(roc_auc_score(y_true_bin, y_prob_sub[:, j])))
                     except ValueError:
@@ -452,12 +565,20 @@ def _compute_metrics(y_true: np.ndarray, y_pred: np.ndarray, y_prob: np.ndarray 
                 # Keep PR AUC behavior aligned: macro over present classes.
                 aps: List[float] = []
                 for j in range(len(present)):
-                    y_true_bin = (y_true == present[j]).astype(int)
+                    y_true_bin = (y_true_auc == present[j]).astype(int)
                     try:
                         aps.append(float(average_precision_score(y_true_bin, y_prob_sub[:, j])))
                     except ValueError:
                         continue
                 out["auc_pr_macro"] = float(np.mean(aps)) if len(aps) else float("nan")
+
+                # Parity with motion_supervised_baseline: many downstream consumers expect
+                # auc_roc/auc_pr columns even for multiclass datasets.
+                # Surface the OVR-macro values there.
+                if np.isfinite(out.get("auc_roc_ovr_macro", float("nan"))):
+                    out.setdefault("auc_roc", float(out["auc_roc_ovr_macro"]))
+                if np.isfinite(out.get("auc_pr_macro", float("nan"))):
+                    out.setdefault("auc_pr", float(out["auc_pr_macro"]))
 
     return out
 
@@ -744,7 +865,7 @@ def run_motion_linear_probe(cfg: Dict[str, Any], module: Any, ckpt_path: str, ou
 
     data_root = ecfg["data_root"]
     hz, window_sec = _infer_hz_and_window(cfg)
-    window_size = int(hz * window_sec)
+    window_size = int(round(hz * window_sec))
     axial_mode = _infer_axial_mode(cfg)
 
     extra_secs = ecfg.get("extra_eval_window_secs", []) or []
@@ -767,6 +888,9 @@ def run_motion_linear_probe(cfg: Dict[str, Any], module: Any, ckpt_path: str, ou
     seed = int(lp.get("seed", 0))
     train_frac = float(lp.get("train_frac", 0.7))
     val_frac = float(lp.get("val_frac", 0.15))
+    train_subsample_ratio = float(lp.get("train_subsample_ratio", 1.0))
+    if not (0.0 < train_subsample_ratio <= 1.0):
+        raise ValueError(f"eval_motion.linear_probe.train_subsample_ratio must be in (0,1], got {train_subsample_ratio}")
 
     # Finetune config:
     # - preferred: eval_motion.finetune.* (specific to MotionFM evaluation)
@@ -820,6 +944,7 @@ def run_motion_linear_probe(cfg: Dict[str, Any], module: Any, ckpt_path: str, ou
             "batch_size": bs,
             "train_frac": train_frac,
             "val_frac": val_frac,
+            "train_subsample_ratio": train_subsample_ratio,
             "seed": seed,
         },
         "finetune_config": {
@@ -880,65 +1005,99 @@ def run_motion_linear_probe(cfg: Dict[str, Any], module: Any, ckpt_path: str, ou
         print(f"[{ds_idx+1}/{len(dataset_keys)}] Evaluating {key}")
         print(f"{'='*60}")
 
-        max_windows_per_class=None
-        if key=='capture24':
-            max_windows_per_class=2000
+        try:
+            max_windows_per_class = None
+            if key == 'capture24':
+                max_windows_per_class = 2000
 
-        module = _load_backbone_from_path(module, ckpt_path)
-        module = module.to(device)
+            module = _load_backbone_from_path(module, ckpt_path)
+            module = module.to(device)
 
-        # Label filtering/encoding can be dataset-specific. By default we defer to MotionDataset's
-        # internal per-dataset defaults (TOP_K_LABELS). Optionally override Recofit only.
-        top_k_labels = ecfg.get("top_k_labels", None)
-        if str(key) == "Recofit" and ecfg.get("top_k_labels_recofit", None) is not None:
-            top_k_labels = ecfg.get("top_k_labels_recofit")
-        
-        requested_placement = ecfg.get("placement", None)
-        # If placement is not explicitly set, but we're using frozen splits, we can still
-        # enforce a per-dataset default placement *via the split indices*.
-        if split_path_or_dir is not None and requested_placement is None:
+            # Label filtering/encoding can be dataset-specific. By default we defer to MotionDataset's
+            # internal per-dataset defaults (TOP_K_LABELS). Optionally override Recofit only.
+            top_k_labels = ecfg.get("top_k_labels", None)
+            if str(key) == "Recofit" and ecfg.get("top_k_labels_recofit", None) is not None:
+                top_k_labels = ecfg.get("top_k_labels_recofit")
+
+            requested_placement = ecfg.get("placement", None)
+            # If placement is not explicitly set, but we're using frozen splits, we can still
+            # enforce a per-dataset default placement *via the split indices*.
+            if split_path_or_dir is not None and requested_placement is None:
+                try:
+                    p = Path(split_path_or_dir)
+                    split_dir = p if p.is_dir() else p.parent
+                    defaults_path = split_dir / "default_arm_placements.json"
+                    if defaults_path.exists():
+                        payload = json.loads(defaults_path.read_text(encoding="utf-8"))
+                        defaults = payload.get("defaults", {}) if isinstance(payload, dict) else {}
+                        if isinstance(defaults, dict) and key in defaults:
+                            requested_placement = defaults.get(key)
+                            if requested_placement is not None:
+                                print(f"  Default placement from frozen splits: {key} -> {requested_placement}")
+                except Exception as e:
+                    print(f"  Warning: failed to load default placements from frozen splits: {e}")
+
+            ds_placement = requested_placement
+            placement_for_split = None
+            if split_path_or_dir is not None and requested_placement is not None:
+                # Frozen split indices can be defined against either:
+                #  (A) an *unfiltered* dataset window indexing (legacy behavior), in which case we must
+                #      NOT filter MotionDataset by placement and instead filter indices at split-time, OR
+                #  (B) a placement-filtered dataset (e.g. default-placement-only splits), in which case
+                #      we SHOULD construct MotionDataset with the desired placement.
+                try:
+                    p = Path(split_path_or_dir)
+                    split_dir = p if p.is_dir() else p.parent
+
+                    has_defaults = (split_dir / "default_arm_placements.json").exists()
+                    has_by_place = (split_dir / f"{key}_splits_by_placement.json").exists()
+                    has_only = False
+                    if isinstance(requested_placement, str) and requested_placement.strip():
+                        ptag = requested_placement.strip().lower()
+                        has_only = (split_dir / f"{key}_{ptag}_only_splits.json").exists()
+
+                    split_is_unfiltered_indexed = bool(has_defaults or has_by_place or has_only)
+                except Exception:
+                    split_is_unfiltered_indexed = False
+
+                if split_is_unfiltered_indexed:
+                    # Explicitly disable placement filtering in MotionDataset.
+                    # (placement=None now defaults to config.default_placement for some datasets.)
+                    ds_placement = []
+                    placement_for_split = requested_placement
+
+            ds = motion.MotionDataset(
+                data_root=data_root,
+                dataset_name=key,
+                sampling_rate=float(hz),
+                window_size=int(window_size),
+                sensor_types=ecfg.get("sensor_types", "accelerometer"),
+                axial_mode=axial_mode,
+                placement=ds_placement,
+                label_column=ecfg.get("label_column", None),
+                top_k_labels=top_k_labels,
+                mode=ecfg.get("mode", "nonoverlap"),
+                preload=preload,
+                return_majority_label=bool(ecfg.get("return_majority_label", True)),
+                max_files_per_dataset=ecfg.get("max_files_per_dataset", None),
+                max_windows=ecfg.get("max_windows", None),
+                subsample_ratio=ecfg.get("subsample_ratio", None),
+                max_windows_per_class=max_windows_per_class
+            )
+        except Exception as e:
+            msg = f"{type(e).__name__}: {e}"
+            print(f"  Skipping {key}: {msg}")
+            results[key] = {"acc": float("nan"), "n": 0, "num_classes": 0, "error": msg}
             try:
-                import json
-                from pathlib import Path
-
-                p = Path(split_path_or_dir)
-                split_dir = p if p.is_dir() else p.parent
-                defaults_path = split_dir / "default_arm_placements.json"
-                if defaults_path.exists():
-                    payload = json.loads(defaults_path.read_text(encoding="utf-8"))
-                    defaults = payload.get("defaults", {}) if isinstance(payload, dict) else {}
-                    if isinstance(defaults, dict) and key in defaults:
-                        requested_placement = defaults.get(key)
-                        if requested_placement is not None:
-                            print(f"  Default placement from frozen splits: {key} -> {requested_placement}")
-            except Exception as e:
-                print(f"  Warning: failed to load default placements from frozen splits: {e}")
-        ds_placement = requested_placement
-        placement_for_split = None
-        if split_path_or_dir is not None and requested_placement is not None:
-            # Frozen split indices are defined against the unfiltered dataset indexing.
-            # Enforce placement via split-time subsetting instead.
-            ds_placement = None
-            placement_for_split = requested_placement
-
-        ds = motion.MotionDataset(
-            data_root=data_root,
-            dataset_name=key,
-            sampling_rate=float(hz),
-            window_size=int(window_size),
-            sensor_types=ecfg.get("sensor_types", "accelerometer"),
-            axial_mode=axial_mode,
-            placement=ds_placement,
-            label_column=ecfg.get("label_column", None),
-            top_k_labels=top_k_labels,
-            mode=ecfg.get("mode", "nonoverlap"),
-            preload=preload,
-            return_majority_label=bool(ecfg.get("return_majority_label", True)),
-            max_files_per_dataset=ecfg.get("max_files_per_dataset", None),
-            max_windows=ecfg.get("max_windows", None),
-            subsample_ratio=ecfg.get("subsample_ratio", None),
-            max_windows_per_class=max_windows_per_class
-        )
+                if "ds" in locals() and hasattr(ds, 'clear_cache'):
+                    ds.clear_cache()
+            except Exception:
+                pass
+            try:
+                gc.collect()
+            except Exception:
+                pass
+            continue
 
         if len(ds) == 0:
             print(f"  Skipping {key}: no valid windows after filtering")
@@ -1011,6 +1170,38 @@ def run_motion_linear_probe(cfg: Dict[str, Any], module: Any, ckpt_path: str, ou
             continue
 
         print(f"  Split sizes - train: {len(train_idx)}, val: {len(val_idx)}, test: {len(test_idx)}")
+        # Optional: subsample training indices *after* split selection.
+        # This is safe with frozen splits because it does not change dataset indexing.
+        if train_subsample_ratio < 1.0:
+            train_idx = _subsample_indices_stratified(
+                train_idx,
+                labels=ys,
+                ratio=train_subsample_ratio,
+                seed=seed,
+            )
+            print(
+                f"  Train subsample ratio={train_subsample_ratio:g} -> train={len(train_idx)} (val={len(val_idx)} test={len(test_idx)})"
+            )
+
+        if len(val_idx) == 0 and len(train_idx) >= 2:
+            # Some frozen split dirs can yield val=0 after placement filtering.
+            # Carve a small, deterministic stratified validation set from train.
+            target_n_val = int(round(0.1 * len(train_idx)))
+            target_n_val = max(1, min(target_n_val, min(256, len(train_idx) - 1)))
+            ratio = float(target_n_val) / float(len(train_idx))
+            carved_val = _subsample_indices_stratified(
+                train_idx,
+                labels=ys,
+                ratio=ratio,
+                seed=seed + 999,
+            )
+            carved_set = set(carved_val)
+            if carved_set:
+                train_idx = [i for i in train_idx if i not in carved_set]
+                val_idx = list(carved_val)
+                print(
+                    f"  Frozen val split empty; carved val from train -> train={len(train_idx)} val={len(val_idx)} (test={len(test_idx)})"
+                )
 
         # CrossEntropyLoss requires targets in [0, num_classes-1].
         # MotionDataset labels are often non-zero-based (e.g. {1,2} for daphnet_fog),
@@ -1127,16 +1318,16 @@ def run_motion_linear_probe(cfg: Dict[str, Any], module: Any, ckpt_path: str, ou
             )
             module.eval()
             head.eval()
+            encode_head = _build_encode_head_for_eval(module, head, device=device)
             with torch.no_grad():
                 for batch in dtest_ft:
                     x = batch[0].to(device, non_blocking=True).float()
                     yb = batch[1]
-                    z = module.encode(x)
-                    logits = head(z)
+                    logits = encode_head(x)
                     pb = torch.softmax(logits, dim=1).cpu()
                     probs_list.append(pb)
                     y_true_list.append(torch.as_tensor(yb).long().cpu())
-                    del x, yb, z, logits, pb
+                    del x, yb, logits, pb
             probs = torch.cat(probs_list, dim=0).numpy()
             y_true = torch.cat(y_true_list, dim=0).numpy()
             del dtest_ft, y_true_list, probs_list
@@ -1169,7 +1360,7 @@ def run_motion_linear_probe(cfg: Dict[str, Any], module: Any, ckpt_path: str, ou
         
         # ---- Extra eval on larger windows (aggregate mean prob) ----
         for big_sec in extra_secs:
-            big_window_size = int(hz * big_sec)
+            big_window_size = int(round(hz * big_sec))
 
             # Build a dataset that yields *big* windows
             ds_big = motion.MotionDataset(
@@ -1217,13 +1408,34 @@ def run_motion_linear_probe(cfg: Dict[str, Any], module: Any, ckpt_path: str, ou
             else:
                 ys_big = np.asarray([int(ds_big[i][1]) for i in range(len(ds_big))], dtype=int)
 
-            # Label mapping based on labels present in this dataset (or restrict to train/val/test union)
-            unique_all_b = np.unique(ys_big[np.concatenate([train_idx_b, val_idx_b, test_idx_b])])
-            label_map_b = {int(old): int(new) for new, old in enumerate(sorted(unique_all_b.tolist()))}
-            num_classes_b = len(label_map_b)
+            # IMPORTANT: Reuse the *base* label mapping and num_classes from the head we trained.
+            # The head's output columns correspond to `label_map` (from the base-window dataset).
+            # Creating a new mapping here can produce class indices >= head output dims and crash
+            # AUROC computation (and is semantically incorrect).
+            #
+            # If the big-window split includes labels unseen in the base mapping, drop those
+            # windows for this extra-eval (the model has no corresponding logits).
+            base_label_keys = set(int(k) for k in label_map.keys())
+            test_idx_b = [i for i in test_idx_b if int(ys_big[int(i)]) in base_label_keys]
+            if len(test_idx_b) == 0:
+                extra_results_by_sec[big_sec][key] = {
+                    "acc": float("nan"),
+                    "n": int(len(ys_big)),
+                    "num_classes": int(num_classes),
+                    "train_n": int(len(train_idx_b)),
+                    "val_n": int(len(val_idx_b)),
+                    "test_n": 0,
+                    "error": "no_test_windows_after_label_filter",
+                }
+                if hasattr(ds_big, "clear_cache"):
+                    ds_big.clear_cache()
+                del ds_big
+                gc.collect()
+                torch.cuda.empty_cache()
+                continue
 
             dtest_big = DataLoader(
-                _LabelMappedDataset(Subset(ds_big, test_idx_b), label_map_b),
+                _LabelMappedDataset(Subset(ds_big, test_idx_b), label_map),
                 batch_size=bs, shuffle=False,
                 num_workers=num_workers, pin_memory=pin_memory, persistent_workers=False
             )
@@ -1236,12 +1448,12 @@ def run_motion_linear_probe(cfg: Dict[str, Any], module: Any, ckpt_path: str, ou
                 module=module, head=head, dl=dtest_big, device=device, base_window_size=window_size
             )
             y_pred_b = probs_b.argmax(axis=1)
-            metrics_b = _compute_metrics(y_true=y_true_b, y_pred=y_pred_b, y_prob=probs_b, num_classes=num_classes_b)
+            metrics_b = _compute_metrics(y_true=y_true_b, y_pred=y_pred_b, y_prob=probs_b, num_classes=num_classes)
 
             extra_results_by_sec[big_sec][key] = {
                 **metrics_b,
                 "n": int(len(ys_big)),
-                "num_classes": int(num_classes_b),
+                "num_classes": int(num_classes),
                 "train_n": int(len(train_idx_b)),
                 "val_n": int(len(val_idx_b)),
                 "test_n": int(len(test_idx_b)),
