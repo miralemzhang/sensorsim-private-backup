@@ -3,12 +3,15 @@ from __future__ import annotations
 import csv
 import datetime as _dt
 import hashlib
+import gzip
 import os
+import pickle
 import re
+import tempfile
 import time
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Literal, Optional
+from typing import Any, Literal, Optional
 
 import numpy as np
 import torch
@@ -73,6 +76,75 @@ def _is_rank_zero_process() -> bool:
         if v is not None and str(v).strip() != "0":
             return False
     return True
+
+
+def _default_index_cache_dir() -> Optional[Path]:
+    """Directory for cached file indices.
+
+    Set TS_SSL_INDEX_CACHE_DIR to override. Set TS_SSL_INDEX_CACHE_DIR='' to disable.
+    """
+
+    raw = os.environ.get("TS_SSL_INDEX_CACHE_DIR", None)
+    if raw is not None:
+        raw = str(raw).strip()
+        if raw == "":
+            return None
+        return Path(raw).expanduser()
+
+    # Persist across jobs by default.
+    xdg = os.environ.get("XDG_CACHE_HOME", None)
+    base = Path(xdg).expanduser() if xdg else Path.home() / ".cache"
+    return base / "ts_ssl_index_cache"
+
+
+def _index_cache_path(
+    *,
+    cache_dir: Path,
+    root: Path,
+    split_csv: Path,
+    split: str,
+    file_extension: str,
+) -> Path:
+    try:
+        st = split_csv.stat()
+        split_sig = f"{st.st_size}:{int(st.st_mtime)}"
+    except Exception:
+        split_sig = "nostat"
+
+    key = f"v1|root={root.resolve()}|split_csv={split_csv.resolve()}|split_sig={split_sig}|split={split}|ext={file_extension}"
+    h = hashlib.md5(key.encode("utf-8")).hexdigest()
+    return cache_dir / f"patient_file_index__{h}.pkl.gz"
+
+
+def _load_index_cache(path: Path) -> Optional[dict[str, Any]]:
+    try:
+        with gzip.open(path, "rb") as f:
+            obj = pickle.load(f)
+        if not isinstance(obj, dict) or obj.get("version") != 1:
+            return None
+        if "records" not in obj:
+            return None
+        return obj
+    except Exception:
+        return None
+
+
+def _atomic_write_gzip_pickle(path: Path, obj: Any) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = None
+    try:
+        with tempfile.NamedTemporaryFile(prefix=path.name + ".tmp_", dir=str(path.parent), delete=False) as tf:
+            tmp = tf.name
+        with gzip.open(tmp, "wb", compresslevel=3) as f:
+            pickle.dump(obj, f, protocol=pickle.HIGHEST_PROTOCOL)
+        os.replace(tmp, path)
+    finally:
+        if tmp is not None:
+            try:
+                if os.path.exists(tmp):
+                    os.remove(tmp)
+            except Exception:
+                pass
 
 
 @dataclass(frozen=True)
@@ -207,7 +279,8 @@ class PatientGroupedAccelWindowDataset(Dataset):
         split_map = load_patient_split_csv(split_csv)
         if split not in split_map:
             raise ValueError(f"split '{split}' not found in {split_csv}. Available: {sorted(split_map.keys())}")
-        patient_ids = split_map[split]
+        split_patient_ids_all = split_map[split]
+        patient_ids = split_patient_ids_all
         if self.allowed_patient_ids is not None:
             patient_ids = [pid for pid in patient_ids if pid in self.allowed_patient_ids]
             if not patient_ids:
@@ -239,28 +312,86 @@ class PatientGroupedAccelWindowDataset(Dataset):
         # build file list filtered by patient
         records: list[tuple[str, Optional[_dt.datetime], Path]] = []
         t0 = time.time()
+        cache_dir = _default_index_cache_dir()
+        split_csv_path = Path(split_csv)
+        need_datetime = bool(self.concat_files != 1)
         for root in roots:
             if not root.exists():
                 raise FileNotFoundError(f"data_root does not exist: {root}")
-            if _is_rank_zero_process():
-                print(
-                    f"[ts_ssl][data] split={split} scanning root={root} "
-                    f"patients={len(self.patient_ids):,} ext={self.file_extension}",
-                    flush=True,
+            cached_records: Optional[list[tuple[str, Optional[_dt.datetime], str]]] = None
+            cache_path: Optional[Path] = None
+            if cache_dir is not None:
+                cache_path = _index_cache_path(
+                    cache_dir=cache_dir,
+                    root=root,
+                    split_csv=split_csv_path,
+                    split=str(split),
+                    file_extension=str(self.file_extension),
                 )
+                obj = _load_index_cache(cache_path)
+                if obj is not None:
+                    cache_need_dt = bool(obj.get("need_datetime", False))
+                    if (not need_datetime) or cache_need_dt:
+                        cached_records = obj.get("records")
 
-            # Fast path: scan only the patient directories listed in split_csv.
-            # This avoids a costly full-tree glob over the entire corpus.
-            for pid in self.patient_ids:
-                pid_dir = root / pid
-                if not pid_dir.exists():
-                    continue
-                for path in pid_dir.rglob(f"*{self.file_extension}"):
-                    records.append((pid, _extract_datetime_from_path(path), path))
+            if cached_records is not None:
+                if _is_rank_zero_process():
+                    print(
+                        f"[ts_ssl][data] split={split} cache_hit root={root} "
+                        f"cache={cache_path} records={len(cached_records):,}",
+                        flush=True,
+                    )
+                for pid, dt, p_str in cached_records:
+                    if pid not in patient_set:
+                        continue
+                    records.append((pid, dt, Path(p_str)))
                     if max_files is not None and len(records) >= int(max_files):
                         break
-                if max_files is not None and len(records) >= int(max_files):
-                    break
+            else:
+                if _is_rank_zero_process():
+                    msg = (
+                        f"[ts_ssl][data] split={split} scanning root={root} "
+                        f"patients={len(split_patient_ids_all):,} ext={self.file_extension}"
+                    )
+                    if cache_path is not None:
+                        msg += f" cache_write={cache_path}"
+                    print(msg, flush=True)
+
+                # Scan all patients in this split and write a cache we can reuse across tasks.
+                root_records_all: list[tuple[str, Optional[_dt.datetime], str]] = []
+                for pid in split_patient_ids_all:
+                    pid_dir = root / pid
+                    if not pid_dir.exists():
+                        continue
+                    for path in pid_dir.rglob(f"*{self.file_extension}"):
+                        dt = _extract_datetime_from_path(path) if need_datetime else None
+                        root_records_all.append((pid, dt, str(path)))
+
+                if cache_path is not None:
+                    try:
+                        _atomic_write_gzip_pickle(
+                            cache_path,
+                            {
+                                "version": 1,
+                                "root": str(root),
+                                "split_csv": str(split_csv_path),
+                                "split": str(split),
+                                "file_extension": str(self.file_extension),
+                                "need_datetime": bool(need_datetime),
+                                "records": root_records_all,
+                            },
+                        )
+                    except Exception:
+                        # Cache failures should never break training/eval.
+                        pass
+
+                # Now filter down to the requested patient subset.
+                for pid, dt, p_str in root_records_all:
+                    if pid not in patient_set:
+                        continue
+                    records.append((pid, dt, Path(p_str)))
+                    if max_files is not None and len(records) >= int(max_files):
+                        break
 
             if max_files is not None and len(records) >= int(max_files):
                 break

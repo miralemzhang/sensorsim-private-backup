@@ -1704,10 +1704,51 @@ class MotionDataset(Dataset):
                     labels = self._resample_labels(labels)
             else:
                 df = pd.read_parquet(filepath)
-                if 'x' in df.columns:
-                    data = df[['x', 'y', 'z']].values
+                # Most datasets use explicit x/y/z columns, but some (e.g. OdayFoG)
+                # store 3-axis accelerometer vectors in a single object column.
+                if 'values' in df.columns and len(df.columns) == 1:
+                    v = df['values'].to_numpy()
+                    if v.size == 0:
+                        data = np.zeros((0, 3), dtype=np.float32)
+                    else:
+                        # Two common layouts:
+                        #  (A) one row per timestep, where each row is a length-3 vector
+                        #  (B) a single row where the entry is a length-T list/array of 3-vectors (OdayFoG)
+                        try:
+                            if v.size == 1 and isinstance(v[0], (list, np.ndarray)):
+                                inner = np.asarray(v[0], dtype=object)
+                                if inner.ndim == 1 and inner.size > 0 and isinstance(inner[0], (list, np.ndarray)):
+                                    data = np.stack([np.asarray(x, dtype=np.float32) for x in inner], axis=0)
+                                else:
+                                    data = np.asarray(inner, dtype=np.float32)
+                            else:
+                                data = np.stack([np.asarray(row, dtype=np.float32) for row in v], axis=0)
+                        except Exception as e:
+                            raise TypeError(
+                                f"Failed to unpack '{self.dataset_name}' parquet column 'values' into numeric array; "
+                                f"n_rows={len(df)}, example type={type(v[0]) if v.size else None}, error={e}"
+                            )
+                elif all(c in df.columns for c in ['x', 'y', 'z']):
+                    data = df[['x', 'y', 'z']].to_numpy(dtype=np.float32)
+                elif all(c in df.columns for c in ['acc_x', 'acc_y', 'acc_z']):
+                    data = df[['acc_x', 'acc_y', 'acc_z']].to_numpy(dtype=np.float32)
+                elif all(c in df.columns for c in ['accel_x', 'accel_y', 'accel_z']):
+                    data = df[['accel_x', 'accel_y', 'accel_z']].to_numpy(dtype=np.float32)
                 else:
-                    data = df.iloc[:, :3].values
+                    # Fall back to the first 3 numeric-looking columns, ignoring common metadata.
+                    ignore = {
+                        'timestamp', 'timestamp_s', 'timestamp_sec', 'time', 'time_s', 'time_sec',
+                        'label', 'activity', 'activityID', 'subject_id'
+                    }
+                    cols = [c for c in df.columns if str(c) not in ignore]
+                    if len(cols) < 3:
+                        cols = list(df.columns)
+                    data = df[cols[:3]].to_numpy()
+                    # Coerce to float32 if needed (handles object dtypes from mixed columns).
+                    if not np.issubdtype(data.dtype, np.number):
+                        data = pd.DataFrame(data).apply(pd.to_numeric, errors='coerce').to_numpy(dtype=np.float32)
+                    else:
+                        data = data.astype(np.float32, copy=False)
             
             # Resample data
             data = self._resample_data(data)
@@ -1725,6 +1766,12 @@ class MotionDataset(Dataset):
         
         # Stack all channels
         signal = np.concatenate(all_channels, axis=1)
+
+        # Some datasets contain NaN/Inf in the raw sensor stream (notably OdayFoG).
+        # Replace with zeros so downstream embedding + metrics don't blow up.
+        if signal.size and not np.isfinite(signal).all():
+            signal = signal.astype(np.float32, copy=False)
+            np.nan_to_num(signal, copy=False, nan=0.0, posinf=0.0, neginf=0.0)
         
         # Load labels if not embedded
         if labels is None and sample['label_file'] is not None:
@@ -1750,13 +1797,16 @@ class MotionDataset(Dataset):
                 # DEBUG PRINT
                 # print(f"DEBUG: Loaded labels. Shape: {labels.shape}, Sample first: {labels[0] if len(labels)>0 else 'empty'}")
                 if len(labels) == 1:
-                     print(f"INFO: Single row label file. Type of first element: {type(labels[0])}")
+                     if os.environ.get("MOTION_DEBUG_LABELS", "0") == "1":
+                         print(f"INFO: Single row label file. Type of first element: {type(labels[0])}")
 
                 # Handle case where labels are stored as a list/array in a single row
                 if len(labels) == 1 and isinstance(labels[0], (list, np.ndarray)):
-                    print(f"DEBUG: Unwrapping label array. Original shape: {labels.shape}, Inner type: {type(labels[0])}")
+                    if os.environ.get("MOTION_DEBUG_LABELS", "0") == "1":
+                        print(f"DEBUG: Unwrapping label array. Original shape: {labels.shape}, Inner type: {type(labels[0])}")
                     labels = np.array(labels[0])
-                    print(f"DEBUG: Unwrapped labels shape: {labels.shape}, dtype: {labels.dtype}")
+                    if os.environ.get("MOTION_DEBUG_LABELS", "0") == "1":
+                        print(f"DEBUG: Unwrapped labels shape: {labels.shape}, dtype: {labels.dtype}")
                     
                 labels = self._resample_labels(labels)
         

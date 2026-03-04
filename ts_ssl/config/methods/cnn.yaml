@@ -1,0 +1,7 @@
+method:
+  name: cnn
+  params:
+    # Small 1D ResNet-style CNN encoder used as a supervised baseline in eval scripts.
+    emb_dim: 256
+    base_channels: 64
+    layers: [2, 2, 2]

@@ -1,0 +1,14 @@
+method:
+  name: vit
+  params:
+    # ViT-1D encoder used as a supervised baseline in eval scripts.
+    out_dim: 256
+    patch_size: 10
+    embed_dim: 192
+    depth: 12
+    num_heads: 3
+    mlp_ratio: 4.0
+    drop_rate: 0.0
+    attn_drop_rate: 0.0
+    lead_wise: 0
+    patch_size_ch: 1
