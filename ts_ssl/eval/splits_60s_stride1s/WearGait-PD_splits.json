@@ -1,0 +1,1 @@
+{"dataset": "WearGait-PD", "n_windows": 8, "window_size": 1200, "window_duration_s": 60.0, "sampling_rate": 20.0, "splits": {"train": [3, 4, 2, 7, 6, 1, 5, 0], "val": [], "test": []}, "metadata": {"train_frac": 0.7, "val_frac": 0.15, "seed": 42, "strategy": "group_stratified_subject", "placement": ["l-wrist", "r-wrist"], "stride_samples": 20, "stride_duration_s": 1.0}}
