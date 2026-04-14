@@ -1,0 +1,2 @@
+add_executable_ex(PulseTestsDriver main.cpp)
+target_link_libraries(PulseTestsDriver PulseTests)

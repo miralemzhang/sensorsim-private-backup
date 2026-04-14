@@ -1,0 +1,25 @@
+agents:
+  defaults:
+    workspace: agents/simulator/workspace
+    model: anthropic/claude-sonnet-4-20250514
+    provider: auto
+    max_tokens: 4096
+    context_window_tokens: 65536
+    temperature: 0.4
+    max_tool_iterations: 30
+
+providers:
+  anthropic: {}
+  openai: {}
+  bedrock:
+    aws_region_name: us-west-2
+  vertex_ai:
+    vertex_location: us-east5
+
+tools:
+  web:
+    search:
+      provider: duckduckgo
+      max_results: 5
+  exec:
+    timeout: 300

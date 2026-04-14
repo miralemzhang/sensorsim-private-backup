@@ -1,0 +1,337 @@
+{
+  "engine": "neuromotion",
+  "version": "1.0.0",
+  "modality": "emg",
+  "description": "NeuroMotion -- physiologically-grounded sEMG simulation from movement",
+  "modality_description": "Generates high-density surface EMG (10x32 electrode grid) from a biophysical pipeline: musculoskeletal model -> motoneuron pool -> BioMime GAN -> EMG synthesis",
+
+  "routing_hints": {
+    "keywords": ["EMG", "electromyography", "muscle", "motor unit", "forearm", "wrist", "hand", "grip", "sEMG", "electrode grid", "contraction", "motor neuron"],
+    "signal_types": ["emg", "spike_trains", "muscle_activation"],
+    "patient_context": ["neuromuscular", "rehabilitation", "prosthetics", "motor control"]
+  },
+
+  "parameters": {
+    "muscle": {
+      "type": "string",
+      "description": "Target forearm muscle for EMG simulation",
+      "default": "FDSI",
+      "options": ["ECRB", "ECRL", "PL", "FCU", "FCU_u", "FCU_h", "ECU", "EDCI", "FDSI"],
+      "group": "muscle",
+      "priority": "always_set",
+      "semantic_role": "target_muscle",
+      "agent_hint": "Map narrative to forearm muscle. 'index finger flexion' -> FDSI, 'wrist extension' -> ECRB/ECRL, 'grip' -> FCU, 'pinch' -> EDCI, 'wrist deviation' -> ECU, 'palmaris' -> PL."
+    },
+    "poses": {
+      "type": "array[string]",
+      "description": "Sequence of hand/wrist poses defining the movement trajectory",
+      "default": ["default", "default+flex", "default", "default+ext", "default"],
+      "group": "movement",
+      "priority": "always_set",
+      "semantic_role": "movement_trajectory",
+      "agent_hint": "Build a pose sequence matching the described movement. Available atoms: open, default, grasp, flex, ext, rdev, udev. Combine with + for compound poses (e.g. 'default+flex'). Start and end with 'default' for clean transitions."
+    },
+    "durations": {
+      "type": "array[float]",
+      "description": "Duration of each transition between consecutive poses",
+      "default": [1.5, 1.5, 1.5, 1.5],
+      "range": [0.1, 30.0],
+      "unit": "seconds",
+      "group": "movement",
+      "priority": "always_set",
+      "semantic_role": "movement_timing",
+      "agent_hint": "One duration per transition (len = len(poses) - 1). 'quick movement' -> [0.5, 0.5, ...], 'slow controlled' -> [3.0, 3.0, ...], 'normal speed' -> [1.5, 1.5, ...]."
+    },
+    "fs_mov": {
+      "type": "int",
+      "description": "Movement sampling frequency",
+      "default": 5,
+      "range": [1, 100],
+      "unit": "Hz",
+      "group": "movement",
+      "priority": "advanced",
+      "semantic_role": "signal_config"
+    },
+    "muscles_to_extract": {
+      "type": "array[string]",
+      "description": "Muscles to extract from the MSK model for length changes",
+      "default": ["ECRB", "ECRL", "PL", "FCU", "ECU", "EDCI", "FDSI"],
+      "options": ["ECRB", "ECRL", "PL", "FCU", "FCU_u", "FCU_h", "ECU", "EDCI", "FDSI"],
+      "group": "muscle",
+      "priority": "advanced",
+      "semantic_role": "signal_config"
+    },
+    "excitation_profile": {
+      "type": "array[float]",
+      "description": "Excitation ramp pattern as fraction of MVC, interpolated over simulation duration",
+      "default": [0.0, 0.8, 0.0],
+      "range": [0, 1.0],
+      "group": "excitation",
+      "priority": "set_if_mentioned",
+      "semantic_role": "excitation_pattern",
+      "agent_hint": "Ramp pattern [start, peak, end] as fraction of MVC. 'light contraction' -> [0,0.3,0], 'strong grip' -> [0,0.8,0], 'sustained hold' -> [0.5,0.5,0.5], 'fatigue test' -> [0.3,0.3,0.3,0.3,0.3]."
+    },
+    "mn_model": {
+      "type": "string",
+      "description": "Motoneuron pool model type. 'fuglevand' uses Fuglevand's empirical recruitment/firing-rate model (default). 'lif' uses Caillet's conductance-based leaky integrate-and-fire (RC-LIF) model with size-dependent motoneuron properties — more biophysically realistic but slower and requires the rc_lif_mod native module.",
+      "default": "fuglevand",
+      "options": ["fuglevand", "lif"],
+      "group": "mn_pool",
+      "priority": "advanced",
+      "semantic_role": "model_type",
+      "agent_hint": "Use 'fuglevand' (default) for fast empirical simulation. Use 'lif' when the narrative requires biophysically realistic motoneuron dynamics (e.g. neuroscience research, motoneuron disease modeling). LIF model ignores Fuglevand-specific parameters (recruitment_range, firing rates, etc.)."
+    },
+    "recruitment_range": {
+      "type": "float",
+      "description": "Recruitment range ratio (rr). Fuglevand model only.",
+      "default": 50,
+      "range": [1, 200],
+      "group": "mn_pool",
+      "priority": "advanced",
+      "semantic_role": "mn_parameter",
+      "depends_on": {"mn_model": "fuglevand"}
+    },
+    "recruitment_max": {
+      "type": "float",
+      "description": "Maximum recruitment threshold as fraction of MVC (rm). Fuglevand model only.",
+      "default": 0.75,
+      "range": [0.1, 1.0],
+      "group": "mn_pool",
+      "priority": "advanced",
+      "semantic_role": "mn_parameter",
+      "depends_on": {"mn_model": "fuglevand"}
+    },
+    "force_range": {
+      "type": "float",
+      "description": "Force range ratio (rp). Fuglevand model only.",
+      "default": 100,
+      "range": [1, 500],
+      "group": "mn_pool",
+      "priority": "advanced",
+      "semantic_role": "mn_parameter",
+      "depends_on": {"mn_model": "fuglevand"}
+    },
+    "peak_firing_rate_first": {
+      "type": "float",
+      "description": "Peak firing rate of first recruited MU. Fuglevand model only.",
+      "default": 40,
+      "range": [10, 100],
+      "unit": "Hz",
+      "group": "mn_pool",
+      "priority": "advanced",
+      "semantic_role": "mn_parameter",
+      "depends_on": {"mn_model": "fuglevand"}
+    },
+    "peak_firing_rate_diff": {
+      "type": "float",
+      "description": "Peak firing rate difference between first and last recruited MU. Fuglevand model only.",
+      "default": 10,
+      "range": [0, 50],
+      "unit": "Hz",
+      "group": "mn_pool",
+      "priority": "advanced",
+      "semantic_role": "mn_parameter",
+      "depends_on": {"mn_model": "fuglevand"}
+    },
+    "min_firing_rate_first": {
+      "type": "float",
+      "description": "Minimum firing rate of first recruited MU. Fuglevand model only.",
+      "default": 10,
+      "range": [1, 30],
+      "unit": "Hz",
+      "group": "mn_pool",
+      "priority": "advanced",
+      "semantic_role": "mn_parameter",
+      "depends_on": {"mn_model": "fuglevand"}
+    },
+    "min_firing_rate_diff": {
+      "type": "float",
+      "description": "Minimum firing rate difference between first and last MU. Fuglevand model only.",
+      "default": 5,
+      "range": [0, 20],
+      "unit": "Hz",
+      "group": "mn_pool",
+      "priority": "advanced",
+      "semantic_role": "mn_parameter",
+      "depends_on": {"mn_model": "fuglevand"}
+    },
+    "firing_rate_gain": {
+      "type": "float",
+      "description": "Firing rate gain (slope of excitation-firing rate curve). Fuglevand model only.",
+      "default": 30,
+      "range": [1, 100],
+      "group": "mn_pool",
+      "priority": "advanced",
+      "semantic_role": "mn_parameter",
+      "depends_on": {"mn_model": "fuglevand"}
+    },
+    "firing_rate_slope_first": {
+      "type": "float",
+      "description": "Drive-firing rate slope of the first (smallest) MU (exp mode). Fuglevand model only.",
+      "default": 50,
+      "range": [10, 100],
+      "unit": "Hz/%MVC",
+      "group": "mn_pool",
+      "priority": "advanced",
+      "semantic_role": "mn_parameter",
+      "depends_on": {"mn_model": "fuglevand"}
+    },
+    "firing_rate_slope_diff": {
+      "type": "float",
+      "description": "Drive-firing rate slope difference between first and last MU (exp mode). Fuglevand model only.",
+      "default": 20,
+      "range": [0, 50],
+      "unit": "Hz/%MVC",
+      "group": "mn_pool",
+      "priority": "advanced",
+      "semantic_role": "mn_parameter",
+      "depends_on": {"mn_model": "fuglevand"}
+    },
+    "ipi_variability": {
+      "type": "float",
+      "description": "Coefficient of variation for inter-pulse intervals. Fuglevand model only.",
+      "default": 0.1,
+      "range": [0, 0.5],
+      "unit": "CV",
+      "group": "mn_pool",
+      "priority": "advanced",
+      "semantic_role": "mn_parameter",
+      "depends_on": {"mn_model": "fuglevand"}
+    },
+    "fibre_density": {
+      "type": "int",
+      "description": "Muscle fibre density",
+      "default": 200,
+      "range": [50, 500],
+      "unit": "fibres/mm2",
+      "group": "physiology",
+      "priority": "advanced",
+      "semantic_role": "physiology_parameter"
+    },
+    "depth_range": {
+      "type": "array[float]",
+      "description": "Range of motor unit depths [min, max] in meters (muscle-specific defaults)",
+      "default": null,
+      "range": [0.001, 0.05],
+      "unit": "meters",
+      "group": "physiology",
+      "priority": "advanced",
+      "semantic_role": "physiology_parameter"
+    },
+    "angle_range": {
+      "type": "array[float]",
+      "description": "Range of motor unit angles [min, max] normalized",
+      "default": null,
+      "range": [0, 1],
+      "group": "physiology",
+      "priority": "advanced",
+      "semantic_role": "physiology_parameter"
+    },
+    "innervation_zone": {
+      "type": "array[float]",
+      "description": "Innervation zone distribution [mean, std] normalized",
+      "default": [0.5, 0.1],
+      "group": "physiology",
+      "priority": "advanced",
+      "semantic_role": "physiology_parameter"
+    },
+    "fiber_length": {
+      "type": "array[float]",
+      "description": "Fiber length distribution [mean, std] normalized",
+      "default": [1.0, 0.05],
+      "group": "physiology",
+      "priority": "advanced",
+      "semantic_role": "physiology_parameter"
+    },
+    "conduction_velocity": {
+      "type": "array[float]",
+      "description": "Conduction velocity distribution [mean, std]",
+      "default": [4, 0.3],
+      "unit": "m/s",
+      "group": "physiology",
+      "priority": "advanced",
+      "semantic_role": "physiology_parameter"
+    },
+    "fs": {
+      "type": "int",
+      "description": "EMG sampling frequency",
+      "default": 2048,
+      "range": [512, 8192],
+      "unit": "Hz",
+      "group": "signal",
+      "priority": "set_if_mentioned",
+      "semantic_role": "signal_config",
+      "agent_hint": "2048 Hz is standard for HD-sEMG. Only change if the narrative specifies a different recording setup."
+    },
+    "cutoff": {
+      "type": "int",
+      "description": "Low-pass filter cutoff frequency for MUAP smoothing",
+      "default": 800,
+      "range": [100, 2000],
+      "unit": "Hz",
+      "group": "signal",
+      "priority": "advanced",
+      "semantic_role": "signal_config"
+    },
+    "filter_order": {
+      "type": "int",
+      "description": "Butterworth filter order for MUAP smoothing",
+      "default": 4,
+      "range": [1, 10],
+      "group": "signal",
+      "priority": "advanced",
+      "semantic_role": "signal_config"
+    },
+    "model_path": {
+      "type": "string",
+      "description": "Path to pretrained BioMime generator model",
+      "default": "./ckp/model_linear.pth",
+      "group": "model",
+      "priority": "advanced",
+      "semantic_role": "model_path"
+    },
+    "cfg_file": {
+      "type": "string",
+      "description": "Path to BioMime configuration YAML file",
+      "default": "./ckp/config.yaml",
+      "group": "model",
+      "priority": "advanced",
+      "semantic_role": "model_path"
+    },
+    "morph_mode": {
+      "type": "bool",
+      "description": "Whether to use MUAP morphing mode with labeled examples",
+      "default": false,
+      "group": "model",
+      "priority": "set_if_mentioned",
+      "semantic_role": "model_config"
+    },
+    "muap_file": {
+      "type": "string",
+      "description": "Path to initial labeled MUAP examples (for morph mode)",
+      "default": "./ckp/muap_example.pkl",
+      "group": "model",
+      "priority": "advanced",
+      "semantic_role": "model_path",
+      "depends_on": {"morph_mode": true}
+    },
+    "device": {
+      "type": "string",
+      "description": "Compute device for BioMime neural network",
+      "default": "cuda",
+      "options": ["cuda", "cpu"],
+      "group": "runtime",
+      "priority": "set_if_mentioned",
+      "semantic_role": "runtime_config",
+      "agent_hint": "Use 'cuda' when GPU is available for much faster simulation. Falls back to 'cpu' automatically if CUDA unavailable."
+    },
+    "include_intermediates": {
+      "type": "bool",
+      "description": "Whether to include intermediate outputs (spike trains, excitation) in result",
+      "default": false,
+      "group": "output",
+      "priority": "advanced",
+      "semantic_role": "output_config"
+    }
+  }
+}

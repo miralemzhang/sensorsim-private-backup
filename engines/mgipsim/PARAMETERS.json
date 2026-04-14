@@ -1,0 +1,426 @@
+{
+  "engine": "mgipsim",
+  "version": "1.0.0",
+  "modality": "cgm",
+  "description": "py-mgipsim -- Type 1 Diabetes glucose-insulin metabolism simulator",
+  "modality_description": "Simulates continuous glucose monitoring (CGM), insulin delivery, meal absorption, and physical activity effects for T1DM virtual patient cohorts",
+
+  "routing_hints": {
+    "keywords": ["glucose", "blood sugar", "CGM", "continuous glucose", "insulin", "diabetes", "T1DM", "Type 1", "meal", "carbohydrate", "HbA1c", "hypoglycemia", "hyperglycemia", "bolus", "basal", "pump", "exercise glucose"],
+    "signal_types": ["blood_glucose", "insulin_rate", "carb_intake", "heart_rate_activity"],
+    "patient_context": ["diabetes", "endocrinology", "metabolic", "dietary"]
+  },
+
+  "parameters": {
+    "days": {
+      "type": "int",
+      "description": "Number of simulation days",
+      "default": 1,
+      "range": [1, 365],
+      "unit": "days",
+      "group": "simulation",
+      "priority": "always_set",
+      "semantic_role": "duration",
+      "agent_hint": "Match the scenario timeframe. 'a typical day' -> 1, 'a week of monitoring' -> 7, 'monthly trend' -> 30."
+    },
+    "sampling_time": {
+      "type": "float",
+      "description": "Simulation sampling interval",
+      "default": 1,
+      "range": [0.1, 60],
+      "unit": "minutes",
+      "group": "simulation",
+      "priority": "advanced",
+      "semantic_role": "signal_config"
+    },
+    "random_seed": {
+      "type": "int",
+      "description": "Random seed for reproducibility",
+      "default": 402,
+      "range": [0, 999999],
+      "group": "simulation",
+      "priority": "advanced",
+      "semantic_role": "simulation_config"
+    },
+    "multi_scale": {
+      "type": "bool",
+      "description": "Enable multi-scale simulation (includes body weight dynamics)",
+      "default": false,
+      "group": "simulation",
+      "priority": "advanced",
+      "semantic_role": "simulation_config"
+    },
+    "solver_name": {
+      "type": "string",
+      "description": "ODE solver algorithm for the simulation",
+      "default": "RK4",
+      "options": ["RK4", "Euler"],
+      "group": "simulation",
+      "priority": "advanced",
+      "semantic_role": "simulation_config",
+      "json_only": true,
+      "agent_hint": "Use RK4 (default, 4th-order Runge-Kutta) for accuracy. Use Euler only if speed is critical and lower precision is acceptable."
+    },
+    "model_name": {
+      "type": "string",
+      "description": "Diabetes model to use",
+      "default": "T1DM.ExtHovorka",
+      "options": ["T1DM.ExtHovorka", "T1DM.IVP"],
+      "group": "cohort",
+      "priority": "always_set",
+      "semantic_role": "model_type",
+      "agent_hint": "Use T1DM.ExtHovorka (default, full-featured) unless narrative mentions 'intravenous glucose test' -> T1DM.IVP."
+    },
+    "number_of_subjects": {
+      "type": "int",
+      "description": "Fixed to 1. Multi-subject simulation not supported in this pipeline.",
+      "default": 1,
+      "range": [1, 1],
+      "group": "cohort",
+      "priority": "advanced",
+      "semantic_role": "cohort_size",
+      "agent_hint": "Always 1. Multi-subject output is not supported by the post-processor pipeline."
+    },
+    "patient_names": {
+      "type": "array[string]",
+      "description": "Specific patient names to include (Patient_1 through Patient_20)",
+      "default": null,
+      "group": "cohort",
+      "priority": "advanced",
+      "semantic_role": "cohort_config"
+    },
+    "renal_function": {
+      "type": "int",
+      "description": "Renal function category (1=normal, 5=failure)",
+      "default": 1,
+      "range": [1, 5],
+      "group": "cohort",
+      "priority": "set_if_mentioned",
+      "semantic_role": "patient_condition",
+      "agent_hint": "'normal kidney function' -> 1, 'mild kidney disease' -> 2, 'moderate' -> 3, 'severe' -> 4, 'kidney failure' -> 5."
+    },
+    "body_weight_range": {
+      "type": "array[float]",
+      "description": "Body weight range [min, max] for virtual patients",
+      "default": [60, 80],
+      "range": [30, 200],
+      "unit": "kg",
+      "group": "cohort",
+      "priority": "set_if_mentioned",
+      "semantic_role": "patient_demographic",
+      "agent_hint": "'normal weight' -> [60,80], 'obese patients' -> [90,130], 'children' -> [25,45]."
+    },
+    "breakfast_carb_range": {
+      "type": "array[float]",
+      "description": "Breakfast carbohydrate intake range [min, max]",
+      "default": [80, 120],
+      "range": [0, 300],
+      "unit": "grams",
+      "group": "meals",
+      "priority": "set_if_mentioned",
+      "semantic_role": "dietary_input",
+      "agent_hint": "Map meal descriptions. 'light breakfast' -> [30,50], 'large meal' -> [100,150], 'skipped breakfast' -> [0,0], 'normal diet' -> leave default [80,120]."
+    },
+    "lunch_carb_range": {
+      "type": "array[float]",
+      "description": "Lunch carbohydrate intake range [min, max]",
+      "default": [80, 120],
+      "range": [0, 300],
+      "unit": "grams",
+      "group": "meals",
+      "priority": "set_if_mentioned",
+      "semantic_role": "dietary_input",
+      "agent_hint": "'light lunch' -> [30,50], 'heavy lunch' -> [100,150], 'skipped lunch' -> [0,0]."
+    },
+    "dinner_carb_range": {
+      "type": "array[float]",
+      "description": "Dinner carbohydrate intake range [min, max]",
+      "default": [80, 120],
+      "range": [0, 300],
+      "unit": "grams",
+      "group": "meals",
+      "priority": "set_if_mentioned",
+      "semantic_role": "dietary_input"
+    },
+    "am_snack_carb_range": {
+      "type": "array[float]",
+      "description": "Morning snack carbohydrate intake range [min, max]",
+      "default": [10, 20],
+      "range": [0, 100],
+      "unit": "grams",
+      "group": "meals",
+      "priority": "advanced",
+      "semantic_role": "dietary_input"
+    },
+    "pm_snack_carb_range": {
+      "type": "array[float]",
+      "description": "Afternoon snack carbohydrate intake range [min, max]",
+      "default": [10, 20],
+      "range": [0, 100],
+      "unit": "grams",
+      "group": "meals",
+      "priority": "advanced",
+      "semantic_role": "dietary_input"
+    },
+    "breakfast_time_range": {
+      "type": "array[float]",
+      "description": "Breakfast time window [earliest, latest] in minutes from midnight",
+      "default": [360, 480],
+      "range": [0, 1440],
+      "unit": "minutes_from_midnight",
+      "group": "meals",
+      "priority": "set_if_mentioned",
+      "semantic_role": "meal_timing",
+      "json_only": true,
+      "agent_hint": "'early breakfast' -> [300,360], 'normal breakfast' -> [360,480], 'late breakfast/brunch' -> [480,600]. Convert HH:MM to minutes: 06:00=360, 08:00=480."
+    },
+    "lunch_time_range": {
+      "type": "array[float]",
+      "description": "Lunch time window [earliest, latest] in minutes from midnight",
+      "default": [720, 840],
+      "range": [0, 1440],
+      "unit": "minutes_from_midnight",
+      "group": "meals",
+      "priority": "set_if_mentioned",
+      "semantic_role": "meal_timing",
+      "json_only": true,
+      "agent_hint": "'early lunch' -> [660,720], 'normal lunch' -> [720,840], 'late lunch' -> [840,900]. Convert HH:MM to minutes: 12:00=720, 14:00=840."
+    },
+    "dinner_time_range": {
+      "type": "array[float]",
+      "description": "Dinner time window [earliest, latest] in minutes from midnight",
+      "default": [1080, 1200],
+      "range": [0, 1440],
+      "unit": "minutes_from_midnight",
+      "group": "meals",
+      "priority": "set_if_mentioned",
+      "semantic_role": "meal_timing",
+      "json_only": true,
+      "agent_hint": "'early dinner' -> [1020,1080], 'normal dinner' -> [1080,1200], 'late dinner' -> [1200,1320]. Convert HH:MM to minutes: 18:00=1080, 20:00=1200."
+    },
+    "am_snack_time_range": {
+      "type": "array[float]",
+      "description": "Morning snack time window [earliest, latest] in minutes from midnight",
+      "default": [540, 660],
+      "range": [0, 1440],
+      "unit": "minutes_from_midnight",
+      "group": "meals",
+      "priority": "advanced",
+      "semantic_role": "meal_timing",
+      "json_only": true
+    },
+    "pm_snack_time_range": {
+      "type": "array[float]",
+      "description": "Afternoon snack time window [earliest, latest] in minutes from midnight",
+      "default": [900, 1020],
+      "range": [0, 1440],
+      "unit": "minutes_from_midnight",
+      "group": "meals",
+      "priority": "advanced",
+      "semantic_role": "meal_timing",
+      "json_only": true
+    },
+    "meal_duration": {
+      "type": "array[float]",
+      "description": "Meal consumption duration range [min, max]",
+      "default": [30, 60],
+      "range": [5, 180],
+      "unit": "minutes",
+      "group": "meals",
+      "priority": "advanced",
+      "semantic_role": "meal_timing",
+      "json_only": true,
+      "agent_hint": "'quick meal' -> [10,20], 'normal meal' -> [30,60], 'leisurely meal' -> [60,120]."
+    },
+    "snack_duration": {
+      "type": "array[float]",
+      "description": "Snack consumption duration range [min, max]",
+      "default": [5, 15],
+      "range": [1, 60],
+      "unit": "minutes",
+      "group": "meals",
+      "priority": "advanced",
+      "semantic_role": "meal_timing",
+      "json_only": true
+    },
+    "total_carb_range": {
+      "type": "array[float]",
+      "description": "Total daily carbohydrate intake range [min, max] (multiscale only)",
+      "default": [260, 400],
+      "range": [50, 800],
+      "unit": "grams",
+      "group": "meals_multiscale",
+      "priority": "advanced",
+      "semantic_role": "dietary_input",
+      "json_only": true,
+      "depends_on": {"multi_scale": true},
+      "agent_hint": "'low carb diet' -> [50,100], 'moderate carb' -> [150,250], 'normal diet' -> [260,400], 'high carb' -> [400,600]."
+    },
+    "fraction_cho_intake": {
+      "type": "array[float]",
+      "description": "Fraction of daily calorie intake from carbohydrates [min, max] (multiscale only)",
+      "default": [0.4, 0.6],
+      "range": [0, 1],
+      "unit": "fraction",
+      "group": "meals_multiscale",
+      "priority": "advanced",
+      "semantic_role": "dietary_input",
+      "depends_on": {"multi_scale": true}
+    },
+    "fraction_cho_as_snack": {
+      "type": "array[float]",
+      "description": "Fraction of carbs consumed as snacks [min, max] (multiscale only)",
+      "default": [0.1, 0.2],
+      "range": [0, 1],
+      "unit": "fraction",
+      "group": "meals_multiscale",
+      "priority": "advanced",
+      "semantic_role": "dietary_input",
+      "depends_on": {"multi_scale": true}
+    },
+    "net_calorie_balance": {
+      "type": "array[float]",
+      "description": "Net daily calorie balance (multiscale only)",
+      "default": [0],
+      "range": [-2000, 2000],
+      "unit": "kcal/day",
+      "group": "meals_multiscale",
+      "priority": "advanced",
+      "semantic_role": "dietary_input",
+      "depends_on": {"multi_scale": true}
+    },
+    "bolus_multiplier": {
+      "type": "float",
+      "description": "Multiplier for bolus insulin doses",
+      "default": 1.0,
+      "range": [0, 5],
+      "unit": "ratio",
+      "group": "insulin",
+      "priority": "set_if_mentioned",
+      "semantic_role": "insulin_config",
+      "agent_hint": "'missed bolus' -> 0, 'under-dosed' -> 0.5, 'normal dosing' -> 1.0, 'over-correcting' -> 1.5."
+    },
+    "basal_multiplier": {
+      "type": "float",
+      "description": "Multiplier for basal insulin rate",
+      "default": 1.0,
+      "range": [0, 5],
+      "unit": "ratio",
+      "group": "insulin",
+      "priority": "set_if_mentioned",
+      "semantic_role": "insulin_config",
+      "agent_hint": "'no basal' -> 0, 'reduced basal' -> 0.5, 'normal' -> 1.0, 'increased basal' -> 1.5."
+    },
+    "running_start_time": {
+      "type": "array[string]",
+      "description": "Running activity start time range [earliest, latest] in HH:MM format",
+      "default": ["16:00", "18:00"],
+      "group": "activity",
+      "priority": "set_if_mentioned",
+      "semantic_role": "activity_config",
+      "agent_hint": "'morning run' -> ['06:00','08:00'], 'afternoon exercise' -> ['14:00','16:00'], 'evening jog' -> ['18:00','20:00']."
+    },
+    "running_duration": {
+      "type": "array[float]",
+      "description": "Running duration range [min, max]",
+      "default": [20.0, 90.0],
+      "range": [0, 240],
+      "unit": "minutes",
+      "group": "activity",
+      "priority": "set_if_mentioned",
+      "semantic_role": "activity_config",
+      "agent_hint": "'short jog' -> [15,30], 'moderate run' -> [30,60], 'long run' -> [60,120]."
+    },
+    "running_speed": {
+      "type": "array[float]",
+      "description": "Running speed range [min, max]",
+      "default": [1.7, 7.0],
+      "range": [0, 15],
+      "unit": "mph",
+      "group": "activity",
+      "priority": "set_if_mentioned",
+      "semantic_role": "activity_config",
+      "agent_hint": "'walking' -> [1.5,2.5], 'jogging' -> [3.0,5.0], 'running' -> [5.0,7.0], 'sprinting' -> [7.0,10.0]."
+    },
+    "running_incline": {
+      "type": "array[float]",
+      "description": "Running incline range [min, max]",
+      "default": [0.0, 6.0],
+      "range": [0, 15],
+      "unit": "%",
+      "group": "activity",
+      "priority": "advanced",
+      "semantic_role": "activity_config"
+    },
+    "cycling_start_time": {
+      "type": "array[string]",
+      "description": "Cycling activity start time range [earliest, latest] in HH:MM format",
+      "default": ["16:00", "18:00"],
+      "group": "activity",
+      "priority": "set_if_mentioned",
+      "semantic_role": "activity_config"
+    },
+    "cycling_duration": {
+      "type": "array[float]",
+      "description": "Cycling duration range [min, max]",
+      "default": [20.0, 90.0],
+      "range": [0, 240],
+      "unit": "minutes",
+      "group": "activity",
+      "priority": "set_if_mentioned",
+      "semantic_role": "activity_config"
+    },
+    "cycling_power": {
+      "type": "array[float]",
+      "description": "Cycling power range [min, max]",
+      "default": [0.0],
+      "range": [0, 500],
+      "unit": "watts",
+      "group": "activity",
+      "priority": "set_if_mentioned",
+      "semantic_role": "activity_config"
+    },
+    "sglt2i_dose_magnitude": {
+      "type": "float",
+      "description": "SGLT2 inhibitor drug dose",
+      "default": 0,
+      "range": [0, 50],
+      "unit": "mg",
+      "group": "drug",
+      "priority": "set_if_mentioned",
+      "semantic_role": "drug_config",
+      "agent_hint": "Set only if the narrative mentions SGLT2 inhibitors (dapagliflozin, empagliflozin). Typical doses: 10-25mg."
+    },
+    "sglt2i_dose_time_range": {
+      "type": "array[float]",
+      "description": "SGLT2i medication intake time window [earliest, latest] in minutes from midnight",
+      "default": [360, 540],
+      "range": [0, 1440],
+      "unit": "minutes_from_midnight",
+      "group": "drug",
+      "priority": "advanced",
+      "semantic_role": "drug_config",
+      "json_only": true,
+      "depends_on_nonzero": "sglt2i_dose_magnitude",
+      "agent_hint": "'morning dose' -> [360,540] (06:00-09:00, default), 'evening dose' -> [1080,1200] (18:00-20:00)."
+    },
+    "controller_name": {
+      "type": "string",
+      "description": "Insulin delivery controller strategy",
+      "default": "OpenLoop",
+      "options": ["OpenLoop", "SAPT", "HCL0", "StochasticOpenLoop"],
+      "group": "controller",
+      "priority": "set_if_mentioned",
+      "semantic_role": "controller_config",
+      "agent_hint": "Map therapy type. 'insulin pump' or 'automated' -> HCL0, 'manual injections' -> OpenLoop, 'sensor-augmented' -> SAPT, 'variable adherence' -> StochasticOpenLoop."
+    },
+    "controller_parameters": {
+      "type": "array",
+      "description": "Additional controller-specific parameters",
+      "default": [],
+      "group": "controller",
+      "priority": "advanced",
+      "semantic_role": "controller_config"
+    }
+  }
+}

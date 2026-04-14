@@ -1,0 +1,61 @@
+# ═══════════════════════════════════════════════════════════════════════
+# SensorSim — Unified Configuration
+# ═══════════════════════════════════════════════════════════════════════
+#
+# Shared settings live under agents.defaults.
+# Per-agent overrides live under agents.<name> and take precedence.
+#
+# Usage:
+#   config = Config.from_yaml("config.yaml")
+#   sim_config = config.for_agent("simulator")
+#   pp_config  = config.for_agent("post_processor")
+
+agents:
+  # ── Shared defaults (apply to both agents) ────────────────────────
+  defaults:
+    # Model selection — set `provider: auto` to auto-detect from prefix.
+    # Credentials loaded from .env → environment variables.
+    #
+    # Anthropic direct:  anthropic/claude-sonnet-4-20250514
+    # AWS Bedrock:       bedrock/us.anthropic.claude-sonnet-4-5-20250929-v1:0
+    # GCP Vertex AI:     vertex_ai/claude-sonnet-4-5-20250929
+    # OpenAI:            openai/gpt-4o
+    model: anthropic/claude-sonnet-4-20250514
+    provider: auto
+    max_tokens: 4096
+    context_window_tokens: 65536
+
+  # ── Simulator agent overrides ─────────────────────────────────────
+  simulator:
+    workspace: agents/simulator/workspace
+    temperature: 0.4          # slightly higher for narrative creativity
+    max_tool_iterations: 30
+
+  # ── Post-processor agent overrides ────────────────────────────────
+  post_processor:
+    workspace: agents/post_processor/workspace
+    temperature: 0.3
+    max_tool_iterations: 40
+    reasoning_effort: medium
+
+# ── LLM providers ──────────────────────────────────────────────────
+# API keys are read from .env (see .env.example).
+# Only set values below to OVERRIDE what is in .env.
+providers:
+  anthropic: {}
+  openai: {}
+  bedrock:
+    aws_region_name: us-west-2
+  vertex_ai:
+    vertex_location: us-east5
+
+# ── Tool settings (shared) ─────────────────────────────────────────
+tools:
+  web:
+    search:
+      provider: duckduckgo
+      max_results: 5
+  exec:
+    timeout: 300              # engines can be slow; 5 min is safe for both agents
+  restrict_to_workspace: false
+  mcp_servers: {}

@@ -1,0 +1,27 @@
+# Python-generated files
+__pycache__/
+*.py[oc]
+build/
+dist/
+wheels/
+*.egg-info
+
+# Virtual environments
+.venv
+
+# Secrets
+.env
+
+# Claude / local dev
+.claude/
+.local/
+.pytest_cache/
+
+# Not part of the project
+plans/
+scripts/
+test/
+GPU_GUIDE.md
+
+# Generated outputs
+outputs/

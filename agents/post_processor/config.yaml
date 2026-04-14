@@ -1,0 +1,39 @@
+agents:
+  defaults:
+    workspace: agents/post_processor/workspace
+    # ── Model selection ─────────────────────────────────────────────
+    # Set `provider: auto` to auto-detect from model prefix.
+    # Credentials are loaded from SensorSim/.env → environment variables.
+    #
+    # Anthropic direct:  model: anthropic/claude-sonnet-4-20250514
+    # AWS Bedrock:       model: bedrock/us.anthropic.claude-sonnet-4-5-20250929-v1:0
+    # GCP Vertex AI:     model: vertex_ai/claude-sonnet-4-5-20250929
+    # OpenAI:            model: openai/gpt-4o
+    model: anthropic/claude-sonnet-4-20250514
+    provider: auto
+    max_tokens: 4096
+    context_window_tokens: 65536
+    temperature: 0.3
+    max_tool_iterations: 40
+    reasoning_effort: medium
+
+providers:
+  # All API keys / credentials are read from SensorSim/.env
+  # (see .env.example for the full list of variables).
+  # You only need to set values below to OVERRIDE what's in .env.
+  anthropic: {}
+  openai: {}
+  bedrock:
+    aws_region_name: us-west-2
+  vertex_ai:
+    vertex_location: us-east5
+
+tools:
+  web:
+    search:
+      provider: duckduckgo
+      max_results: 5
+  exec:
+    timeout: 120
+  restrict_to_workspace: false
+  mcp_servers: {}

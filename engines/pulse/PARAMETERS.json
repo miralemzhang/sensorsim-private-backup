@@ -1,0 +1,327 @@
+{
+  "engine": "pulse",
+  "version": "0.2.0",
+  "modality": "ecg_vitals",
+  "description": "Pulse Physiology Engine -- physiologically accurate multi-channel vital signs",
+  "modality_description": "Generates ECG, heart rate, blood pressure, SpO2, respiration, temperature signals with full cardiovascular-respiratory coupling",
+
+  "routing_hints": {
+    "keywords": ["ECG", "heart", "cardiac", "blood pressure", "vital signs", "SpO2", "oxygen saturation", "physiology", "arrhythmia", "hemorrhage", "respiratory", "temperature", "clinical", "patient monitor"],
+    "signal_types": ["ecg", "heart_rate", "blood_pressure", "spo2", "respiration", "temperature"],
+    "patient_context": ["hospital", "clinical", "emergency", "athlete", "elderly"]
+  },
+
+  "parameters": {
+    "duration_s": {
+      "type": "float",
+      "description": "Total simulation duration",
+      "default": 10.0,
+      "range": [1, 3600],
+      "unit": "seconds",
+      "group": "simulation",
+      "priority": "always_set",
+      "semantic_role": "duration",
+      "agent_hint": "Set based on the scenario length described in the narrative. Short episodes (arrhythmia, injection) need 30-60s. Exercise scenarios need 120-300s. Monitoring scenarios can be 600-3600s."
+    },
+    "sampling_rate_hz": {
+      "type": "float",
+      "description": "Output sampling rate",
+      "default": 50.0,
+      "range": [1, 1000],
+      "unit": "Hz",
+      "group": "simulation",
+      "priority": "advanced",
+      "semantic_role": "signal_config",
+      "agent_hint": "50Hz is sufficient for most physiological signals. Use higher (250-500Hz) only for detailed ECG morphology analysis."
+    },
+    "channels": {
+      "type": "array[string]",
+      "description": "Signal channels to record",
+      "default": ["ecg_lead3", "heart_rate", "systolic_bp", "diastolic_bp", "spo2", "respiration_rate", "tidal_volume", "core_temperature"],
+      "options": ["ecg_lead3", "heart_rate", "systolic_bp", "diastolic_bp", "spo2", "respiration_rate", "tidal_volume", "core_temperature"],
+      "group": "simulation",
+      "priority": "always_set",
+      "semantic_role": "signal_config",
+      "agent_hint": "Select channels relevant to the narrative. 'cardiac monitoring' -> ecg_lead3+heart_rate. 'full vitals' -> all 8. 'respiratory' -> respiration_rate+tidal_volume+spo2."
+    },
+    "state_file": {
+      "type": "string",
+      "description": "Pre-generated patient state file to initialize from",
+      "default": "StandardMale@0s.json",
+      "options": ["StandardMale@0s.json", "StandardFemale@0s.json", "Bradycardic@0s.json", "DefaultMale@0s.json", "DefaultFemale@0s.json", "ExtremeMale@0s.json", "ExtremeFemale@0s.json", "Carol@0s.json", "Cynthia@0s.json", "Gus@0s.json", "Hassan@0s.json", "Jane@0s.json", "Jeff@0s.json", "Joel@0s.json", "Nathan@0s.json"],
+      "group": "initialization",
+      "priority": "set_if_mentioned",
+      "semantic_role": "patient_template",
+      "agent_hint": "Use StandardMale/StandardFemale for generic scenarios. Use Bradycardic for slow-heart scenarios. Use named patients (Carol, Gus, etc.) for demographic variety. If narrative describes specific demographics, set use_custom_patient=true instead."
+    },
+    "use_custom_patient": {
+      "type": "bool",
+      "description": "Whether to create a custom patient instead of using a state file",
+      "default": false,
+      "group": "initialization",
+      "priority": "set_if_mentioned",
+      "semantic_role": "patient_config",
+      "agent_hint": "Set true when the narrative specifies patient demographics (age, weight, sex) or specific baseline vitals. When true, patient params below become active."
+    },
+    "name": {
+      "type": "string",
+      "description": "Patient name identifier",
+      "default": "CustomPatient",
+      "group": "patient",
+      "priority": "advanced",
+      "semantic_role": "patient_demographic",
+      "depends_on": {"use_custom_patient": true}
+    },
+    "sex": {
+      "type": "string",
+      "description": "Patient biological sex",
+      "default": "Male",
+      "options": ["Male", "Female"],
+      "group": "patient",
+      "priority": "set_if_mentioned",
+      "semantic_role": "patient_demographic",
+      "depends_on": {"use_custom_patient": true},
+      "agent_hint": "Extract from narrative. Default Male if unspecified."
+    },
+    "age": {
+      "type": "float",
+      "description": "Patient age",
+      "default": 44,
+      "range": [1, 100],
+      "unit": "years",
+      "group": "patient",
+      "priority": "set_if_mentioned",
+      "semantic_role": "patient_demographic",
+      "depends_on": {"use_custom_patient": true},
+      "agent_hint": "Extract from narrative. If 'elderly' use 70-85, 'young adult' use 20-30, 'child' use 5-12, 'middle-aged' use 40-55."
+    },
+    "height_cm": {
+      "type": "float",
+      "description": "Patient height",
+      "default": 177,
+      "range": [100, 220],
+      "unit": "cm",
+      "group": "patient",
+      "priority": "advanced",
+      "semantic_role": "patient_demographic",
+      "depends_on": {"use_custom_patient": true}
+    },
+    "weight_kg": {
+      "type": "float",
+      "description": "Patient weight",
+      "default": 77,
+      "range": [30, 200],
+      "unit": "kg",
+      "group": "patient",
+      "priority": "set_if_mentioned",
+      "semantic_role": "patient_demographic",
+      "depends_on": {"use_custom_patient": true},
+      "agent_hint": "Extract from narrative. 'obese' -> 100-140kg, 'thin/underweight' -> 45-55kg, 'athletic' -> 70-85kg."
+    },
+    "body_fat_fraction": {
+      "type": "float",
+      "description": "Body fat fraction",
+      "default": 0.21,
+      "range": [0.02, 0.50],
+      "unit": "fraction",
+      "group": "patient",
+      "priority": "advanced",
+      "semantic_role": "patient_demographic",
+      "depends_on": {"use_custom_patient": true}
+    },
+    "heart_rate_bpm": {
+      "type": "float",
+      "description": "Baseline heart rate",
+      "default": 72,
+      "range": [50, 110],
+      "unit": "bpm",
+      "group": "patient",
+      "priority": "set_if_mentioned",
+      "semantic_role": "patient_demographic",
+      "depends_on": {"use_custom_patient": true},
+      "agent_hint": "Baseline resting heart rate. 'athlete' -> 50-60, 'elderly' -> 65-80, 'anxious' -> 80-100."
+    },
+    "systolic_pressure_mmhg": {
+      "type": "float",
+      "description": "Baseline systolic blood pressure",
+      "default": 114,
+      "range": [70, 200],
+      "unit": "mmHg",
+      "group": "patient",
+      "priority": "set_if_mentioned",
+      "semantic_role": "patient_demographic",
+      "depends_on": {"use_custom_patient": true}
+    },
+    "diastolic_pressure_mmhg": {
+      "type": "float",
+      "description": "Baseline diastolic blood pressure",
+      "default": 73.5,
+      "range": [40, 130],
+      "unit": "mmHg",
+      "group": "patient",
+      "priority": "set_if_mentioned",
+      "semantic_role": "patient_demographic",
+      "depends_on": {"use_custom_patient": true}
+    },
+    "respiration_rate": {
+      "type": "float",
+      "description": "Baseline respiration rate",
+      "default": 16,
+      "range": [8, 20],
+      "unit": "breaths/min",
+      "group": "patient",
+      "priority": "advanced",
+      "semantic_role": "patient_demographic",
+      "depends_on": {"use_custom_patient": true}
+    },
+    "blood_type": {
+      "type": "string",
+      "description": "Patient blood type",
+      "default": "A",
+      "options": ["A", "B", "AB", "O"],
+      "group": "patient",
+      "priority": "advanced",
+      "semantic_role": "patient_demographic",
+      "depends_on": {"use_custom_patient": true}
+    },
+    "blood_volume_mL": {
+      "type": "float",
+      "description": "Baseline blood volume",
+      "default": null,
+      "range": [2000, 8000],
+      "unit": "mL",
+      "group": "patient",
+      "priority": "advanced",
+      "semantic_role": "patient_physiology",
+      "depends_on": {"use_custom_patient": true},
+      "agent_hint": "Default ~5000 mL for adult male, ~4500 for female. Set lower for hemorrhage/dehydration scenarios. null = auto-computed from body weight."
+    },
+    "tidal_volume_mL": {
+      "type": "float",
+      "description": "Baseline tidal volume (volume of air per breath)",
+      "default": null,
+      "range": [200, 1000],
+      "unit": "mL",
+      "group": "patient",
+      "priority": "advanced",
+      "semantic_role": "patient_physiology",
+      "depends_on": {"use_custom_patient": true},
+      "agent_hint": "Default ~500 mL. Lower for restrictive lung disease. null = auto-computed."
+    },
+    "total_lung_capacity_mL": {
+      "type": "float",
+      "description": "Total lung capacity",
+      "default": null,
+      "range": [3000, 9000],
+      "unit": "mL",
+      "group": "patient",
+      "priority": "advanced",
+      "semantic_role": "patient_physiology",
+      "depends_on": {"use_custom_patient": true},
+      "agent_hint": "Default ~6160 mL male, ~4470 mL female. Reduced in restrictive diseases, increased in COPD. null = auto-computed."
+    },
+    "functional_residual_capacity_mL": {
+      "type": "float",
+      "description": "Functional residual capacity (volume remaining after normal expiration)",
+      "default": null,
+      "range": [1000, 5000],
+      "unit": "mL",
+      "group": "patient",
+      "priority": "advanced",
+      "semantic_role": "patient_physiology",
+      "depends_on": {"use_custom_patient": true}
+    },
+    "residual_volume_mL": {
+      "type": "float",
+      "description": "Residual volume (volume remaining after maximal expiration)",
+      "default": null,
+      "range": [500, 3000],
+      "unit": "mL",
+      "group": "patient",
+      "priority": "advanced",
+      "semantic_role": "patient_physiology",
+      "depends_on": {"use_custom_patient": true}
+    },
+    "vital_capacity_mL": {
+      "type": "float",
+      "description": "Vital capacity (maximum volume exhaled after maximum inhalation)",
+      "default": null,
+      "range": [2000, 7000],
+      "unit": "mL",
+      "group": "patient",
+      "priority": "advanced",
+      "semantic_role": "patient_physiology",
+      "depends_on": {"use_custom_patient": true}
+    },
+    "alveoli_surface_area_m2": {
+      "type": "float",
+      "description": "Total alveolar surface area for gas exchange",
+      "default": null,
+      "range": [30, 120],
+      "unit": "m²",
+      "group": "patient",
+      "priority": "advanced",
+      "semantic_role": "patient_physiology",
+      "depends_on": {"use_custom_patient": true},
+      "agent_hint": "Default ~70 m². Reduced in emphysema, pulmonary fibrosis. null = auto-computed."
+    },
+    "right_lung_ratio": {
+      "type": "float",
+      "description": "Fraction of total lung volume in the right lung",
+      "default": null,
+      "range": [0.4, 0.65],
+      "unit": "fraction",
+      "group": "patient",
+      "priority": "advanced",
+      "semantic_role": "patient_physiology",
+      "depends_on": {"use_custom_patient": true}
+    },
+    "conditions": {
+      "type": "array[object]",
+      "description": "Pre-existing medical conditions to apply before simulation",
+      "default": [],
+      "group": "conditions",
+      "priority": "set_if_mentioned",
+      "semantic_role": "pathology",
+      "depends_on": {"use_custom_patient": true},
+      "agent_hint": "Map diseases mentioned in narrative to available condition types. Each condition has its own severity/parameter sub-schema.",
+      "item_schema": {
+        "type": {
+          "type": "string",
+          "options": ["ChronicAnemia", "COPD", "ChronicPericardialEffusion", "ChronicRenalStenosis", "ChronicVentricularSystolicDysfunction", "Dehydration", "ImpairedAlveolarExchange", "Pneumonia", "PulmonaryFibrosis", "PulmonaryShunt", "Sepsis"]
+        },
+        "severity": {
+          "type": "float",
+          "range": [0, 1],
+          "description": "Condition severity (0=none, 1=maximum)"
+        }
+      }
+    },
+    "timed_actions": {
+      "type": "array[object]",
+      "description": "Dynamic interventions applied at specific times during simulation",
+      "default": [],
+      "group": "actions",
+      "priority": "set_if_mentioned",
+      "semantic_role": "dynamic_events",
+      "agent_hint": "Map events/interventions described in narrative to timed actions. Think about the timeline: what happens when? Each action needs a time_s trigger point.",
+      "item_schema": {
+        "time_s": {"type": "float", "description": "When to trigger (seconds from start)"},
+        "type": {
+          "type": "string",
+          "options": ["Hemorrhage", "Arrhythmia", "Exercise", "AirwayObstruction", "Bronchoconstriction", "TensionPneumothorax", "AcuteStress", "SubstanceBolus", "SubstanceInfusion", "SubstanceCompoundInfusion", "AsthmaAttack", "BrainInjury", "NeedleDecompression", "Intubation", "PericardialEffusion", "ChestCompression"]
+        }
+      }
+    },
+    "stabilization_time_s": {
+      "type": "float",
+      "description": "Time to stabilize the engine before recording (custom patient only)",
+      "default": 120,
+      "range": [0, 600],
+      "unit": "seconds",
+      "group": "advanced",
+      "priority": "advanced",
+      "semantic_role": "simulation_config"
+    }
+  }
+}

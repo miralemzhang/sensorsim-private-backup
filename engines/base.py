@@ -1,0 +1,247 @@
+"""BaseEngine ABC and SimulationResult dataclass for unified simulation interface."""
+
+from abc import ABC, abstractmethod
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+import json
+import warnings
+import numpy as np
+from datetime import datetime, timezone
+
+
+DEFAULT_OUTPUT_DIR = Path(__file__).resolve().parent.parent / "simulated_result"
+
+
+@dataclass
+class SimulationResult:
+    """Unified result format compatible with post_processor agent."""
+
+    # Core data
+    signals: dict[str, np.ndarray]
+    time: np.ndarray | None = None
+
+    # Metadata
+    metadata: dict[str, Any] = field(default_factory=dict)
+    patient_config: dict[str, Any] = field(default_factory=dict)
+    simulation_config: dict[str, Any] = field(default_factory=dict)
+    parameters_used: dict[str, Any] = field(default_factory=dict)
+    statistics: dict[str, dict[str, float]] = field(default_factory=dict)
+
+    # Provenance
+    engine_name: str = ""
+    engine_version: str = ""
+    timestamp: str = field(
+        default_factory=lambda: datetime.now(timezone.utc).isoformat()
+    )
+
+    def save_json(self, path: str | Path) -> Path:
+        """Save in post_processor-compatible JSON format."""
+        path = Path(path)
+        path.parent.mkdir(parents=True, exist_ok=True)
+
+        output = {
+            "metadata": {
+                "engine_name": self.engine_name,
+                "engine_version": self.engine_version,
+                "simulation_timestamp": self.timestamp,
+                **self.metadata,
+            },
+            "patient_config": self.patient_config,
+            "simulation_config": self.simulation_config,
+            "parameters_used": self.parameters_used,
+            "results": {
+                "time_s": self.time.tolist() if self.time is not None else [],
+                "signals": {
+                    name: arr.tolist() if hasattr(arr, 'tolist') else arr
+                    for name, arr in self.signals.items()
+                },
+            },
+            "statistics": self.statistics or self._compute_statistics(),
+        }
+
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump(output, f, indent=2, default=str)
+        return path
+
+    def save_npz(self, path: str | Path) -> Path:
+        """Save in NPZ format (also post_processor-compatible)."""
+        path = Path(path)
+        path.parent.mkdir(parents=True, exist_ok=True)
+
+        save_dict = {}
+        for name, arr in self.signals.items():
+            save_dict[name] = arr
+        if self.time is not None:
+            save_dict["time"] = self.time
+
+        save_dict["simulation_config"] = np.array(json.dumps({
+            "engine_name": self.engine_name,
+            "parameters_used": self.parameters_used,
+            "simulation_config": self.simulation_config,
+            "patient_config": self.patient_config,
+        }, default=str))
+
+        np.savez_compressed(str(path), **save_dict)
+        return path
+
+    def save(self, path: str | Path, format: str = "json") -> Path:
+        """Save in specified format. Default JSON for post_processor compat."""
+        if format == "json":
+            return self.save_json(path)
+        elif format == "npz":
+            return self.save_npz(path)
+        else:
+            raise ValueError(f"Unsupported format: {format}")
+
+    def _compute_statistics(self) -> dict:
+        stats = {}
+        for name, arr in self.signals.items():
+            if isinstance(arr, np.ndarray) and np.issubdtype(arr.dtype, np.number):
+                flat = arr.flatten()
+                stats[name] = {
+                    "min": float(np.nanmin(flat)),
+                    "max": float(np.nanmax(flat)),
+                    "mean": float(np.nanmean(flat)),
+                    "std": float(np.nanstd(flat)),
+                }
+        return stats
+
+
+class BaseEngine(ABC):
+    """Abstract base class for all simulation engines."""
+
+    @property
+    @abstractmethod
+    def name(self) -> str:
+        """Unique engine identifier (e.g. 'neuromotion', 'pulse', 'mgipsim')."""
+
+    @property
+    @abstractmethod
+    def version(self) -> str:
+        """Engine version string."""
+
+    @property
+    @abstractmethod
+    def modality(self) -> str:
+        """Signal modality (e.g. 'emg', 'ecg_vitals', 'cgm')."""
+
+    @property
+    @abstractmethod
+    def description(self) -> str:
+        """One-line engine description."""
+
+    @abstractmethod
+    def simulate(self, params: dict[str, Any]) -> SimulationResult:
+        """Run simulation with given parameters. Returns unified result."""
+
+    def get_parameters_schema(self) -> dict:
+        """Load PARAMETERS.json for this engine."""
+        params_file = Path(__file__).parent / self.name / "PARAMETERS.json"
+        with open(params_file, "r", encoding="utf-8") as f:
+            return json.load(f)
+
+    def validate_params(self, params: dict[str, Any]) -> dict[str, Any]:
+        """Three-stage validation against PARAMETERS.json."""
+        schema = self.get_parameters_schema()
+        validated = {}
+
+        for key, spec in schema.get("parameters", {}).items():
+            if key in params:
+                value = params[key]
+                # Stage 1: Type coercion
+                value = self._coerce_type(value, spec["type"])
+                # Stage 2: Range/options validation
+                self._validate_constraints(key, value, spec)
+                # Stage 3: Dependency check
+                if "depends_on" in spec:
+                    dep_key, dep_val = next(iter(spec["depends_on"].items()))
+                    if params.get(dep_key) != dep_val:
+                        continue
+                validated[key] = value
+            elif "default" in spec and spec["default"] is not None:
+                validated[key] = spec["default"]
+            elif spec.get("priority") == "always_set":
+                raise ValueError(
+                    f"Required parameter '{key}' missing. "
+                    f"Description: {spec['description']}"
+                )
+
+        # Warn about unknown params
+        unknown = set(params.keys()) - set(schema.get("parameters", {}).keys())
+        if unknown:
+            warnings.warn(f"Unknown parameters for {self.name}: {unknown}")
+
+        return validated
+
+    @staticmethod
+    def _coerce_bool(value):
+        """Parse booleans correctly from strings, ints, or native bools."""
+        if isinstance(value, bool):
+            return value
+        if isinstance(value, str):
+            return value.lower() not in ("false", "0", "no", "")
+        return bool(value)
+
+    def _coerce_type(self, value, type_str):
+        """Coerce value to the expected type."""
+        if type_str == "bool":
+            return self._coerce_bool(value)
+        coercions = {
+            "float": float, "int": int, "string": str,
+        }
+        if type_str in coercions:
+            return coercions[type_str](value)
+        return value
+
+    def _validate_constraints(self, key, value, spec):
+        """Validate range and options constraints for scalars and arrays."""
+        if "range" in spec:
+            lo, hi = spec["range"]
+            if isinstance(value, (int, float)):
+                if not (lo <= value <= hi):
+                    raise ValueError(
+                        f"Parameter '{key}' value {value} out of range [{lo}, {hi}]"
+                    )
+            elif isinstance(value, list):
+                for i, item in enumerate(value):
+                    if isinstance(item, (int, float)) and not (lo <= item <= hi):
+                        raise ValueError(
+                            f"Parameter '{key}[{i}]' value {item} out of range [{lo}, {hi}]"
+                        )
+        if "options" in spec:
+            if isinstance(value, str):
+                if value not in spec["options"]:
+                    raise ValueError(
+                        f"Parameter '{key}' value '{value}' not in {spec['options']}"
+                    )
+            elif isinstance(value, list):
+                for i, item in enumerate(value):
+                    if isinstance(item, str) and item not in spec["options"]:
+                        raise ValueError(
+                            f"Parameter '{key}[{i}]' value '{item}' not in {spec['options']}"
+                        )
+
+    def run(
+        self,
+        params: dict[str, Any],
+        output_dir: str | Path | None = None,
+        output_format: str = "json",
+        extra_metadata: dict[str, Any] | None = None,
+    ) -> SimulationResult:
+        """Validate params, simulate, save result. Main entry point."""
+        validated = self.validate_params(params)
+        result = self.simulate(validated)
+
+        if extra_metadata:
+            result.metadata.update(extra_metadata)
+
+        out_dir = Path(output_dir) if output_dir else DEFAULT_OUTPUT_DIR
+        out_dir.mkdir(parents=True, exist_ok=True)
+
+        timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+        filename = f"{self.name}_{timestamp}"
+        out_path = out_dir / f"{filename}.{output_format}"
+        result.save(out_path, format=output_format)
+
+        return result

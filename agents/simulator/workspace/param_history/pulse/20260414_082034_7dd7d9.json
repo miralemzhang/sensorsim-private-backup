@@ -1,0 +1,45 @@
+{
+  "timestamp": "2026-04-14T08:20:34.220101+00:00",
+  "engine_name": "pulse",
+  "narrative_summary": "62-year-old retired firefighter Robert Chen with well-controlled atrial fibrillation and mild LV dysfunction during routine cardiology clinic follow-up monitoring",
+  "subject_profile": {
+    "age": 62,
+    "sex": "Male",
+    "weight_kg": 83.9,
+    "height_cm": 178,
+    "conditions": [
+      "atrial_fibrillation",
+      "mild_left_ventricular_dysfunction",
+      "controlled_hypertension"
+    ],
+    "activity_level": "moderate",
+    "medications": [
+      "metoprolol",
+      "apixaban",
+      "lisinopril"
+    ],
+    "smoking_history": "former_smoker_quit_18_months",
+    "occupation": "retired_firefighter",
+    "clinical_setting": "cardiology_clinic_followup",
+    "compliance": "excellent"
+  },
+  "params": {
+    "duration_s": 30.0,
+    "channels": [
+      "ecg_lead3",
+      "heart_rate",
+      "systolic_bp",
+      "diastolic_bp"
+    ],
+    "state_file": "StandardMale@0s.json",
+    "timed_actions": [
+      {
+        "time_s": 8.0,
+        "type": "Arrhythmia"
+      }
+    ]
+  },
+  "rationale": "Revised parameter rationale using standard patient template: Duration 30s matches requested recording length. StandardMale@0s.json template used due to custom patient initialization failure. Timed arrhythmia at 8 seconds simulates intermittent atrial fibrillation onset during monitoring. Channel selection appropriate for cardiac rhythm and hemodynamic assessment.",
+  "reflection_passed": true,
+  "output_path": "/u/siruili3ucla/SensorSim/test/e2e_simulator_output/pulse/raw/pulse_20260414_032022.json"
+}
