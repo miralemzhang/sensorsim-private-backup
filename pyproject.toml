@@ -31,6 +31,25 @@ dependencies = [
     "wfdb>=4.3.1",
     "neurokit2>=0.2.12",
     "pycel>=1.0b30",
+    "pydantic>=2.13.0",
+    "litellm>=1.83.0",
+    "python-dotenv>=1.2.2",
+    "duckduckgo-search>=8.1.1",
+    "markdownify>=1.2.2",
+    "mcp>=1.27.0",
+    "salib>=1.5.1",
+    "einops>=0.8.2",
+    "jsonargparse>=4.48.0",
+    "keras>=3.14.0",
+    "plotly>=6.7.0",
+    "pytorch-forecasting>=1.7.0",
+    "pytorch-lightning>=2.6.1",
+    "seaborn>=0.13.2",
+    "torchcde>=0.2.5",
+    "torchdiffeq>=0.2.5",
+    "torchmetrics>=1.9.0",
+    "ubelt>=1.4.2",
+    "protobuf>=5.29.6",
 ]
 
 [[tool.uv.index]]
@@ -46,5 +65,5 @@ torchvision = { index = "pytorch-cu128" }
 
 [tool.uv.workspace]
 members = [
-    "NeuroMotion",
+    "engines/neuromotion/NeuroMotion",
 ]

@@ -202,20 +202,51 @@ class MemoryStore:
                 return self._fail_or_raw_archive(messages)
 
             args = _normalize_save_memory_args(response.tool_calls[0].arguments)
+            logger.debug(
+                "Memory consolidation: raw tool_calls[0].arguments=%r, normalized args=%r",
+                response.tool_calls[0].arguments, args,
+            )
             if args is None:
                 logger.warning("Memory consolidation: unexpected save_memory arguments")
                 return self._fail_or_raw_archive(messages)
 
+            # --- Fallback: fill missing fields from content or defaults ---
             if "history_entry" not in args or "memory_update" not in args:
-                logger.warning("Memory consolidation: save_memory payload missing required fields")
-                return self._fail_or_raw_archive(messages)
+                logger.warning(
+                    "Memory consolidation: save_memory payload missing required fields "
+                    "(keys=%s), attempting fallback",
+                    list(args.keys()),
+                )
+                # If the LLM put its summary in content instead of tool args, use it
+                fallback_text = (response.content or "").strip()
+                if "history_entry" not in args:
+                    if fallback_text:
+                        ts = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M")
+                        args["history_entry"] = f"[{ts}] {fallback_text[:500]}"
+                    else:
+                        # Last resort: synthesise a minimal entry from the messages
+                        ts = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M")
+                        args["history_entry"] = (
+                            f"[{ts}] Processed {len(messages)} messages "
+                            "(auto-generated — LLM did not return history_entry)"
+                        )
+                if "memory_update" not in args:
+                    # Keep existing long-term memory unchanged
+                    args["memory_update"] = current_memory or ""
 
             entry = args["history_entry"]
             update = args["memory_update"]
 
             if entry is None or update is None:
                 logger.warning("Memory consolidation: save_memory payload contains null required fields")
-                return self._fail_or_raw_archive(messages)
+                ts = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M")
+                if entry is None:
+                    entry = (
+                        f"[{ts}] Processed {len(messages)} messages "
+                        "(auto-generated — history_entry was null)"
+                    )
+                if update is None:
+                    update = current_memory or ""
 
             entry = _ensure_text(entry).strip()
             if not entry:

@@ -1,0 +1,12 @@
+[project]
+name = "neuromotion"
+version = "0.1.0"
+description = "NeuroMotion engine"
+requires-python = ">=3.12"
+dependencies = []
+
+[tool.setuptools.package-dir]
+NeuroMotion = "."
+
+[tool.setuptools]
+packages = ["NeuroMotion", "NeuroMotion.MNPoollib", "NeuroMotion.MSKlib"]

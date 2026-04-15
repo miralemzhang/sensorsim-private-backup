@@ -16,11 +16,11 @@ agents:
     # Model selection — set `provider: auto` to auto-detect from prefix.
     # Credentials loaded from .env → environment variables.
     #
-    # Anthropic direct:  anthropic/claude-sonnet-4-20250514
+    # Anthropic direct:  anthropic/claude-sonnet-4-6
     # AWS Bedrock:       bedrock/us.anthropic.claude-sonnet-4-5-20250929-v1:0
     # GCP Vertex AI:     vertex_ai/claude-sonnet-4-5-20250929
     # OpenAI:            openai/gpt-4o
-    model: anthropic/claude-sonnet-4-20250514
+    model: anthropic/claude-sonnet-4-6
     provider: auto
     max_tokens: 4096
     context_window_tokens: 65536
@@ -29,13 +29,13 @@ agents:
   simulator:
     workspace: agents/simulator/workspace
     temperature: 0.4          # slightly higher for narrative creativity
-    max_tool_iterations: 30
+    max_tool_iterations: 20
 
   # ── Post-processor agent overrides ────────────────────────────────
   post_processor:
     workspace: agents/post_processor/workspace
     temperature: 0.3
-    max_tool_iterations: 40
+    max_tool_iterations: 20
     reasoning_effort: medium
 
 # ── LLM providers ──────────────────────────────────────────────────

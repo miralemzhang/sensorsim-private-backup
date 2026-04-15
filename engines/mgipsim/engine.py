@@ -166,9 +166,10 @@ class MGIPSimEngine(BaseEngine):
         # Build argparse namespace
         args = _build_args_namespace(params)
 
-        # Ensure results directory exists
-        os.makedirs(results_path, exist_ok=True)
-        _, _, _, results_folder_path = simulation_folder.create_simulation_results_folder(results_path)
+        # Use a temporary directory for intermediate results so that
+        # SimulationResults/ does not accumulate stale folders.
+        tmp_results_dir = tempfile.mkdtemp(prefix="mgipsim_")
+        _, _, _, results_folder_path = simulation_folder.create_simulation_results_folder(tmp_results_dir)
 
         # Load settings
         settings_file = simulation_folder.load_settings_file(args, results_folder_path)
@@ -242,7 +243,7 @@ class MGIPSimEngine(BaseEngine):
         except Exception:
             pass  # Input extraction is best-effort
 
-        return SimulationResult(
+        result = SimulationResult(
             signals=signals,
             time=time_seconds,
             metadata={
@@ -261,6 +262,12 @@ class MGIPSimEngine(BaseEngine):
             engine_name=self.name,
             engine_version=self.version,
         )
+
+        # Clean up temporary results directory
+        import shutil
+        shutil.rmtree(tmp_results_dir, ignore_errors=True)
+
+        return result
 
 
 def _run_initialization():
