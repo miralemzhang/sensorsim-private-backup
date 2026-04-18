@@ -8,14 +8,14 @@
 export JAVA_HOME=/usr/lib/jvm/java-17-openjdk-17.0.16.0.8-2.el9.x86_64
 
 # Set PYTHONPATH for Pulse Engine
-export PYTHONPATH="$HOME/physiology/src/src/python:$HOME/physiology/builds/Innerbuild/src/python:$HOME/physiology/builds/install/bin:$PYTHONPATH"
+export PYTHONPATH="$HOME/physiology/src/python:$HOME/physiology/builds/Innerbuild/src/python:$HOME/physiology/builds/install/bin:$PYTHONPATH"
 
 # Verify setup
 echo "Pulse Engine Environment Setup"
 echo "=============================="
 echo "JAVA_HOME: $JAVA_HOME"
 echo "PYTHONPATH includes:"
-echo "  - $HOME/physiology/src/src/python"
+echo "  - $HOME/physiology/src/python"
 echo "  - $HOME/physiology/builds/Innerbuild/src/python"
 echo "  - $HOME/physiology/builds/install/bin"
 echo ""

@@ -221,11 +221,39 @@ async def run_pipeline() -> int:
     sim_config = root_config.for_agent("simulator")
     sim_agent = SimulatorAgent(sim_config)
 
+    user_query = (
+        "Please simulate a realistic 24-hour CGM trace for Patient A from the Shanghai "
+        "T1DM dataset (subject 1007). Before choosing parameters, inspect "
+        "`/u/siruili3ucla/SensorSim/engines/mgipsim/PARAMETERS.json` and pick the "
+        "combination that best reproduces this patient's physiology and daily routine.\n\n"
+        "Patient A is an adult with Type 1 diabetes, body weight roughly 60-80 kg and "
+        "normal renal function. She manages her glucose with multiple daily subcutaneous "
+        "injections (MDI, no pump): fast-acting Novolin R ~5 IU before each main meal and "
+        "insulin glargine 6 IU as her basal dose around 21:00. There is no automated "
+        "closed-loop control and no SGLT2 inhibitor therapy.\n\n"
+        "Her typical day looks like this:\n"
+        "- Breakfast around 07:45-09:00: a small, carb-light meal such as 200 ml milk with "
+        "coffee, a small apple (~40 g) and an oat cake (~35 g) — roughly 20-30 g of carbs.\n"
+        "- Lunch around 11:15-13:00: a modest plate of rice (~80 g), meat (~100 g) and "
+        "vegetables — roughly 20-30 g of carbs.\n"
+        "- An afternoon snack around 15:00, usually a piece of fruit like a plum (~150 g) "
+        "— roughly 10-20 g of carbs.\n"
+        "- Dinner around 17:45-21:00: coarse grains (~50 g), fish (~100 g), vegetables "
+        "(~50 g) and a small meat patty — roughly 10-20 g of carbs.\n"
+        "- No structured exercise (no running or cycling) during the day.\n\n"
+        "The total daily carbohydrate intake is on the low side (~60-100 g), meals are "
+        "eaten at a normal pace (about 30-60 minutes), and the snack is brief (5-15 "
+        "minutes). Please retrieve the MGIPSim parameter schema, then choose values "
+        "(model, controller, meal timings/carbs, insulin multipliers, body weight, renal "
+        "function, activity, drug settings, etc.) that together reproduce this patient's "
+        "routine as closely as possible so the simulated CGM looks realistic."
+    )
+
     try:
         sim_result = await sim_agent.simulate(
             modality="cgm",
-            user_query="Generate a realistic 24h CGM data for me",
-            session_key="demo:cgm:simulator",
+            user_query=user_query,
+            session_key="demo:cgm:real-simulation",
             output_dir=sim_output_dir,
             output_format="json",
         )
@@ -257,7 +285,7 @@ async def run_pipeline() -> int:
             simulation_path=sim_result.output_path,
             narrative=sim_result.narrative,
             parameters=sim_result.params_used,
-            session_key="demo:cgm:postprocessor",
+            session_key="demo:cgm:real-postprocess",
             output_path=proc_output_path,
         )
     finally:

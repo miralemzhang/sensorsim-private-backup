@@ -24,7 +24,7 @@ from pathlib import Path
 def _setup_pulse_paths():
     """Setup PYTHONPATH for Pulse Engine"""
     paths_to_add = [
-        os.path.expanduser("~/physiology/src/src/python"),
+        os.path.expanduser("~/physiology/src/python"),
         os.path.expanduser("~/physiology/builds/Innerbuild/src/python"),
         os.path.expanduser("~/physiology/builds/install/bin"),
     ]

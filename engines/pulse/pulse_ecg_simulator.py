@@ -13,7 +13,7 @@ Features:
 
 Environment Setup:
     Before using this module, ensure PYTHONPATH includes:
-    - $HOME/physiology/src/src/python
+    - $HOME/physiology/src/python
     - $HOME/physiology/builds/Innerbuild/src/python
     - $HOME/physiology/builds/install/bin
 
@@ -35,7 +35,7 @@ import json
 import numpy as np
 
 # Setup Pulse Engine paths
-PULSE_SRC_PYTHON = os.path.expanduser("~/physiology/src/src/python")
+PULSE_SRC_PYTHON = os.path.expanduser("~/physiology/src/python")
 PULSE_BUILD_PYTHON = os.path.expanduser("~/physiology/builds/Innerbuild/src/python")
 PULSE_INSTALL_BIN = os.path.expanduser("~/physiology/builds/install/bin")
 

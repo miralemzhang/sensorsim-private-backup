@@ -15,7 +15,7 @@ from engines.registry import EngineRegistry
 def _ensure_pulse_env():
     """Ensure Pulse Python bindings are importable."""
     pulse_paths = [
-        os.path.expanduser("~/physiology/src/src/python"),
+        os.path.expanduser("~/physiology/src/python"),
         os.path.expanduser("~/physiology/builds/Innerbuild/src/python"),
         os.path.expanduser("~/physiology/builds/install/bin"),
     ]

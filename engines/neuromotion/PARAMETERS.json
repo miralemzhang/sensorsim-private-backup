@@ -14,13 +14,13 @@
   "parameters": {
     "muscle": {
       "type": "string",
-      "description": "Target forearm muscle for EMG simulation",
+      "description": "Target forearm muscle for EMG simulation. ECRB/ECRL = Extensor Carpi Radialis Brevis/Longus (radial wrist extensors); PL = Palmaris Longus (weak wrist flexor); FCU = Flexor Carpi Ulnaris (ulnar wrist flexor); FCU_u/FCU_h = ulnar/humeral heads of FCU (sub-compartments used only for MN pool, mapped back to FCU for BioMime); ECU = Extensor Carpi Ulnaris (ulnar wrist extensor); FDSI = Flexor Digitorum Superficialis of the index finger. Note: EDI/EDCI (Extensor Digitorum Indicis) is defined upstream but disabled here due to a naming mismatch between the OpenSim model ('EDCI') and the MN pool parameter dictionaries ('EDI') that causes the end-to-end pipeline to fail.",
       "default": "FDSI",
-      "options": ["ECRB", "ECRL", "PL", "FCU", "FCU_u", "FCU_h", "ECU", "EDCI", "FDSI"],
+      "options": ["ECRB", "ECRL", "PL", "FCU", "FCU_u", "FCU_h", "ECU", "FDSI"],
       "group": "muscle",
       "priority": "always_set",
       "semantic_role": "target_muscle",
-      "agent_hint": "Map narrative to forearm muscle. 'index finger flexion' -> FDSI, 'wrist extension' -> ECRB/ECRL, 'grip' -> FCU, 'pinch' -> EDCI, 'wrist deviation' -> ECU, 'palmaris' -> PL."
+      "agent_hint": "Map narrative to forearm muscle. 'index finger flexion' -> FDSI, 'wrist extension (radial)' -> ECRB or ECRL, 'wrist extension (ulnar)' -> ECU, 'wrist flexion' -> FCU (strong) or PL (weak), 'ulnar deviation' -> ECU or FCU, 'radial deviation' -> ECRL, 'grip/hand clench' -> FCU. Use FCU_u / FCU_h only when the narrative specifically targets one head of the FCU."
     },
     "poses": {
       "type": "array[string]",
@@ -54,9 +54,9 @@
     },
     "muscles_to_extract": {
       "type": "array[string]",
-      "description": "Muscles to extract from the MSK model for length changes",
+      "description": "OpenSim muscle names to extract from the MSK model for fiber-length trajectories (used by BioMime to condition MUAP morphology). Must contain the target 'muscle' (FCU_u/FCU_h are mapped back to FCU automatically). 'EDCI' is the OpenSim name for the extensor digitorum indicis compartment; do not use 'FCU_u' / 'FCU_h' here — they are MN-pool labels, not OpenSim muscles.",
       "default": ["ECRB", "ECRL", "PL", "FCU", "ECU", "EDCI", "FDSI"],
-      "options": ["ECRB", "ECRL", "PL", "FCU", "FCU_u", "FCU_h", "ECU", "EDCI", "FDSI"],
+      "options": ["ECRB", "ECRL", "PL", "FCU", "ECU", "EDCI", "FDSI"],
       "group": "muscle",
       "priority": "advanced",
       "semantic_role": "signal_config"
@@ -245,7 +245,7 @@
     },
     "conduction_velocity": {
       "type": "array[float]",
-      "description": "Conduction velocity distribution [mean, std]",
+      "description": "Conduction velocity distribution [mean, std]. Upstream note: BioMime training set covered cv in [3, 4.5] m/s and std should be kept small; straying far outside this range is extrapolation.",
       "default": [4, 0.3],
       "unit": "m/s",
       "group": "physiology",

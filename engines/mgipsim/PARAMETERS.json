@@ -11,6 +11,21 @@
     "patient_context": ["diabetes", "endocrinology", "metabolic", "dietary"]
   },
 
+  "cohort_paths": {
+    "description": "Patient demographic data is populated via one of two mutually exclusive paths. Parameter compatibility between the two paths is enforced by the `conflicts_with` and `ignored_when` fields on individual parameters below.",
+    "preset_patient_path": {
+      "trigger": "patient_names is non-null",
+      "behavior": "Demographics are loaded verbatim from Patient_<N>.json files under pymgipsim/VirtualPatient/Models/<model>/Patients/. body_weight_range, renal_function, and every parameter in the 'demographic_override' group are IGNORED.",
+      "available_models": ["T1DM.ExtHovorka"],
+      "note": "T1DM.IVP has no preset patient files; setting patient_names under IVP falls through the try/except in VirtualPatient.generate_demographic_info and lands on the random-sampling path with patient.files silently reset to None."
+    },
+    "random_sampling_path": {
+      "trigger": "patient_names is null (default)",
+      "behavior": "body_weight is either overridden by the 'body_weight' parameter (preferred) or sampled uniformly from body_weight_range. egfr is sampled from a renal-function-dependent range (not overridable). Remaining demographic fields default to hard-coded upstream constants unless overridden via the 'demographic_override' parameter group.",
+      "overridable_fields": ["body_weight", "basal", "height", "total_daily_basal", "carb_insulin_ratio", "resting_heart_rate", "correction_bolus", "HbA1c", "waist_size", "baseline_daily_energy_intake", "baseline_daily_energy_expenditure", "baseline_daily_urinary_glucose_excretion"]
+    }
+  },
+
   "parameters": {
     "days": {
       "type": "int",
@@ -83,32 +98,187 @@
     },
     "patient_names": {
       "type": "array[string]",
-      "description": "Specific patient names to include (Patient_1 through Patient_20)",
+      "description": "Specific patient file(s) to include (Patient_1.json ... Patient_20.json). If null, patients are sampled randomly from the pool. Patient files only exist for T1DM.ExtHovorka; with T1DM.IVP this option is silently ignored because the IVP model generates demographics parametrically. When set, body_weight_range, renal_function, and all parameters in the 'demographic_override' group are ignored — upstream loads every demographic field verbatim from the chosen Patient_*.json.",
       "default": null,
       "group": "cohort",
       "priority": "advanced",
-      "semantic_role": "cohort_config"
+      "semantic_role": "cohort_config",
+      "conflicts_with": [
+        "body_weight_range",
+        "renal_function",
+        "body_weight",
+        "basal_rate",
+        "height",
+        "total_daily_basal",
+        "carb_insulin_ratio",
+        "resting_heart_rate",
+        "correction_bolus",
+        "HbA1c",
+        "waist_size",
+        "baseline_daily_energy_intake",
+        "baseline_daily_energy_expenditure",
+        "baseline_daily_urinary_glucose_excretion"
+      ]
     },
     "renal_function": {
       "type": "int",
-      "description": "Renal function category (1=normal, 5=failure)",
+      "description": "Renal function category (1=normal, 5=failure). Drives the uniform range from which eGFR is sampled. Ignored when patient_names is set (preset path loads eGFR from the Patient file).",
       "default": 1,
       "range": [1, 5],
       "group": "cohort",
       "priority": "set_if_mentioned",
       "semantic_role": "patient_condition",
+      "ignored_when": {"patient_names": "not_null"},
       "agent_hint": "'normal kidney function' -> 1, 'mild kidney disease' -> 2, 'moderate' -> 3, 'severe' -> 4, 'kidney failure' -> 5."
     },
     "body_weight_range": {
       "type": "array[float]",
-      "description": "Body weight range [min, max] for virtual patients",
+      "description": "Body weight range [min, max] sampled uniformly for the virtual subject. Ignored when patient_names is set (preset path) OR when body_weight is set (scalar override takes precedence). Use body_weight=W for a single specific weight; use this range when sampling across a cohort-style weight distribution.",
       "default": [60, 80],
       "range": [30, 200],
       "unit": "kg",
       "group": "cohort",
       "priority": "set_if_mentioned",
       "semantic_role": "patient_demographic",
-      "agent_hint": "'normal weight' -> [60,80], 'obese patients' -> [90,130], 'children' -> [25,45]."
+      "ignored_when": {"patient_names": "not_null", "body_weight": "not_null"},
+      "agent_hint": "'normal weight' -> [60,80], 'obese patients' -> [90,130], 'children' -> [25,45]. Prefer body_weight=W if the narrative gives one specific weight."
+    },
+    "body_weight": {
+      "type": "float",
+      "description": "Body weight of the single virtual subject (scalar override of body_weight_range). If null, upstream samples uniformly from body_weight_range. Equivalent to body_weight_range=[W, W] under identical random_seed.",
+      "default": null,
+      "range": [30, 200],
+      "unit": "kg",
+      "group": "demographic_override",
+      "priority": "set_if_mentioned",
+      "semantic_role": "patient_demographic",
+      "ignored_when": {"patient_names": "not_null"},
+      "agent_hint": "Use when the narrative gives one specific weight (e.g. 'a 72 kg adult' -> 72). For distributional descriptions ('obese cohort'), use body_weight_range instead."
+    },
+    "basal_rate": {
+      "type": "float",
+      "description": "Basal insulin infusion rate for the single virtual subject. If null, upstream uses the value from the selected Patient_<N>.json (preset path) or the hard-coded fallback of 1.7 U/hr (random sampling path). Consumed by SAPT / HCL0 / StochasticOpenLoop controllers and by generate_basal_insulin.",
+      "default": null,
+      "range": [0.1, 5.0],
+      "unit": "U/hr",
+      "group": "demographic_override",
+      "priority": "set_if_mentioned",
+      "semantic_role": "patient_demographic",
+      "ignored_when": {"patient_names": "not_null"},
+      "agent_hint": "Set only if narrative specifies a basal rate explicitly, e.g., 'pump delivers 1.2 U/hr overnight' -> 1.2."
+    },
+    "height": {
+      "type": "float",
+      "description": "Subject height. Fallback when random sampling path is used: hard-coded 175 cm. Consumed by HCL0 MPC controller.",
+      "default": null,
+      "range": [100, 220],
+      "unit": "cm",
+      "group": "demographic_override",
+      "priority": "advanced",
+      "semantic_role": "patient_demographic",
+      "ignored_when": {"patient_names": "not_null"}
+    },
+    "total_daily_basal": {
+      "type": "float",
+      "description": "Aggregate demographic summary field. Fallback on random sampling path: 24 U.",
+      "default": null,
+      "range": [1, 100],
+      "unit": "U",
+      "group": "demographic_override",
+      "priority": "advanced",
+      "semantic_role": "patient_demographic",
+      "ignored_when": {"patient_names": "not_null"}
+    },
+    "carb_insulin_ratio": {
+      "type": "float",
+      "description": "Carbohydrate-to-insulin ratio (grams of carb per unit of rapid-acting insulin). Used by bolus calculation `bolus = carbs / CIR`. Fallback on random sampling path: 12.239.",
+      "default": null,
+      "range": [1, 50],
+      "unit": "g/U",
+      "group": "demographic_override",
+      "priority": "set_if_mentioned",
+      "semantic_role": "patient_demographic",
+      "ignored_when": {"patient_names": "not_null"},
+      "agent_hint": "'insulin-to-carb ratio 1:10' -> 10, '1:15' -> 15. Higher value = more insulin-sensitive."
+    },
+    "resting_heart_rate": {
+      "type": "float",
+      "description": "Resting heart rate. Fallback on random sampling path: 70 bpm. Used by the activity→heart-rate model (ExtHovorka only).",
+      "default": null,
+      "range": [40, 120],
+      "unit": "bpm",
+      "group": "demographic_override",
+      "priority": "advanced",
+      "semantic_role": "patient_demographic",
+      "ignored_when": {"patient_names": "not_null"}
+    },
+    "correction_bolus": {
+      "type": "float",
+      "description": "Insulin sensitivity factor (ISF) — mg/dL drop in BG per unit of insulin. Used by SAPT for correction dosing: `correction = (BG - target) / ISF`. Fallback on random sampling path: 25.0.",
+      "default": null,
+      "range": [10, 80],
+      "unit": "mg/dL per U",
+      "group": "demographic_override",
+      "priority": "set_if_mentioned",
+      "semantic_role": "patient_demographic",
+      "ignored_when": {"patient_names": "not_null"},
+      "agent_hint": "'1 unit drops BG by 50 mg/dL' -> 50. Higher value = more insulin-sensitive."
+    },
+    "HbA1c": {
+      "type": "float",
+      "description": "Glycated hemoglobin percentage. Fallback on random sampling path: 0.0 (upstream placeholder — not a real value). Consumed by HCL0 MPC controller.",
+      "default": null,
+      "range": [4.0, 15.0],
+      "unit": "%",
+      "group": "demographic_override",
+      "priority": "set_if_mentioned",
+      "semantic_role": "patient_demographic",
+      "ignored_when": {"patient_names": "not_null"},
+      "agent_hint": "'well-controlled diabetic' -> 6.5-7.0, 'uncontrolled' -> 9-12. Clinical diagnosis threshold for diabetes is 6.5%."
+    },
+    "waist_size": {
+      "type": "float",
+      "description": "Waist circumference. Fallback on random sampling path: 0.0 (upstream placeholder). Consumed by HCL0 MPC controller.",
+      "default": null,
+      "range": [50, 200],
+      "unit": "cm",
+      "group": "demographic_override",
+      "priority": "advanced",
+      "semantic_role": "patient_demographic",
+      "ignored_when": {"patient_names": "not_null"}
+    },
+    "baseline_daily_energy_intake": {
+      "type": "float",
+      "description": "Baseline daily energy intake (multiscale total_carb_range computation). Fallback on random sampling path: upstream NOMINAL_EI0 constant.",
+      "default": null,
+      "range": [1000, 5000],
+      "unit": "kcal/day",
+      "group": "demographic_override",
+      "priority": "advanced",
+      "semantic_role": "patient_demographic",
+      "ignored_when": {"patient_names": "not_null"}
+    },
+    "baseline_daily_energy_expenditure": {
+      "type": "float",
+      "description": "Baseline daily energy expenditure (energy balance). Fallback on random sampling path: upstream NOMINAL_EE0 constant. Note: upstream currently does not read this field in the main pipeline.",
+      "default": null,
+      "range": [1000, 5000],
+      "unit": "kcal/day",
+      "group": "demographic_override",
+      "priority": "advanced",
+      "semantic_role": "patient_demographic",
+      "ignored_when": {"patient_names": "not_null"}
+    },
+    "baseline_daily_urinary_glucose_excretion": {
+      "type": "float",
+      "description": "Baseline daily urinary glucose excretion (future SGLT2i modeling). Fallback on random sampling path: upstream NOMINAL_UGE0 constant.",
+      "default": null,
+      "range": [0, 100],
+      "unit": "g/day",
+      "group": "demographic_override",
+      "priority": "advanced",
+      "semantic_role": "patient_demographic",
+      "ignored_when": {"patient_names": "not_null"}
     },
     "breakfast_carb_range": {
       "type": "array[float]",
@@ -382,7 +552,7 @@
     },
     "sglt2i_dose_magnitude": {
       "type": "float",
-      "description": "SGLT2 inhibitor drug dose",
+      "description": "SGLT2 inhibitor drug dose. 0 disables the drug (the upstream scenario_default.json uses scalar 0 to mean 'off'). Note: upstream defines generate_sglt2i_events() but does not currently wire it into the main simulation pipeline, so non-zero values are stored on the scenario but do not (yet) affect simulated glucose.",
       "default": 0,
       "range": [0, 50],
       "unit": "mg",
@@ -406,13 +576,13 @@
     },
     "controller_name": {
       "type": "string",
-      "description": "Insulin delivery controller strategy",
+      "description": "Insulin delivery controller strategy. OpenLoop = fixed basal + carb-ratio bolus (works with both T1DM.ExtHovorka and T1DM.IVP). SAPT = sensor-augmented pump with rescue-carb logic (both models). HCL0 = vanilla MPC hybrid closed-loop (T1DM.ExtHovorka only, requires qpsolvers). StochasticOpenLoop = OpenLoop with Gaussian noise on basal/bolus (T1DM.ExtHovorka only).",
       "default": "OpenLoop",
       "options": ["OpenLoop", "SAPT", "HCL0", "StochasticOpenLoop"],
       "group": "controller",
       "priority": "set_if_mentioned",
       "semantic_role": "controller_config",
-      "agent_hint": "Map therapy type. 'insulin pump' or 'automated' -> HCL0, 'manual injections' -> OpenLoop, 'sensor-augmented' -> SAPT, 'variable adherence' -> StochasticOpenLoop."
+      "agent_hint": "Map therapy type. 'insulin pump' or 'automated' or 'hybrid closed-loop' -> HCL0 (ExtHovorka only), 'manual injections' / 'MDI' -> OpenLoop, 'sensor-augmented pump' -> SAPT, 'variable adherence' or 'noisy dosing' -> StochasticOpenLoop (ExtHovorka only). If the narrative targets T1DM.IVP, only OpenLoop or SAPT are valid."
     },
     "controller_parameters": {
       "type": "array",

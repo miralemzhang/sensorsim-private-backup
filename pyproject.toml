@@ -50,6 +50,8 @@ dependencies = [
     "torchmetrics>=1.9.0",
     "ubelt>=1.4.2",
     "protobuf>=5.29.6",
+    "pybullet>=3.2.7",
+    "wandb>=0.26.0",
 ]
 
 [[tool.uv.index]]

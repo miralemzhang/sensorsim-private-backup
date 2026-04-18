@@ -25,3 +25,6 @@ GPU_GUIDE.md
 
 # Generated outputs
 outputs/
+
+# Virtual Engine source code (temp storage for development)
+engine_source/

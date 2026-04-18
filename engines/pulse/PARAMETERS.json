@@ -48,11 +48,11 @@
       "type": "string",
       "description": "Pre-generated patient state file to initialize from",
       "default": "StandardMale@0s.json",
-      "options": ["StandardMale@0s.json", "StandardFemale@0s.json", "Bradycardic@0s.json", "DefaultMale@0s.json", "DefaultFemale@0s.json", "ExtremeMale@0s.json", "ExtremeFemale@0s.json", "Carol@0s.json", "Cynthia@0s.json", "Gus@0s.json", "Hassan@0s.json", "Jane@0s.json", "Jeff@0s.json", "Joel@0s.json", "Nathan@0s.json"],
+      "options": ["StandardMale@0s.json", "StandardFemale@0s.json", "DefaultMale@0s.json", "DefaultFemale@0s.json", "ExtremeMale@0s.json", "ExtremeFemale@0s.json", "Bradycardic@0s.json", "Tachycardic@0s.json", "Overweight@0s.json", "Underweight@0s.json", "Ventilated@0s.json", "Carol@0s.json", "Cynthia@0s.json", "Gus@0s.json", "Hassan@0s.json", "Jane@0s.json", "Jeff@0s.json", "Joel@0s.json", "Nathan@0s.json", "Rick@0s.json", "Soldier@0s.json"],
       "group": "initialization",
       "priority": "set_if_mentioned",
       "semantic_role": "patient_template",
-      "agent_hint": "Use StandardMale/StandardFemale for generic scenarios. Use Bradycardic for slow-heart scenarios. Use named patients (Carol, Gus, etc.) for demographic variety. If narrative describes specific demographics, set use_custom_patient=true instead."
+      "agent_hint": "Use StandardMale/StandardFemale for generic scenarios. Bradycardic / Tachycardic for slow / fast resting heart-rate baselines. Overweight / Underweight for body-composition extremes. Ventilated for a patient already on mechanical ventilation. ExtremeMale/Female for boundary-condition stress tests. Use named patients (Carol, Gus, Jane, Joel, Nathan, Rick, Hassan, Jeff, Cynthia, Soldier) for demographic variety. If the narrative specifies demographics or baseline vitals, set use_custom_patient=true instead — but note custom-patient stabilization adds ~stabilization_time_s seconds of compute."
     },
     "use_custom_patient": {
       "type": "bool",
@@ -85,7 +85,7 @@
     },
     "age": {
       "type": "float",
-      "description": "Patient age",
+      "description": "Patient age. Pulse's officially validated adult range is 18-65 years; values outside this range are accepted and computed but are not validated by Pulse's patient methodology.",
       "default": 44,
       "range": [1, 100],
       "unit": "years",
@@ -93,7 +93,7 @@
       "priority": "set_if_mentioned",
       "semantic_role": "patient_demographic",
       "depends_on": {"use_custom_patient": true},
-      "agent_hint": "Extract from narrative. If 'elderly' use 70-85, 'young adult' use 20-30, 'child' use 5-12, 'middle-aged' use 40-55."
+      "agent_hint": "Extract from narrative. If 'elderly' use 70-85, 'young adult' use 20-30, 'middle-aged' use 40-55. Note: 'child' / pediatric scenarios fall outside Pulse's validated 18-65 adult range and may yield non-physiological behavior."
     },
     "height_cm": {
       "type": "float",
@@ -169,16 +169,6 @@
       "default": 16,
       "range": [8, 20],
       "unit": "breaths/min",
-      "group": "patient",
-      "priority": "advanced",
-      "semantic_role": "patient_demographic",
-      "depends_on": {"use_custom_patient": true}
-    },
-    "blood_type": {
-      "type": "string",
-      "description": "Patient blood type",
-      "default": "A",
-      "options": ["A", "B", "AB", "O"],
       "group": "patient",
       "priority": "advanced",
       "semantic_role": "patient_demographic",
@@ -278,13 +268,13 @@
     },
     "conditions": {
       "type": "array[object]",
-      "description": "Pre-existing medical conditions to apply before simulation",
+      "description": "Pre-existing medical conditions to apply before simulation. Conditions are applied during initialization; only available when use_custom_patient=true (state files come pre-stabilized). Note: upstream Pulse exposes additional conditions (AcuteRespiratoryDistressSyndrome, ConsumeMeal, InitialEnvironmentalConditions) that this wrapper does not yet implement.",
       "default": [],
       "group": "conditions",
       "priority": "set_if_mentioned",
       "semantic_role": "pathology",
       "depends_on": {"use_custom_patient": true},
-      "agent_hint": "Map diseases mentioned in narrative to available condition types. Each condition has its own severity/parameter sub-schema.",
+      "agent_hint": "Map diseases mentioned in narrative to available condition types. Each entry must have a 'type'. Most conditions accept a generic 'severity' in [0,1] which the wrapper translates into the underlying Pulse field(s) (e.g. ChronicAnemia.reduction_factor, COPD.bronchitis_severity + bilateral emphysema severities, ChronicPericardialEffusion.accumulated_volume_mL = severity*1000, ChronicRenalStenosis.left_kidney_severity + right_kidney_severity, Pneumonia.left_lung_severity + right_lung_severity). ChronicVentricularSystolicDysfunction has no severity (binary). For ImpairedAlveolarExchange you may also pass impaired_fraction in [0,1].",
       "item_schema": {
         "type": {
           "type": "string",
@@ -293,23 +283,98 @@
         "severity": {
           "type": "float",
           "range": [0, 1],
-          "description": "Condition severity (0=none, 1=maximum)"
+          "description": "Condition severity (0=none, 1=maximum). Auto-mapped to the appropriate Pulse field per type. Ignored by ChronicVentricularSystolicDysfunction."
+        },
+        "impaired_fraction": {
+          "type": "float",
+          "range": [0, 1],
+          "description": "ImpairedAlveolarExchange only — fraction of alveoli impaired (optional, alternative/additional to severity)."
+        },
+        "comment": {
+          "type": "string",
+          "description": "Optional free-text annotation attached to the condition."
         }
       }
     },
     "timed_actions": {
       "type": "array[object]",
-      "description": "Dynamic interventions applied at specific times during simulation",
+      "description": "Dynamic interventions applied at specific times during simulation. Each entry needs 'time_s' and 'type' plus type-specific fields (see item_schema). Note: upstream Pulse supports many more actions (ConsciousRespiration, ConsumeNutrients, Urinate, Dyspnea, RespiratoryFatigue, SupplementalOxygen, Hemothorax, exacerbations, AnesthesiaMachine/MechanicalVentilator/BagValveMask/Inhaler equipment, ChangeEnvironmentalConditions, ThermalApplication, etc.) that this wrapper does not yet implement.",
       "default": [],
       "group": "actions",
       "priority": "set_if_mentioned",
       "semantic_role": "dynamic_events",
-      "agent_hint": "Map events/interventions described in narrative to timed actions. Think about the timeline: what happens when? Each action needs a time_s trigger point.",
+      "agent_hint": "Map events/interventions in the narrative onto timed actions. Each action needs a time_s trigger and a type, plus type-specific fields. Examples: {time_s:30,type:'Hemorrhage',compartment:'RightLeg',severity:0.6,hemorrhage_type:'External'}; {time_s:60,type:'Arrhythmia',rhythm:'CoarseVentricularFibrillation'}; {time_s:0,type:'Exercise',intensity:0.5}; {time_s:10,type:'SubstanceBolus',substance:'Epinephrine',dose_mL:1.0,concentration_mg_per_mL:1.0,admin_route:'Intravenous'}.",
       "item_schema": {
-        "time_s": {"type": "float", "description": "When to trigger (seconds from start)"},
+        "time_s": {"type": "float", "description": "When to trigger (seconds from simulation start)."},
         "type": {
           "type": "string",
           "options": ["Hemorrhage", "Arrhythmia", "Exercise", "AirwayObstruction", "Bronchoconstriction", "TensionPneumothorax", "AcuteStress", "SubstanceBolus", "SubstanceInfusion", "SubstanceCompoundInfusion", "AsthmaAttack", "BrainInjury", "NeedleDecompression", "Intubation", "PericardialEffusion", "ChestCompression"]
+        },
+        "comment": {"type": "string", "description": "Optional annotation attached to any action."},
+        "_per_type_fields": {
+          "Hemorrhage": {
+            "compartment": {"type": "string", "options": ["Aorta", "Brain", "Muscle", "LargeIntestine", "LeftArm", "LeftKidney", "LeftLeg", "Liver", "RightArm", "RightKidney", "RightLeg", "Skin", "SmallIntestine", "Splanchnic", "Spleen", "VenaCava"], "default": "RightLeg"},
+            "severity": {"type": "float", "range": [0, 1], "default": 0.5, "description": "Bleed severity. Mutually exclusive with flow_rate_mL_per_min — if flow_rate is set, severity is ignored."},
+            "flow_rate_mL_per_min": {"type": "float", "description": "Explicit bleed rate; overrides severity when provided."},
+            "hemorrhage_type": {"type": "string", "options": ["External", "Internal"], "default": "External"}
+          },
+          "Arrhythmia": {
+            "rhythm": {"type": "string", "options": ["NormalSinus", "SinusBradycardia", "SinusTachycardia", "SinusPulselessElectricalActivity", "Asystole", "CoarseVentricularFibrillation", "FineVentricularFibrillation", "PulselessVentricularTachycardia", "StableVentricularTachycardia", "UnstableVentricularTachycardia"], "default": "NormalSinus"}
+          },
+          "Exercise": {
+            "intensity": {"type": "float", "range": [0, 1], "default": 0.5, "description": "Exercise intensity (0=rest, 1=maximal effort)."}
+          },
+          "AirwayObstruction": {
+            "severity": {"type": "float", "range": [0, 1], "default": 0.5}
+          },
+          "Bronchoconstriction": {
+            "severity": {"type": "float", "range": [0, 1], "default": 0.5}
+          },
+          "TensionPneumothorax": {
+            "side": {"type": "string", "options": ["Left", "Right"], "default": "Left"},
+            "pneumothorax_type": {"type": "string", "options": ["Open", "Closed"], "default": "Closed"},
+            "severity": {"type": "float", "range": [0, 1], "default": 0.5}
+          },
+          "AcuteStress": {
+            "severity": {"type": "float", "range": [0, 1], "default": 0.5}
+          },
+          "AsthmaAttack": {
+            "severity": {"type": "float", "range": [0, 1], "default": 0.5}
+          },
+          "BrainInjury": {
+            "severity": {"type": "float", "range": [0, 1], "default": 0.5},
+            "injury_type": {"type": "string", "options": ["Diffuse", "LeftFocal", "RightFocal"], "default": "Diffuse"}
+          },
+          "SubstanceBolus": {
+            "substance": {"type": "string", "options": ["Epinephrine", "Norepinephrine", "Morphine", "Fentanyl", "Ketamine", "Midazolam", "Propofol", "Rocuronium", "Succinylcholine", "Albuterol", "Furosemide", "Vasopressin", "Pralidoxime", "TranexamicAcid", "Naloxone", "Atropine", "Dopamine", "Dobutamine"], "default": "Epinephrine"},
+            "dose_mL": {"type": "float", "default": 1.0, "unit": "mL"},
+            "concentration_mg_per_mL": {"type": "float", "default": 1.0, "unit": "mg/mL"},
+            "admin_route": {"type": "string", "options": ["Intravenous", "Epidural", "Intraosseous", "Intraarterial", "Intracardiac", "Intracerebral", "Intracerebroventricular", "Intradermal", "Intramuscular", "Subcutaneous"], "default": "Intravenous"}
+          },
+          "SubstanceInfusion": {
+            "substance": {"type": "string", "description": "Drug name (see SubstanceBolus.substance for the supported list).", "default": "Saline"},
+            "concentration_mg_per_mL": {"type": "float", "default": 0.0, "unit": "mg/mL"},
+            "rate_mL_per_min": {"type": "float", "default": 100.0, "unit": "mL/min"}
+          },
+          "SubstanceCompoundInfusion": {
+            "compound": {"type": "string", "options": ["Saline", "Blood", "RingersLactate", "Antibiotic", "PlasmaExpander"], "default": "Saline"},
+            "bag_volume_mL": {"type": "float", "default": 500.0, "unit": "mL"},
+            "rate_mL_per_min": {"type": "float", "default": 100.0, "unit": "mL/min"}
+          },
+          "NeedleDecompression": {
+            "side": {"type": "string", "options": ["Left", "Right"], "default": "Left"},
+            "state_on": {"type": "bool", "default": true, "description": "True = activate decompression, False = deactivate."}
+          },
+          "Intubation": {
+            "intubation_type": {"type": "string", "options": ["Tracheal", "Esophageal", "RightMainstem", "LeftMainstem"], "default": "Tracheal"}
+          },
+          "PericardialEffusion": {
+            "effusion_rate_mL_per_min": {"type": "float", "default": 10.0, "unit": "mL/min"}
+          },
+          "ChestCompression": {
+            "depth_cm": {"type": "float", "default": 5.0, "unit": "cm", "description": "Compression depth (AHA recommends ~5 cm for adults)."},
+            "compression_period_s": {"type": "float", "default": 0.5, "unit": "s", "description": "Period of one compression cycle (~0.5 s ⇒ 120/min rate)."}
+          }
         }
       }
     },

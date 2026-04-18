@@ -29,13 +29,13 @@ agents:
   simulator:
     workspace: agents/simulator/workspace
     temperature: 0.4          # slightly higher for narrative creativity
-    max_tool_iterations: 20
+    max_tool_iterations: 5
 
   # ── Post-processor agent overrides ────────────────────────────────
   post_processor:
     workspace: agents/post_processor/workspace
     temperature: 0.3
-    max_tool_iterations: 20
+    max_tool_iterations: 5
     reasoning_effort: medium
 
 # ── LLM providers ──────────────────────────────────────────────────

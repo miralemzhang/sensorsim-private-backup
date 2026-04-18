@@ -24,6 +24,7 @@ from .registry import (
 from . import neuromotion  # noqa: F401
 from . import pulse  # noqa: F401
 from . import mgipsim  # noqa: F401
+from . import wimusim  # noqa: F401
 
 __all__ = [
     "BaseEngine",

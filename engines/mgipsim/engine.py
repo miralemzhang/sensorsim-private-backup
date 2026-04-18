@@ -4,8 +4,6 @@ import os
 import sys
 import argparse
 import warnings
-import tempfile
-import pickle
 from typing import Any
 from pathlib import Path
 
@@ -28,6 +26,23 @@ _SCENARIO_INPUT_GEN_PARAMS = {
     "pm_snack_time_range": [900, 1020],
     "total_carb_range": [260, 400],
     "sglt2i_dose_time_range": [360, 540],
+}
+
+# PARAMETERS.json param name -> scenario.patient.demographic_info attribute name.
+# Applied after upstream generate_virtual_subjects_main populates demographic_info.
+_DEMOGRAPHIC_OVERRIDE_FIELDS = {
+    "body_weight": "body_weight",
+    "basal_rate": "basal",
+    "height": "height",
+    "total_daily_basal": "total_daily_basal",
+    "carb_insulin_ratio": "carb_insulin_ratio",
+    "resting_heart_rate": "resting_heart_rate",
+    "correction_bolus": "correction_bolus",
+    "HbA1c": "HbA1c",
+    "waist_size": "waist_size",
+    "baseline_daily_energy_intake": "baseline_daily_energy_intake",
+    "baseline_daily_energy_expenditure": "baseline_daily_energy_expenditure",
+    "baseline_daily_urinary_glucose_excretion": "baseline_daily_urinary_glucose_excretion",
 }
 
 
@@ -127,6 +142,30 @@ def _apply_scenario_overrides(scenario_instance, params: dict[str, Any]):
         scenario_instance.settings.solver_name = params["solver_name"]
 
 
+def _apply_demographic_overrides(scenario_instance, params: dict[str, Any]) -> None:
+    """Override per-subject demographic_info fields after upstream generates them.
+
+    Every field in demographic_info is a list of length = number_of_subjects.
+    This engine hardcodes n_subjects=1, so we wrap scalar overrides into a
+    single-element list before assignment.
+
+    Skipped entirely when patient_names is set — upstream already loaded
+    the full demographic from the Patient_*.json file, and we respect that.
+    """
+    # Respect the preset-patient path: a non-empty patient_names means the
+    # user chose preset demographics, so all overrides (including body_weight)
+    # must be ignored.
+    if params.get("patient_names"):
+        return
+
+    dem = scenario_instance.patient.demographic_info
+    for param_name, attr_name in _DEMOGRAPHIC_OVERRIDE_FIELDS.items():
+        value = params.get(param_name)
+        if value is None:
+            continue
+        setattr(dem, attr_name, [float(value)])
+
+
 @EngineRegistry.register
 class MGIPSimEngine(BaseEngine):
     """MGIPSim glucose-insulin metabolism simulation engine."""
@@ -166,10 +205,11 @@ class MGIPSimEngine(BaseEngine):
         # Build argparse namespace
         args = _build_args_namespace(params)
 
-        # Use a temporary directory for intermediate results so that
-        # SimulationResults/ does not accumulate stale folders.
-        tmp_results_dir = tempfile.mkdtemp(prefix="mgipsim_")
-        _, _, _, results_folder_path = simulation_folder.create_simulation_results_folder(tmp_results_dir)
+        # Upstream's `generate_virtual_subjects_main` calls
+        # `get_most_recent_folder_in_directory(results_path)` on the hardcoded
+        # SimulationResults/ path, so the run folder MUST be created there (not
+        # in a tempdir). We clean up just the one folder we created at the end.
+        _, _, _, results_folder_path = simulation_folder.create_simulation_results_folder(results_path)
 
         # Load settings
         settings_file = simulation_folder.load_settings_file(args, results_folder_path)
@@ -184,6 +224,13 @@ class MGIPSimEngine(BaseEngine):
         settings_file = generate_virtual_subjects_main(
             scenario_instance=settings_file, args=args, results_folder_path=results_folder_path
         )
+
+        # Apply per-subject demographic overrides. Must run after upstream fills
+        # demographic_info (in generate_virtual_subjects_main) and before
+        # generate_inputs_main consumes basal / carb_insulin_ratio to build the
+        # insulin event streams.
+        _apply_demographic_overrides(settings_file, params)
+
         activity_args_to_scenario(settings_file, args)
         settings_file = generate_inputs_main(
             scenario_instance=settings_file, args=args, results_folder_path=results_folder_path
@@ -263,9 +310,11 @@ class MGIPSimEngine(BaseEngine):
             engine_version=self.version,
         )
 
-        # Clean up temporary results directory
+        # Clean up the per-run results folder so SimulationResults/ does not
+        # accumulate stale output. The parent SimulationResults/ is kept because
+        # upstream expects it to exist.
         import shutil
-        shutil.rmtree(tmp_results_dir, ignore_errors=True)
+        shutil.rmtree(results_folder_path, ignore_errors=True)
 
         return result
 
