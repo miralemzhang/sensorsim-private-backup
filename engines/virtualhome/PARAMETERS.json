@@ -1,0 +1,124 @@
+{
+  "engine": "virtualhome",
+  "version": "0.1.0",
+  "modality": "household_activity",
+  "description": "VirtualHome evolving_graph (no Unity) + ambient-sensor sensorization",
+  "modality_description": "Generates time-stamped smart-home sensor traces (PIR motion / door-contact / appliance on-off) by executing a household-activity script in VirtualHome's symbolic environment graph. The agent should describe a realistic activity sequence in the narrative, then translate it into a script of [VERB] <object> (id) lines.",
+
+  "routing_hints": {
+    "keywords": [
+      "smart home", "ambient sensor", "PIR", "motion sensor", "CASAS",
+      "ADL", "activity of daily living", "household activity",
+      "door sensor", "contact sensor", "appliance", "elder care",
+      "ambient assisted living", "AAL", "kitchen activity", "morning routine"
+    ],
+    "signal_types": ["motion", "contact", "appliance", "binary_event"],
+    "patient_context": ["elderly", "living alone", "ADL monitoring", "smart home", "ambient"]
+  },
+
+  "parameters": {
+    "scene": {
+      "type": "string",
+      "description": "Built-in scene preset that defines the rooms and instrumented objects of the home.",
+      "default": "apartment",
+      "options": ["apartment"],
+      "group": "environment",
+      "priority": "always_set",
+      "semantic_role": "environment_preset",
+      "agent_hint": "Only 'apartment' is shipped (kitchen / livingroom / bedroom / bathroom + a character). Pass null + a custom_graph dict for advanced use."
+    },
+    "custom_graph": {
+      "type": "object",
+      "description": "Optional graph_dict ({nodes, edges}) overriding the scene preset. Only set this if you need rooms or objects beyond the default apartment.",
+      "default": null,
+      "group": "environment",
+      "priority": "advanced",
+      "semantic_role": "environment_override"
+    },
+    "script": {
+      "type": "array[string]",
+      "description": "Sequence of VirtualHome action lines to execute, in narrative order.",
+      "default": [],
+      "group": "activity",
+      "priority": "always_set",
+      "semantic_role": "activity_program",
+      "agent_hint": "Each line is '[VERB] <object> (id)'. Verbs: WALK, RUN, OPEN, CLOSE, SWITCHON, SWITCHOFF, GRAB, PUTBACK, PUTIN, SIT, STANDUP, FIND, DRINK, EAT, READ, LOOKAT, TOUCH, SLEEP, WAKEUP. The (id) is the per-class instance number (use (1) for the first one in the scene). \n\nIMPORTANT: VirtualHome requires the character to be CLOSE to an object before any non-WALK action on it. The pattern is always: [WALK] <obj> (1) immediately followed by [OPEN]/[GRAB]/[SWITCHON] <obj> (1). Walking to a room name (e.g. WALK <kitchen>) only enters the room -- it does NOT make you close to anything inside. Always WALK to the specific target object first.\n\nDefault apartment scene objects: rooms = kitchen, livingroom, bedroom, bathroom; openables = fridge, cabinet, closet, microwave, oven, dishwasher, door, front_door; switchables = kettle, stove, faucet, tv, computer, lamp, light; grabbables = milk, cup, book.\n\nExample 'makes morning coffee' translation: [WALK] <fridge> (1), [OPEN] <fridge> (1), [GRAB] <milk> (1), [CLOSE] <fridge> (1), [WALK] <kettle> (1), [SWITCHON] <kettle> (1), [WALK] <cup> (1), [GRAB] <cup> (1)."
+    },
+    "enabled_sensor_types": {
+      "type": "array[string]",
+      "description": "Which sensor families to emit.",
+      "default": ["motion", "door", "device"],
+      "options": ["motion", "door", "device"],
+      "group": "sensors",
+      "priority": "set_if_mentioned",
+      "semantic_role": "sensor_selection",
+      "agent_hint": "Drop 'motion' for door+appliance-only logs (typical low-cost smart-home setup), or restrict to 'motion' for PIR-only ADL studies."
+    },
+    "instrumented_rooms": {
+      "type": "array[string]",
+      "description": "Optional whitelist of rooms that have sensors installed. Empty list = all rooms (default).",
+      "default": [],
+      "group": "sensors",
+      "priority": "set_if_mentioned",
+      "semantic_role": "sensor_placement"
+    },
+    "instrumented_objects": {
+      "type": "array[string]",
+      "description": "Optional whitelist of objects (by class_name) that have door/appliance sensors. Empty list = all instrumentable objects.",
+      "default": [],
+      "group": "sensors",
+      "priority": "set_if_mentioned",
+      "semantic_role": "sensor_placement"
+    },
+    "verb_durations": {
+      "type": "object",
+      "description": "Per-verb duration overrides in seconds (lowercased verb -> seconds). Defaults: walk=5, open/close=1.5, grab=2, switchon/off=0.5, drink=4, eat=60, read=120, sleep=600.",
+      "default": {},
+      "group": "timing",
+      "priority": "set_if_mentioned",
+      "semantic_role": "action_timing",
+      "agent_hint": "Use to stretch the timeline for slow elderly users (e.g. {walk: 12, open: 3}) or compress for fast routines."
+    },
+    "pir_cooldown_sec": {
+      "type": "float",
+      "description": "Minimum time of no motion before PIR can re-trigger ON in the same room.",
+      "default": 15.0,
+      "range": [0.0, 600.0],
+      "unit": "seconds",
+      "group": "sensors",
+      "priority": "advanced",
+      "semantic_role": "sensor_dynamics"
+    },
+    "pir_off_delay_sec": {
+      "type": "float",
+      "description": "Delay between last detected motion in a room and the PIR OFF event.",
+      "default": 30.0,
+      "range": [0.0, 600.0],
+      "unit": "seconds",
+      "group": "sensors",
+      "priority": "advanced",
+      "semantic_role": "sensor_dynamics"
+    },
+    "signal_sample_hz": {
+      "type": "float",
+      "description": "Sample rate for the binary signal grid in the output.",
+      "default": 1.0,
+      "range": [0.1, 50.0],
+      "unit": "Hz",
+      "group": "output",
+      "priority": "set_if_mentioned",
+      "semantic_role": "signal_config",
+      "agent_hint": "1 Hz matches typical smart-home dataset granularity (CASAS). Raise to 10 Hz for sub-second analyses."
+    },
+    "total_duration_s": {
+      "type": "float",
+      "description": "Optional cap on the total simulated duration (seconds). If null, uses the natural sum of action durations plus a tail for trailing PIR OFF events.",
+      "default": null,
+      "range": [1.0, 86400.0],
+      "unit": "seconds",
+      "group": "output",
+      "priority": "set_if_mentioned",
+      "semantic_role": "duration"
+    }
+  }
+}

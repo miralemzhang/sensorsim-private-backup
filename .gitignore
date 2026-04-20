@@ -25,6 +25,12 @@ GPU_GUIDE.md
 
 # Generated outputs
 outputs/
+simulated_result/
+
+# Agent runtime state (per-run sessions, generated param history, post-processor memory)
+agents/*/workspace/sessions/
+agents/simulator/workspace/param_history/
+agents/post_processor/workspace/memory/
 
 # Virtual Engine source code (temp storage for development)
 engine_source/

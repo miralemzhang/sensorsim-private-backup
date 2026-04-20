@@ -50,6 +50,10 @@ _MODALITY_TO_ENGINE = {
     "vitals": "pulse",
     "heart": "pulse",
     "cardiac": "pulse",
+    "household_activity": "virtualhome",
+    "smart_home": "virtualhome",
+    "ambient": "virtualhome",
+    "adl": "virtualhome",
 }
 
 # Map channel names to engines

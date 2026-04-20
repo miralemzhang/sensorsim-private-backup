@@ -220,6 +220,10 @@ async def run_pipeline() -> int:
 
     sim_config = root_config.for_agent("simulator")
     sim_agent = SimulatorAgent(sim_config)
+    # config.yaml caps max_tool_iterations at 5, which is too few for the
+    # 8-step workflow (load_history -> read_schema -> [research] -> narrative
+    # -> params -> reflect -> run -> save_record). Bump for this demo only.
+    sim_agent.max_iterations = max(sim_agent.max_iterations, 20)
 
     user_query = (
         "Please simulate a realistic 24-hour CGM trace for Patient A from the Shanghai "
@@ -279,6 +283,7 @@ async def run_pipeline() -> int:
 
     pp_config = root_config.for_agent("post_processor")
     pp_agent = PostProcessorAgent(pp_config)
+    pp_agent.max_iterations = max(pp_agent.max_iterations, 20)
 
     try:
         proc_result = await pp_agent.process(

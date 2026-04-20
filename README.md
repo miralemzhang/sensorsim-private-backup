@@ -1,21 +1,24 @@
 # SensorSim
 
-LLM-driven physiological sensor data simulation framework. Two collaborative agents generate and refine realistic biomedical signals across three modalities — CGM (continuous glucose monitoring), EMG (electromyography), and multi-channel vital signs (ECG, HR, BP, SpO2, respiration, temperature).
+LLM-driven sensor-data simulation framework. Two collaborative agents generate and refine realistic signals across biomedical modalities — CGM (continuous glucose monitoring), EMG (electromyography), multi-channel vital signs, wearable IMU — and an ambient-sensing modality (household activity / smart-home sensor traces).
 
 ## Architecture
 
 ```
 SensorSim/
-├── config.yaml              # Unified configuration (model, providers, per-agent overrides)
-├── demo_cgm_pipeline.py     # End-to-end demo: simulator -> post-processor -> visualisation
-├── engines/                 # Simulation engines
-│   ├── mgipsim/             #   CGM — T1DM glucose-insulin metabolism (py-mgipsim)
-│   ├── neuromotion/         #   EMG — HD-sEMG from musculoskeletal model + BioMime GAN
-│   └── pulse/               #   Vitals — Pulse Physiology Engine (8-channel cardiovascular)
+├── config.yaml                     # Unified configuration (model, providers, per-agent overrides)
+├── demo_cgm_pipeline.py            # End-to-end CGM demo: simulator -> post-processor -> viz
+├── demo_household_pipeline.py      # End-to-end household-activity demo: narrative -> script -> sensors
+├── engines/                        # Simulation engines
+│   ├── mgipsim/                    #   CGM — T1DM glucose-insulin metabolism (py-mgipsim)
+│   ├── neuromotion/                #   EMG — HD-sEMG from musculoskeletal model + BioMime GAN
+│   ├── pulse/                      #   Vitals — Pulse Physiology Engine (8-channel cardiovascular)
+│   ├── wimusim/                    #   IMU — wearable accel/gyro via WIMUSim B/D/P/H/E pipeline
+│   └── virtualhome/                #   Household activity — VirtualHome evolving_graph + ambient-sensor layer
 ├── agents/
-│   ├── simulator/           # Agent 1: narrative + parameter generation + engine invocation
-│   └── post_processor/      # Agent 2: realism enhancement (noise, drift, artifacts, dynamics)
-└── outputs/                 # Demo output directory
+│   ├── simulator/                  # Agent 1: narrative + parameter generation + engine invocation
+│   └── post_processor/             # Agent 2: realism enhancement (noise, drift, artifacts, dynamics)
+└── outputs/                        # Demo output directory
 ```
 
 ## Engines
@@ -27,6 +30,8 @@ Each engine lives under `engines/` with a `PARAMETERS.json` schema and a unified
 | **mgipsim** | CGM | `blood_glucose` + insulin/meal/exercise states | py-mgipsim (Extended Hovorka T1DM model) |
 | **neuromotion** | EMG | `emg_rms`, `emg_center`, per-row SD signals (10x32 grid) | MSK model + motoneuron pool + BioMime GAN |
 | **pulse** | Vital signs | `ecg_lead3`, `heart_rate`, `systolic_bp`, `diastolic_bp`, `spo2`, `respiration_rate`, `tidal_volume`, `core_temperature` | Pulse Physiology Engine (C++) |
+| **wimusim** | IMU | per-IMU 3-axis `acc` / `gyro` (REALDISP topology) | WIMUSim B/D/P/H/E parameterization |
+| **virtualhome** | Household activity | Binary smart-home sensors: PIR motion (`M_<room>`), door/contact (`D_<obj>_<room>`), appliance on/off (`A_<obj>_<room>`) | VirtualHome `evolving_graph` symbolic simulator + sensorization layer |
 
 All engines are invoked uniformly via:
 
