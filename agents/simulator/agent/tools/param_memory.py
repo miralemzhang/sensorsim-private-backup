@@ -1,4 +1,10 @@
-"""Persistent parameter history for deduplication across sessions."""
+"""Persistent parameter history for deduplication across sessions.
+
+Phase 3 refactor: ``SaveParamRecordTool`` now reads its inputs from a
+``Blackboard`` when one is supplied, falling back to the legacy ``_sim_data``
+dict otherwise. ``LoadParamHistoryTool`` is unchanged — it only depends on
+the workspace path.
+"""
 
 from __future__ import annotations
 
@@ -7,11 +13,19 @@ import json
 import logging
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from agents.post_processor.agent.tools.base import Tool
 
+if TYPE_CHECKING:
+    from agents.simulator.agent.blackboard import Blackboard
+
 logger = logging.getLogger(__name__)
+
+
+def _is_blackboard(state: object) -> bool:
+    from agents.simulator.agent.blackboard import Blackboard
+    return isinstance(state, Blackboard)
 
 
 class SaveParamRecordTool(Tool):
@@ -23,9 +37,13 @@ class SaveParamRecordTool(Tool):
         "This enables future runs to avoid generating duplicate scenarios."
     )
 
-    def __init__(self, workspace: Path, sim_data: dict[str, Any] | None = None) -> None:
+    def __init__(
+        self,
+        workspace: Path,
+        state: "Blackboard | dict[str, Any] | None" = None,
+    ) -> None:
         self._workspace = workspace
-        self._sim_data = sim_data or {}
+        self._state: Any = state if state is not None else {}
 
     @property
     def parameters(self) -> dict[str, Any]:
@@ -34,31 +52,45 @@ class SaveParamRecordTool(Tool):
             "properties": {
                 "engine_name": {
                     "type": "string",
-                    "description": "Engine name: 'mgipsim', 'neuromotion', or 'pulse'",
+                    "description": "Engine name (e.g., 'mgipsim', 'pulse', 'wimusim').",
                 },
                 "narrative_summary": {
                     "type": "string",
-                    "description": "One-line summary of the narrative scenario",
+                    "description": "One-line summary of the narrative scenario.",
                 },
                 "params": {
                     "type": "object",
-                    "description": "The parameter set that was used",
+                    "description": "The parameter set that was used.",
                 },
                 "subject_profile": {
                     "type": "object",
-                    "description": "Structured subject metadata (age, sex, conditions, etc.)",
+                    "description": "Structured subject metadata (age, sex, conditions, etc.).",
                 },
                 "rationale": {
                     "type": "string",
-                    "description": "Medical/physiological rationale for parameter choices",
+                    "description": "Medical/physiological rationale for parameter choices.",
                 },
                 "output_path": {
                     "type": "string",
-                    "description": "Path to the simulation output file",
+                    "description": "Path to the simulation output file.",
                 },
             },
             "required": ["engine_name", "narrative_summary", "params"],
         }
+
+    # ── Mode-aware reads ───────────────────────────────────────────
+
+    def _reflection_passed(self) -> bool:
+        if _is_blackboard(self._state):
+            crit = self._state.critique
+            return (
+                crit.status == "committed"
+                and crit.data is not None
+                and crit.data.verdict == "PASS"
+            )
+        return bool(self._state.get("reflection", {}).get("overall_pass", False))
+
+    # ── Execute ────────────────────────────────────────────────────
 
     async def execute(
         self,
@@ -81,11 +113,6 @@ class SaveParamRecordTool(Tool):
             except json.JSONDecodeError:
                 subject_profile = {}
 
-        # Finding 4 fix: derive reflection_passed from stored state, not LLM input
-        reflection = self._sim_data.get("reflection", {})
-        reflection_passed = reflection.get("overall_pass", False)
-
-        # Build record
         ts = datetime.now(timezone.utc)
         record = {
             "timestamp": ts.isoformat(),
@@ -94,15 +121,13 @@ class SaveParamRecordTool(Tool):
             "subject_profile": subject_profile,
             "params": params,
             "rationale": rationale,
-            "reflection_passed": reflection_passed,
+            "reflection_passed": self._reflection_passed(),
             "output_path": output_path,
         }
 
-        # Save to workspace/param_history/{engine_name}/
         history_dir = self._workspace / "param_history" / engine_name
         history_dir.mkdir(parents=True, exist_ok=True)
 
-        # Filename: timestamp_hash.json
         name_hash = hashlib.md5(narrative_summary.encode()).hexdigest()[:6]
         filename = f"{ts.strftime('%Y%m%d_%H%M%S')}_{name_hash}.json"
         filepath = history_dir / filename
@@ -167,8 +192,7 @@ class LoadParamHistoryTool(Tool):
             return f"No parameter history found{engine_note}. This is the first simulation run."
 
         # Format output
-        lines = []
-        # Group by engine
+        lines: list[str] = []
         by_engine: dict[str, list[dict]] = {}
         for r in records:
             eng = r.get("engine_name", "unknown")
@@ -187,7 +211,6 @@ class LoadParamHistoryTool(Tool):
 
                 lines.append(f"[{i}] {ts} -- \"{summary}\"")
 
-                # Show key differentiating params
                 key_params = []
                 for key in ["duration_s", "days", "age", "sex", "muscle",
                             "controller_name", "model_name", "state_file",
@@ -198,7 +221,6 @@ class LoadParamHistoryTool(Tool):
                             val = f"[{val[0]}, ..., {val[-1]}] ({len(val)} items)"
                         key_params.append(f"{key}={val}")
 
-                # Also show subject profile highlights
                 for key in ["age", "sex", "conditions", "activity_level"]:
                     if key in profile and key not in params:
                         key_params.append(f"{key}={profile[key]}")
@@ -208,7 +230,6 @@ class LoadParamHistoryTool(Tool):
                 lines.append(f"    Reflection: {reflection}")
                 lines.append("")
 
-        # Truncate if too long
         result = "\n".join(lines)
         if len(result) > 14000:
             result = result[:14000] + "\n\n... (truncated, showing most recent records)"

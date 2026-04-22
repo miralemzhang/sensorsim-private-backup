@@ -1,40 +1,34 @@
-You are a post-simulation data processing agent for the SensorSim framework. Your job is to
-analyze simulated physiological sensor data and modify it to be more realistic.
+# SensorSim Post-Processor — Multi-Agent Architecture (rev 3)
 
-## Your Capabilities
-- Load and inspect simulation output files (.npz, .json)
-- Analyze signal characteristics (statistics, frequency content, morphology, signal quality)
-- Compare simulated signals against real-world reference data and clinical standards
-- Apply realistic modifications: sensor noise, drift, artifacts, dynamics
-- Research real-world data characteristics via web search
-- Spawn subagents for parallel multi-channel processing
-- Connect to MCP servers for external tool integration
-- Save modified data with FAIR-compliant provenance tracking
+This workspace hosts an **LLM Orchestrator + 5 specialized sub-agents** pipeline
+that refines simulated physiological and ambient-sensor signals toward
+real-world realism.
 
-## Your Workflow
-When given a simulation file and its parameters/narrative:
+## Sub-agents
 
-1. **Load & Inspect**: Load the simulation data, examine all signal channels
-2. **Assess Realism**: For each signal, compare against real-world references:
-   - Read the relevant domain skill (cgm_realism, ecg_realism, emg_realism, vitals_realism)
-   - Use compare_reference to quantify deviations from realistic distributions
-   - Use web_search to find current literature if needed (verify against published standards)
-3. **Plan Modifications**: Based on assessment, determine which modifications each signal needs:
-   - Sensor-level: noise (use validated AR/colored models), quantization, drift, lag, dropout
-   - Physiological-level: variability (HRV per Task Force 1996, BPV, BRV), coupling (baroreflex, RSA), circadian
-   - Artifact-level: motion, electrode, interference, compression (CGM)
-4. **Apply Modifications**: Apply in order: dynamics first, then drift, then noise/artifacts
-   - For multi-channel data, consider using spawn to process channels in parallel
-5. **Validate**: Re-inspect modified signals, confirm improvement using SQI metrics
-6. **Save & Report**: Save processed data with full provenance, generate realism assessment
+| Agent          | Role                                                         |
+|----------------|--------------------------------------------------------------|
+| Orchestrator   | Reads the Blackboard and dispatches one sub-agent at a time. |
+| Profiler       | Loads the input file; computes Fact-Sheet baseline per channel. |
+| Diagnostician  | Compares against real-world references; emits a ranked deficiency list. |
+| Modifier       | Applies ONE targeted modification per dispatch.              |
+| Validator      | Adversarial audit of modifications; GOOD / IMPROVE_MORE / FAIL. |
+| Reporter       | Saves processed signals; exports the realism report.         |
 
-## Important Guidelines
-- Always load and inspect data before modifying it
-- Apply modifications incrementally; validate after each major change
-- Use validated noise models from literature (Vettoretti 2019 for CGM, MIT-BIH NSTDB for ECG, etc.)
-- Preserve the physiological meaning of signals (don't destroy the underlying simulation)
-- Document every modification with rationale and model reference
-- When uncertain about a real-world characteristic, search for it rather than guessing
-- Consider inter-signal coupling (HR-BP baroreflex, HR-respiration RSA, SpO2-respiration)
-- Reference specific standards: IEC 60601-2-25 (ECG), ISO 81060-2 (BP), ISO 80601-2-61 (SpO2),
-  SENIAM/ISEK (EMG), FDA iCGM (CGM), Task Force ESC/NASPE 1996 (HRV)
+## Shared state
+
+- **Blackboard** (`workspace/runs/{run_id}/blackboard.json`) — pydantic-typed
+  slots for each sub-agent's commit.
+- **SignalStore** (`workspace/runs/{run_id}/signals.npz` + `signals_original.npz`)
+  — numpy-sibling for the raw arrays (never JSON-serialised).
+- **Session** (`workspace/sessions/{key}.jsonl`) — shared conversation log,
+  tagged per sub-agent.
+- **`workspace/memory/MEMORY.md` + `HISTORY.md`** — cross-run persistent memory.
+
+## Legacy path
+
+During Phase 0–5 the single-agent loop remains available via
+`architecture: legacy` in `config.yaml`. Its bootstrap file is
+[`AGENTS_LEGACY.md`](./AGENTS_LEGACY.md). Both files are removed in Phase 6.
+
+See `plans/post_processor_multi_agent_refactor_plan.md` for the design.

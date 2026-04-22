@@ -1,0 +1,309 @@
+"""Shared run state for the post-processor multi-agent architecture.
+
+A ``Blackboard`` is created once per ``process()`` call. Every sub-agent
+reads and writes typed slots through the commit API (replace or append),
+and its state is persisted atomically after every commit to
+``{run_dir}/blackboard.json``.
+
+Numpy payloads live in a sibling ``SignalStore`` (see ``signal_store.py``)
+because pydantic/JSON does not serialise ndarrays cleanly; the Blackboard
+only carries Fact-Sheet numeric summaries in ``DataProfile.signals_summary``.
+
+Budget counters (per-tool and per-sub-agent) live on the Blackboard so they
+survive across dispatches within the same run.
+"""
+
+from __future__ import annotations
+
+import json
+import uuid
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Callable, Generic, Literal, TypeVar
+
+from pydantic import BaseModel, ConfigDict, Field
+
+from agents.post_processor.agent.slot_schemas import (
+    DataProfile,
+    ModificationHistory,
+    OutputArtifact,
+    RealismReport,
+    ValidationReport,
+)
+
+TArtifact = TypeVar("TArtifact", bound=BaseModel)
+PhaseStatus = Literal["pending", "running", "committed", "failed", "skipped"]
+
+
+class Slot(BaseModel, Generic[TArtifact]):
+    """One named slot on the Blackboard. Holds at most one committed artifact."""
+
+    model_config = ConfigDict(validate_assignment=True)
+
+    status: PhaseStatus = "pending"
+    data: TArtifact | None = None
+    revision: int = 0
+    committed_at: str | None = None
+    committed_by: str | None = None
+    messages_ref: str | None = None
+    failure_reason: str | None = None
+
+
+class Blackboard(BaseModel):
+    """Pydantic-v2 generic Blackboard with per-slot typed artifacts.
+
+    ``validate_assignment=True`` guarantees that assigning ``slot.data = X``
+    either succeeds with the correct artifact type or raises a
+    ``ValidationError`` — drift between tool-layer dict semantics and
+    downstream consumers is eliminated.
+    """
+
+    model_config = ConfigDict(validate_assignment=True, arbitrary_types_allowed=True)
+
+    run_id: str
+    session_key: str
+    workspace_run_dir: str
+    request: dict                           # simulation_path, narrative, params, output_path
+
+    profile:       Slot[DataProfile]         = Field(default_factory=lambda: Slot[DataProfile]())
+    diagnosis:     Slot[RealismReport]       = Field(default_factory=lambda: Slot[RealismReport]())
+    modifications: Slot[ModificationHistory] = Field(default_factory=lambda: Slot[ModificationHistory]())
+    validation:    Slot[ValidationReport]    = Field(default_factory=lambda: Slot[ValidationReport]())
+    output:        Slot[OutputArtifact]      = Field(default_factory=lambda: Slot[OutputArtifact]())
+
+    # Orchestrator + bookkeeping (not artifact slots).
+    dispatch_log:    list[dict]       = Field(default_factory=list)
+    agent_log:       list[dict]       = Field(default_factory=list)
+    revision_log:    list[dict]       = Field(default_factory=list)
+    tool_budgets:    dict[str, int]   = Field(default_factory=dict)   # "{agent}:{tool}" → remaining
+    dispatch_counts: dict[str, int]   = Field(default_factory=dict)   # per sub-agent
+    metrics:         dict[str, float] = Field(default_factory=dict)
+    started_at:      str              = Field(
+        default_factory=lambda: datetime.now(timezone.utc).isoformat()
+    )
+
+    _PHASE_ORDER = (
+        "profile", "diagnosis", "modifications", "validation", "output",
+    )
+
+    # ── Construction ────────────────────────────────────────────────
+
+    @classmethod
+    def new(
+        cls,
+        session_key: str,
+        workspace: Path,
+        request: dict,
+    ) -> "Blackboard":
+        run_id = (
+            datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
+            + "_"
+            + uuid.uuid4().hex[:6]
+        )
+        run_dir = workspace / "runs" / run_id
+        run_dir.mkdir(parents=True, exist_ok=True)
+        return cls(
+            run_id=run_id,
+            session_key=session_key,
+            workspace_run_dir=str(run_dir),
+            request=request,
+        )
+
+    # ── Slot API ────────────────────────────────────────────────────
+
+    def commit(
+        self,
+        slot_name: str,
+        artifact: BaseModel,
+        *,
+        agent: str,
+        messages_ref: str | None = None,
+    ) -> None:
+        slot: Slot = getattr(self, slot_name)
+        slot.data = artifact                       # pydantic enforces type
+        slot.status = "committed"
+        slot.revision += 1
+        slot.committed_at = datetime.now(timezone.utc).isoformat()
+        slot.committed_by = agent
+        slot.messages_ref = messages_ref
+        slot.failure_reason = None
+        self.persist()
+
+    def append(
+        self,
+        slot_name: str,
+        item: BaseModel,
+        *,
+        agent: str,
+        container_factory: Callable[[], BaseModel],
+    ) -> None:
+        """Append *item* to ``getattr(bb, slot_name).data.records``.
+
+        If the slot is empty, ``container_factory()`` constructs the
+        container (e.g. ``ModificationHistory(records=[])``). ``item`` is
+        appended to ``.records`` and the slot is re-committed, bumping
+        ``revision`` by 1.
+
+        Pydantic's ``validate_assignment=True`` re-validates the whole
+        container on every append; at our scale (Modifier cap = 15) this is
+        negligible versus a single LLM turn.
+        """
+        slot: Slot = getattr(self, slot_name)
+        if slot.data is None:
+            slot.data = container_factory()
+        slot.data.records.append(item)             # type: ignore[attr-defined]
+        slot.status = "committed"
+        slot.revision += 1
+        slot.committed_at = datetime.now(timezone.utc).isoformat()
+        slot.committed_by = agent
+        slot.failure_reason = None
+        self.persist()
+
+    def mark_failed(self, slot_name: str, *, reason: str, agent: str) -> None:
+        slot: Slot = getattr(self, slot_name)
+        slot.status = "failed"
+        slot.failure_reason = reason
+        slot.committed_by = agent
+        self.persist()
+
+    def mark_skipped(self, slot_name: str, reason: str) -> None:
+        slot: Slot = getattr(self, slot_name)
+        slot.status = "skipped"
+        slot.failure_reason = reason
+        self.persist()
+
+    def log_dispatch(self, *, agent: str, phase: str, outcome: str) -> None:
+        self.agent_log.append(
+            {
+                "ts": datetime.now(timezone.utc).isoformat(),
+                "agent": agent,
+                "phase": phase,
+                "outcome": outcome,
+            }
+        )
+
+    def log_revision(self, *, target: str, reason: str, revision_num: int) -> None:
+        self.revision_log.append(
+            {
+                "ts": datetime.now(timezone.utc).isoformat(),
+                "revision_num": revision_num,
+                "target": target,
+                "reason": reason,
+            }
+        )
+
+    def record_metrics(self, **kv: float) -> None:
+        for k, v in kv.items():
+            self.metrics[k] = float(v)
+        self.persist()
+
+    # ── Budget / dispatch-count API ─────────────────────────────────
+
+    @staticmethod
+    def budget_key(agent: str, tool_name: str) -> str:
+        return f"{agent}:{tool_name}"
+
+    def seed_budget(self, agent: str, tool_name: str, limit: int) -> None:
+        self.tool_budgets[self.budget_key(agent, tool_name)] = int(limit)
+
+    def consume_budget(self, agent: str, tool_name: str) -> bool:
+        """Return True if budget was available (and decremented), False if exhausted.
+
+        No budget seeded → unlimited (True, no decrement).
+        """
+        key = self.budget_key(agent, tool_name)
+        if key not in self.tool_budgets:
+            return True
+        remaining = self.tool_budgets[key]
+        if remaining <= 0:
+            return False
+        self.tool_budgets[key] = remaining - 1
+        return True
+
+    def bump_dispatch_count(self, agent: str) -> int:
+        self.dispatch_counts[agent] = self.dispatch_counts.get(agent, 0) + 1
+        return self.dispatch_counts[agent]
+
+    # ── Persistence (atomic write) ──────────────────────────────────
+
+    def persist(self) -> None:
+        path = Path(self.workspace_run_dir) / "blackboard.json"
+        tmp = path.with_suffix(".json.tmp")
+        tmp.write_text(self.model_dump_json(indent=2), encoding="utf-8")
+        tmp.replace(path)                           # atomic on POSIX
+
+    @classmethod
+    def load(cls, run_dir: Path) -> "Blackboard":
+        path = run_dir / "blackboard.json"
+        return cls.model_validate_json(path.read_text(encoding="utf-8"))
+
+    # ── Context rendering (for sub-agent system prompts) ────────────
+
+    def to_context_block(self, *, focused_slot: str | None = None) -> str:
+        """Render a compact XML-ish summary of all slots for prompt injection."""
+        from agents.post_processor.utils.helpers import truncate_middle
+
+        per_slot_budget = 6_000
+        focused_budget = 12_000
+
+        lines: list[str] = ["<blackboard>"]
+        req_sim = self.request.get("simulation_path", "?")
+        lines.append(
+            f'  <request simulation_path="{req_sim}" '
+            f'output_path="{self.request.get("output_path", "?")}"/>'
+        )
+        for name in self._PHASE_ORDER:
+            slot: Slot = getattr(self, name)
+            if slot.status == "pending":
+                lines.append(f'  <slot name="{name}" status="pending"/>')
+                continue
+            if slot.status == "skipped":
+                lines.append(
+                    f'  <slot name="{name}" status="skipped" '
+                    f'reason="{slot.failure_reason or ""}"/>'
+                )
+                continue
+            data_json = ""
+            if slot.data is not None:
+                data_json = json.dumps(
+                    slot.data.model_dump(), indent=2, default=str, ensure_ascii=False
+                )
+                budget = focused_budget if name == focused_slot else per_slot_budget
+                data_json = truncate_middle(data_json, budget)
+            reason_attr = (
+                f' reason="{slot.failure_reason}"' if slot.failure_reason else ""
+            )
+            lines.append(
+                f'  <slot name="{name}" status="{slot.status}" '
+                f'revision="{slot.revision}" committed_at="{slot.committed_at}"'
+                f"{reason_attr}>"
+            )
+            if data_json:
+                lines.append(f"    <data>{data_json}</data>")
+            lines.append("  </slot>")
+
+        if self.dispatch_log:
+            lines.append("  <recent_dispatch_log>")
+            for entry in self.dispatch_log[-3:]:
+                lines.append(f"    {json.dumps(entry, ensure_ascii=False)}")
+            lines.append("  </recent_dispatch_log>")
+        if self.agent_log:
+            lines.append("  <recent_agent_log>")
+            for entry in self.agent_log[-3:]:
+                lines.append(f"    {json.dumps(entry, ensure_ascii=False)}")
+            lines.append("  </recent_agent_log>")
+        if self.revision_log:
+            lines.append("  <recent_revision_log>")
+            for entry in self.revision_log[-3:]:
+                lines.append(f"    {json.dumps(entry, ensure_ascii=False)}")
+            lines.append("  </recent_revision_log>")
+        if self.tool_budgets:
+            lines.append(
+                f"  <tool_budgets>{json.dumps(self.tool_budgets, ensure_ascii=False)}</tool_budgets>"
+            )
+        if self.dispatch_counts:
+            lines.append(
+                f"  <dispatch_counts>{json.dumps(self.dispatch_counts, ensure_ascii=False)}</dispatch_counts>"
+            )
+        lines.append("</blackboard>")
+        return "\n".join(lines)

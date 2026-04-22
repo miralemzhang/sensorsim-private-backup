@@ -75,4 +75,23 @@ def load_config(path: str | Path) -> Config:
         data = json.loads(text)
 
     data = _resolve_env_vars(data)
+
+    # Multi-agent refactor (rev 2): warn when simulator.architecture is unset.
+    # Defaulting to "multi_agent" happens inside SimulatorSettings; the warning
+    # is surfaced here so it fires once at config-load time rather than every
+    # simulate() call.
+    if isinstance(data, dict):
+        agents_block = data.get("agents") or {}
+        import warnings
+
+        sim_block = agents_block.get("simulator") or {}
+        if isinstance(sim_block, dict) and "architecture" not in sim_block:
+            warnings.warn(
+                "agents.simulator.architecture not set — defaulting to 'multi_agent'. "
+                "Legacy single-agent path will be removed after rev 2 Phase 6. See "
+                "plans/simulator_multi_agent_refactor_plan.md for migration.",
+                DeprecationWarning,
+                stacklevel=2,
+            )
+
     return Config.model_validate(data)

@@ -67,11 +67,18 @@ class ContextBuilder:
         current_message: str,
         skill_names: list[str] | None = None,
     ) -> list[dict[str, Any]]:
+        """Build complete message list for LLM call.
+
+        Strips any key starting with ``_`` (e.g. ``_agent``, ``_phase``,
+        ``_run_id``) from history messages before handing them to the provider.
+        These tags are written to the on-disk session JSONL for debug/replay
+        but Anthropic/OpenAI endpoints reject unknown top-level message keys.
+        """
         system_prompt = self.build_system_prompt(skill_names)
         messages: list[dict[str, Any]] = [
             {"role": "system", "content": system_prompt},
         ]
-        messages.extend(history)
+        messages.extend(_strip_private_keys(msg) for msg in history)
         messages.append({"role": "user", "content": current_message})
         return messages
 
@@ -84,3 +91,8 @@ class ContextBuilder:
             f"- Workspace: {self._workspace}\n"
             f"- Agent: SensorSim Simulation Agent v1.0"
         )
+
+
+def _strip_private_keys(msg: dict[str, Any]) -> dict[str, Any]:
+    """Return a shallow copy of *msg* with underscore-prefixed keys removed."""
+    return {k: v for k, v in msg.items() if not (isinstance(k, str) and k.startswith("_"))}

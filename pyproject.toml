@@ -52,6 +52,7 @@ dependencies = [
     "protobuf>=5.29.6",
     "pybullet>=3.2.7",
     "wandb>=0.26.0",
+    "python-pptx>=1.0.2",
 ]
 
 [[tool.uv.index]]
@@ -68,4 +69,9 @@ torchvision = { index = "pytorch-cu128" }
 [tool.uv.workspace]
 members = [
     "engines/neuromotion/NeuroMotion",
+]
+
+[tool.pytest.ini_options]
+markers = [
+    "integration: real-LLM / real-engine integration tests (slow, cost tokens)",
 ]

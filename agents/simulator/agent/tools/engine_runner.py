@@ -1,15 +1,38 @@
-"""Tool for running simulation engines."""
+"""Tool for running simulation engines.
+
+Refactored in Phase 3 to read state from a ``Blackboard`` (multi-agent path)
+while still accepting a legacy ``_sim_data`` dict for the single-agent path.
+The two modes are auto-detected from the constructor argument type.
+
+The execution gate becomes:
+  - Blackboard mode: ``bb.critique.data.verdict == "PASS"``
+  - Legacy mode:     ``sim_data["reflection"]["overall_pass"]`` (unchanged)
+
+Both modes write the resulting ``output_path`` and signals back to their
+respective state container so downstream tools can read it.
+"""
 
 from __future__ import annotations
 
 import asyncio
 import json
 import logging
-from typing import Any
+from pathlib import Path
+from typing import TYPE_CHECKING, Any
 
 from agents.post_processor.agent.tools.base import Tool
 
+if TYPE_CHECKING:
+    from agents.simulator.agent.blackboard import Blackboard
+
 logger = logging.getLogger(__name__)
+
+
+def _is_blackboard(state: object) -> bool:
+    # Avoid importing Blackboard at module top-level (creates a circular import
+    # via slot_schemas → blackboard during legacy-only entrypoints).
+    from agents.simulator.agent.blackboard import Blackboard
+    return isinstance(state, Blackboard)
 
 
 class RunEngineTool(Tool):
@@ -18,11 +41,12 @@ class RunEngineTool(Tool):
     name = "run_engine"
     description = (
         "Run a simulation engine with the given parameters. "
-        "Returns the output file path and signal summaries."
+        "Returns the output file path and signal summaries. "
+        "Gated on critic verdict == PASS (multi-agent) or reflection.overall_pass (legacy)."
     )
 
-    def __init__(self, sim_data: dict[str, Any]) -> None:
-        self._sim_data = sim_data
+    def __init__(self, state: "Blackboard | dict[str, Any]") -> None:
+        self._state = state
 
     @property
     def parameters(self) -> dict[str, Any]:
@@ -31,8 +55,8 @@ class RunEngineTool(Tool):
             "properties": {
                 "engine_name": {
                     "type": "string",
-                    "description": "Engine: 'mgipsim', 'neuromotion', or 'pulse'",
-                    "enum": ["mgipsim", "neuromotion", "pulse"],
+                    "description": "Engine: 'mgipsim', 'neuromotion', 'pulse', 'wimusim', 'virtualhome'",
+                    "enum": ["mgipsim", "neuromotion", "pulse", "wimusim", "virtualhome"],
                 },
                 "params": {
                     "type": "object",
@@ -51,6 +75,66 @@ class RunEngineTool(Tool):
             "required": ["engine_name", "params"],
         }
 
+    # ── Mode-agnostic accessors ────────────────────────────────────
+
+    def _gate_passed(self) -> tuple[bool, str]:
+        """Return (passed, reason). Reason is empty when passed."""
+        if _is_blackboard(self._state):
+            crit = self._state.critique  # type: ignore[union-attr]
+            if crit.status != "committed" or crit.data is None:
+                return False, (
+                    "Error: critic has not committed a verdict yet. "
+                    "Engine may only run after Critic returns PASS."
+                )
+            verdict = crit.data.verdict
+            if verdict == "PASS":
+                return True, ""
+            return False, (
+                f"Error: Critic verdict is '{verdict}', not PASS. "
+                "Engine execution is blocked."
+            )
+
+        # Legacy dict mode
+        sim_data: dict[str, Any] = self._state  # type: ignore[assignment]
+        reflection = sim_data.get("reflection")
+        if reflection is None:
+            return False, (
+                "Error: No reflection found. You must call reflect_params and "
+                "pass all checks before running the engine."
+            )
+        if not reflection.get("overall_pass"):
+            failed = reflection.get("failed", "?")
+            return False, (
+                f"Error: Reflection did not pass ({failed} check(s) failed). "
+                "Revise parameters and re-reflect before running the engine."
+            )
+        return True, ""
+
+    def _output_dir_default(self) -> str:
+        if _is_blackboard(self._state):
+            return self._state.request.get("output_dir") or "simulated_result"  # type: ignore[union-attr]
+        return self._state.get("output_dir") or "simulated_result"  # type: ignore[union-attr]
+
+    def _narrative(self) -> str:
+        if _is_blackboard(self._state):
+            narr = self._state.narrative  # type: ignore[union-attr]
+            if narr.status == "committed" and narr.data is not None:
+                return narr.data.narrative_text
+            return ""
+        return self._state.get("narrative", "")  # type: ignore[union-attr]
+
+    def _record_output(self, path: str, result: Any) -> None:
+        """Write the output path back to the state container so downstream tools see it."""
+        if _is_blackboard(self._state):
+            # In multi-agent mode the Executor calls commit_execution explicitly.
+            # We still stash the path on bb.request for visibility.
+            self._state.request["last_output_path"] = path  # type: ignore[union-attr]
+            return
+        self._state["simulation_result"] = result  # type: ignore[index]
+        self._state["output_path"] = path  # type: ignore[index]
+
+    # ── Execute ────────────────────────────────────────────────────
+
     async def execute(
         self,
         engine_name: str,
@@ -68,31 +152,17 @@ class RunEngineTool(Tool):
         if not isinstance(params, dict):
             return f"Error: 'params' must be a dict, got {type(params).__name__}"
 
-        # Finding 4 fix: gate on reflection — must have passed before running engine
-        reflection = self._sim_data.get("reflection")
-        if reflection is None:
-            return (
-                "Error: No reflection found. You must call reflect_params and pass "
-                "all checks before running the engine."
-            )
-        if not reflection.get("overall_pass"):
-            failed = reflection.get("failed", "?")
-            return (
-                f"Error: Reflection did not pass ({failed} check(s) failed). "
-                "Revise parameters and re-reflect before running the engine."
-            )
+        passed, reason = self._gate_passed()
+        if not passed:
+            return reason
 
         try:
             from engines import EngineRegistry
 
-            # Use the explicit output dir or the one set by the caller
-            out_dir = output_dir or self._sim_data.get("output_dir") or "simulated_result"
-
-            # Include narrative in metadata if available
-            narrative = self._sim_data.get("narrative", "")
+            out_dir = output_dir or self._output_dir_default()
+            narrative = self._narrative()
             extra_meta = {"narrative": narrative} if narrative else None
 
-            # Finding 2 fix: run sync engine in a thread to avoid blocking the event loop
             result = await asyncio.to_thread(
                 EngineRegistry.run,
                 engine_name,
@@ -102,35 +172,31 @@ class RunEngineTool(Tool):
                 extra_metadata=extra_meta,
             )
 
-            # Store result in shared data
-            self._sim_data["simulation_result"] = result
-            self._sim_data["output_path"] = str(result.metadata.get("_output_path", ""))
-
-            # Find the output file path from the result
-            # BaseEngine.run() saves to out_dir/engine_timestamp.format
-            from pathlib import Path
+            # Locate the produced file (BaseEngine.run() saves to out_dir/engine_timestamp.format)
             out_path = Path(out_dir)
-            candidates = sorted(out_path.glob(f"{engine_name}_*.{output_format}"), key=lambda p: p.stat().st_mtime, reverse=True)
-            if candidates:
-                self._sim_data["output_path"] = str(candidates[0])
+            candidates = sorted(
+                out_path.glob(f"{engine_name}_*.{output_format}"),
+                key=lambda p: p.stat().st_mtime,
+                reverse=True,
+            )
+            output_path_str = str(candidates[0]) if candidates else str(
+                result.metadata.get("_output_path", "") if hasattr(result, "metadata") else ""
+            )
+            self._record_output(output_path_str, result)
 
-            # Build summary
             lines = [
-                f"Simulation completed successfully.",
+                "Simulation completed successfully.",
                 f"Engine: {engine_name}",
                 f"Output directory: {out_dir}",
             ]
-
-            if self._sim_data.get("output_path"):
-                lines.append(f"Output file: {self._sim_data['output_path']}")
-
+            if output_path_str:
+                lines.append(f"Output file: {output_path_str}")
             lines.append(f"Signals generated: {list(result.signals.keys())}")
 
             if result.time is not None:
                 duration = result.time[-1] - result.time[0] if len(result.time) > 1 else 0
                 lines.append(f"Duration: {duration:.2f} s ({len(result.time)} samples)")
 
-            # Basic statistics
             stats = result.statistics or result._compute_statistics()
             if stats:
                 lines.append("\nSignal statistics:")

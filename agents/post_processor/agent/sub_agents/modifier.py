@@ -1,0 +1,88 @@
+"""Modifier sub-agent — applies ONE targeted modification per dispatch.
+
+The Orchestrator passes the ``target_deficiency_id`` through the
+dispatch_modifier tool call; the OrchestratorHarness reads that id from
+``bb.dispatch_log[-1]`` and exposes it to Modifier via
+``bb.request["target_deficiency_id"]`` for the current dispatch.
+"""
+
+from __future__ import annotations
+
+from typing import ClassVar
+
+from agents.post_processor.agent.subagent_base import SubAgentBase
+
+
+_SYSTEM_PROMPT = """\
+You are the MODIFIER. You address EXACTLY ONE deficiency per dispatch.
+
+The user prompt names the single target deficiency — its id, signal,
+severity, category, evidence, and a recommended modification. Follow these
+steps:
+
+1. Choose the appropriate modifier tool (add_sensor_noise, add_signal_drift,
+   add_motion_artifact, or modify_signal_dynamics). Prefer the recommendation
+   unless you have a strong reason to deviate (document it in the summary).
+2. Call the tool ONCE.
+3. Optionally call inspect_signal to verify the change is in the right direction.
+4. Call commit_modification with a ModificationRecord payload whose
+   target_deficiency_id exactly equals the Deficiency ID you were given.
+
+Do NOT apply multiple modifications in one dispatch. The Orchestrator will
+call you again if more are needed.
+
+Do NOT attempt to modify ambient_* binary signals — those are pass-through
+in this revision; commit_modification will reject them.
+"""
+
+
+class ModifierAgent(SubAgentBase):
+    name: ClassVar[str] = "modifier"
+    slot: ClassVar[str] = "modifications"
+    allowed_tools: ClassVar[frozenset[str]] = frozenset({
+        "modify_signal_dynamics",
+        "add_signal_drift",
+        "add_sensor_noise",
+        "add_motion_artifact",
+        "inspect_signal",
+        "commit_modification",
+    })
+
+    def build_system_prompt(self) -> str:
+        return _SYSTEM_PROMPT
+
+    def build_user_prompt(self) -> str:
+        bb = self._bb
+        target_id = bb.request.get("target_deficiency_id")
+        dx = bb.diagnosis.data
+        target = None
+        if dx is not None and target_id:
+            target = next(
+                (d for d in dx.deficiencies if d.id == target_id), None
+            )
+
+        if target is None:
+            # Defensive — OrchestratorHarness already validates this before
+            # dispatching. Fall back to a prompt that makes the error visible.
+            return (
+                f"ERROR: target_deficiency_id={target_id!r} not found in "
+                "current diagnosis. Please call commit_modification only "
+                "after resolving which live deficiency to address."
+            )
+
+        return (
+            "Your task: address exactly the following deficiency, then commit.\n"
+            f"  Deficiency ID: {target.id}\n"
+            f"  Signal: {target.signal_name}   (signal_type={target.signal_type})\n"
+            f"  Severity: {target.severity}\n"
+            f"  Category: {target.category}\n"
+            f"  Evidence: {target.evidence}\n"
+            f"  Recommended: {target.recommended_modification} "
+            f"with params {target.recommended_params}\n\n"
+            "1. Choose the appropriate tool. Prefer the recommendation unless\n"
+            "   you have a strong reason to deviate (document in summary).\n"
+            "2. Call the tool ONCE.\n"
+            "3. Optionally call inspect_signal to verify the direction of change.\n"
+            "4. Call commit_modification with target_deficiency_id = "
+            f"{target.id!r}."
+        )

@@ -8,14 +8,13 @@ Usage:
         --query "65yo male with moderate COPD, 6-minute walk test" \
         --output-dir simulated_result/
 
-    # Interactive mode
-    python -m agents.simulator interactive
-
     # Generate + post-process pipeline
     python -m agents.simulator pipeline \
         --modality ecg_vitals \
         --query "28yo male athlete, HIIT training session" \
         --output-dir processed/
+
+Note: ``interactive`` mode was removed in the rev 2 multi-agent refactor.
 """
 
 from __future__ import annotations
@@ -83,17 +82,6 @@ async def cmd_generate(args: argparse.Namespace) -> None:
         print(f"\nNarrative:\n{result.narrative[:500]}")
         if result.agent_response:
             print(f"\nAgent summary:\n{result.agent_response[:500]}")
-    finally:
-        await agent.close()
-
-
-async def cmd_interactive(args: argparse.Namespace) -> None:
-    """Interactive simulation mode."""
-    config = _load_config(args)
-
-    agent = SimulatorAgent(config)
-    try:
-        await agent.interactive(session_key="cli:interactive")
     finally:
         await agent.close()
 
@@ -171,7 +159,8 @@ def main() -> None:
     # generate command
     p_gen = subparsers.add_parser("generate", help="Generate a simulation")
     p_gen.add_argument("--modality", "-m", required=True,
-                       choices=["cgm", "emg", "ecg_vitals"],
+                       choices=["cgm", "emg", "ecg_vitals", "household_activity",
+                                "imu", "wearable", "gait", "har"],
                        help="Simulation modality")
     p_gen.add_argument("--channels", "-c", nargs="+", help="Specific channels to simulate")
     p_gen.add_argument("--query", "-q", help="Free-form scenario description")
@@ -180,9 +169,6 @@ def main() -> None:
     p_gen.add_argument("--format", "-f", choices=["json", "npz"], default="json",
                        help="Output format")
     p_gen.add_argument("--session", help="Session key for persistence")
-
-    # interactive command
-    p_int = subparsers.add_parser("interactive", help="Interactive simulation mode")
 
     # pipeline command
     p_pipe = subparsers.add_parser("pipeline", help="Generate + post-process pipeline")
@@ -207,7 +193,6 @@ def main() -> None:
 
     cmd_map = {
         "generate": cmd_generate,
-        "interactive": cmd_interactive,
         "pipeline": cmd_pipeline,
     }
 

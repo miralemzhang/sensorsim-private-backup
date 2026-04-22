@@ -7,10 +7,6 @@ Usage:
         --narrative "28yo male athlete, HIIT training session" \
         --output processed/athlete_hiit_realistic.npz
 
-    # Interactive refinement
-    python -m agents.post_processor interactive \
-        --input test/pulse_results/athlete_hiit/simulation_result.json
-
     # Batch processing
     python -m agents.post_processor batch \
         --input-dir test/pulse_results/ \
@@ -81,29 +77,6 @@ async def cmd_process(args: argparse.Namespace) -> None:
         await agent.close()
 
 
-async def cmd_interactive(args: argparse.Namespace) -> None:
-    """Interactive mode for iterative refinement."""
-    config = _load_config(args)
-
-    agent = PostProcessorAgent(config)
-
-    # If input file provided, load it first
-    if args.input:
-        print(f"Loading simulation: {args.input}")
-        result = await agent.process(
-            simulation_path=args.input,
-            narrative=args.narrative,
-            session_key="cli:interactive",
-        )
-        print(f"Initial processing complete. {len(result.modifications)} modifications applied.")
-        print("Entering interactive mode for further refinement...\n")
-
-    try:
-        await agent.interactive(session_key="cli:interactive")
-    finally:
-        await agent.close()
-
-
 async def cmd_batch(args: argparse.Namespace) -> None:
     """Batch process all simulation files in a directory."""
     config = _load_config(args)
@@ -170,11 +143,6 @@ def main() -> None:
     p_process.add_argument("--params", "-p", help="JSON string of simulation parameters")
     p_process.add_argument("--session", help="Session key for persistence")
 
-    # interactive command
-    p_interactive = subparsers.add_parser("interactive", help="Interactive refinement mode")
-    p_interactive.add_argument("--input", "-i", help="Optional: pre-load a simulation file")
-    p_interactive.add_argument("--narrative", "-n", help="Simulation scenario description")
-
     # batch command
     p_batch = subparsers.add_parser("batch", help="Batch process a directory of simulations")
     p_batch.add_argument("--input-dir", required=True, help="Input directory with simulation files")
@@ -193,7 +161,6 @@ def main() -> None:
 
     cmd_map = {
         "process": cmd_process,
-        "interactive": cmd_interactive,
         "batch": cmd_batch,
     }
 

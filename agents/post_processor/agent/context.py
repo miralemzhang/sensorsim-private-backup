@@ -10,16 +10,28 @@ from typing import Any
 from agents.post_processor.agent.memory import MemoryStore
 from agents.post_processor.agent.skills import SkillsLoader
 
+
 _BOOTSTRAP_FILES = ["AGENTS.md"]
 
 
 class ContextBuilder:
     """Assembles system prompt + messages for the LLM."""
 
-    def __init__(self, workspace: Path, skills_dir: Path | None = None) -> None:
+    def __init__(
+        self,
+        workspace: Path,
+        skills_dir: Path | None = None,
+        *,
+        architecture: str = "multi_agent",  # kept for back-compat; ignored
+    ) -> None:
         self._workspace = workspace
+        self._architecture = architecture
         self.memory = MemoryStore(workspace)
         self.skills = SkillsLoader(workspace, skills_dir)
+
+    def _bootstrap_files(self) -> list[str]:
+        # Legacy path was removed in rev 3 Phase 6; only AGENTS.md is used.
+        return list(_BOOTSTRAP_FILES)
 
     def build_system_prompt(self, skill_names: list[str] | None = None) -> str:
         """Assemble the full system prompt."""
@@ -28,8 +40,8 @@ class ContextBuilder:
         # Runtime context
         parts.append(self._build_runtime_context())
 
-        # Bootstrap files (AGENTS.md)
-        for fname in _BOOTSTRAP_FILES:
+        # Bootstrap files (AGENTS.md or AGENTS_LEGACY.md depending on arch)
+        for fname in self._bootstrap_files():
             fpath = self._workspace / fname
             if fpath.exists():
                 content = fpath.read_text(encoding="utf-8")
@@ -68,12 +80,18 @@ class ContextBuilder:
         current_message: str,
         skill_names: list[str] | None = None,
     ) -> list[dict[str, Any]]:
-        """Build complete message list for LLM call."""
+        """Build complete message list for LLM call.
+
+        Strips any key starting with ``_`` (e.g. ``_agent``, ``_phase``,
+        ``_run_id``) from history messages before handing them to the provider.
+        These tags are written to the on-disk session JSONL for debug/replay
+        but Anthropic/OpenAI endpoints reject unknown top-level message keys.
+        """
         system_prompt = self.build_system_prompt(skill_names)
         messages: list[dict[str, Any]] = [
             {"role": "system", "content": system_prompt},
         ]
-        messages.extend(history)
+        messages.extend(_strip_private_keys(msg) for msg in history)
         messages.append({"role": "user", "content": current_message})
         return messages
 
@@ -123,3 +141,8 @@ class ContextBuilder:
             f"- Workspace: {self._workspace}\n"
             f"- Agent: SensorSim Post-Simulation Processing Agent v1.0"
         )
+
+
+def _strip_private_keys(msg: dict[str, Any]) -> dict[str, Any]:
+    """Return a shallow copy of *msg* with underscore-prefixed keys removed."""
+    return {k: v for k, v in msg.items() if not (isinstance(k, str) and k.startswith("_"))}

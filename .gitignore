@@ -21,6 +21,7 @@ wheels/
 plans/
 scripts/
 test/
+tests/
 GPU_GUIDE.md
 
 # Generated outputs

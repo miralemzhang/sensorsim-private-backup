@@ -24,6 +24,9 @@ class AgentsConfig(BaseModel):
     defaults: AgentDefaults = Field(default_factory=AgentDefaults)
     # Per-agent overrides — keys match AgentDefaults fields.
     # Any field set here takes precedence over defaults for that agent.
+    # The simulator block additionally carries multi-agent knobs
+    # (architecture, max_revisions, models, temperatures, …). Those are
+    # consumed by agents/simulator/agent/deps.py:SimulatorSettings directly.
     simulator: dict[str, Any] = Field(default_factory=dict)
     post_processor: dict[str, Any] = Field(default_factory=dict)
 

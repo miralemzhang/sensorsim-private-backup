@@ -4,11 +4,19 @@ from __future__ import annotations
 
 import json
 import logging
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
+from agents.post_processor.agent.signal_type_resolver import classify_signal
+from agents.post_processor.agent.slot_schemas import (
+    BINARY_SIGNAL_TYPES,
+    CONTINUOUS_SIGNAL_TYPES,
+)
 from agents.post_processor.agent.tools.base import Tool
+
+if TYPE_CHECKING:
+    from agents.post_processor.agent.blackboard import Blackboard
 
 logger = logging.getLogger(__name__)
 
@@ -72,7 +80,110 @@ REFERENCE_RANGES: dict[str, dict[str, Any]] = {
         "mdf_forearm_flex_hz": {"range": (60, 90), "source": "General literature"},
         "bandwidth_hz": {"range": (20, 500), "dominant": (20, 150), "source": "SENIAM; ISEK"},
     },
+    # Continuous wearable IMU (wimusim / RealDisp body-worn layout)
+    "imu_accel": {
+        "rest_magnitude_ms2":     {"normal": (9.5, 10.1), "source": "1g gravity +/- wearable noise"},
+        "activity_magnitude_ms2": {"range": (0, 30), "source": "HAR / RealDisp literature"},
+        "walking_step_freq_hz":   {"range": (1.4, 2.4), "source": "gait analysis"},
+        "running_step_freq_hz":   {"range": (2.5, 3.5), "source": "gait analysis"},
+    },
+    "imu_gyro": {
+        "rest_magnitude_rads":     {"max": 0.1, "source": "rest"},
+        "activity_magnitude_rads": {"range": (0, 10), "source": "HAR literature"},
+    },
 }
+
+
+# Binary ambient-sensor reference ranges (virtualhome-style PIR / contact /
+# appliance-power traces already resampled to a uint8 grid).
+REFERENCE_RANGES_BINARY: dict[str, dict[str, Any]] = {
+    "ambient_motion": {
+        "duty_cycle_pct":        {"range": (2, 15),  "source": "CASAS occupied-home typical"},
+        "events_per_hour":       {"range": (0, 60),  "source": "PIR baseline"},
+        "min_active_duration_s": {"min": 2,          "source": "PIR cooldown default 30s"},
+    },
+    "ambient_contact": {
+        "events_per_hour":        {"range": (0, 50),  "source": "door/cupboard daily use"},
+        "mean_active_duration_s": {"range": (2, 600), "source": "door open duration"},
+    },
+    "ambient_power": {
+        "duty_cycle_pct":     {"range": (0, 100),   "source": "device-dependent"},
+        "mean_on_duration_s": {"range": (60, 7200), "source": "appliance runtime"},
+    },
+}
+
+
+# ──────────────────────────────────────────────────────
+# Helpers
+# ──────────────────────────────────────────────────────
+
+
+def _binary_stats(arr: np.ndarray, fs: float) -> dict[str, Any]:
+    """Duty cycle / events-per-hour / active-duration for a binary trace.
+
+    ``arr`` is assumed to be 0/1 (cast to bool for masking). Rising edges
+    count transitions 0 → 1; ``active_durations`` measures runs of 1's.
+    Uses the sampling rate to convert sample counts to seconds / hours.
+    """
+    flat = np.asarray(arr).astype(np.uint8, copy=False).flatten()
+    if flat.size == 0:
+        return {
+            "duty_cycle_pct": 0.0,
+            "events_per_hour": 0.0,
+            "mean_active_duration_s": 0.0,
+            "n_transitions": 0,
+        }
+    duty_cycle = float(flat.mean())
+    duty_cycle_pct = duty_cycle * 100.0
+
+    # rising-edge count (0 → 1)
+    diffs = np.diff(flat.astype(np.int16))
+    n_rising = int((diffs == 1).sum())
+    n_falling = int((diffs == -1).sum())
+
+    # duration measured in seconds (fs == samples/s)
+    duration_s = float(len(flat)) / float(fs) if fs > 0 else float(len(flat))
+    duration_h = duration_s / 3600.0 if duration_s > 0 else 0.0
+    events_per_hour = float(n_rising) / duration_h if duration_h > 0 else 0.0
+
+    # Run-length encode 1-runs for active durations.
+    # Pad with zeros so runs at boundaries close properly.
+    padded = np.concatenate(([0], flat, [0])).astype(np.int16)
+    diff_padded = np.diff(padded)
+    starts = np.where(diff_padded == 1)[0]
+    ends = np.where(diff_padded == -1)[0]
+    active_samples = ends - starts if len(starts) == len(ends) else np.array([], dtype=np.int64)
+    if active_samples.size > 0 and fs > 0:
+        mean_active_duration_s = float(active_samples.mean()) / float(fs)
+    else:
+        mean_active_duration_s = 0.0
+
+    return {
+        "duty_cycle_pct": duty_cycle_pct,
+        "events_per_hour": events_per_hour,
+        "mean_active_duration_s": mean_active_duration_s,
+        "n_transitions": n_rising + n_falling,
+        "n_active_runs": int(active_samples.size),
+    }
+
+
+def _resolve_signal_type(
+    bb: "Blackboard | None",
+    signal_name: str,
+) -> str:
+    """Return the authoritative ``signal_type`` for *signal_name*.
+
+    Priority (rev 3 R2):
+      1. ``bb.profile.data.signals_summary[signal_name].signal_type``
+         (Fact-Sheet — single source of truth once Profiler committed).
+      2. ``classify_signal(signal_name)`` channel-name fallback, used when
+         no Profile is committed yet (pre-Profiler or unit-test fixtures).
+    """
+    if bb is not None and bb.profile.data is not None:
+        summary = bb.profile.data.signals_summary.get(signal_name)
+        if summary is not None:
+            return summary.signal_type
+    return classify_signal(signal_name)
 
 
 class InspectSignalTool(Tool):
@@ -81,8 +192,14 @@ class InspectSignalTool(Tool):
     name = "inspect_signal"
     description = "Analyze a loaded signal: statistics, frequency content, stationarity, morphology, signal quality"
 
-    def __init__(self, data_store: dict[str, Any]) -> None:
+    def __init__(
+        self,
+        data_store: dict[str, Any],
+        *,
+        bb: "Blackboard | None" = None,
+    ) -> None:
         self._store = data_store
+        self._bb = bb
 
     @property
     def parameters(self) -> dict[str, Any]:
@@ -93,7 +210,7 @@ class InspectSignalTool(Tool):
                 "analysis_type": {
                     "type": "string",
                     "enum": ["statistics", "frequency", "stationarity", "morphology", "quality", "all"],
-                    "description": "Type of analysis to perform (default: all)",
+                    "description": "Type of analysis to perform (default: all). Ignored for binary ambient signals — they use a fixed duty-cycle/transition/active-duration branch.",
                 },
             },
             "required": ["signal_name"],
@@ -116,8 +233,20 @@ class InspectSignalTool(Tool):
                     f"Analysis requires 1D array. Please load individual channels.")
 
         fs = self._get_sampling_rate()
-        results = [f"Analysis of '{signal_name}' (n={len(arr)}, fs={fs:.1f} Hz):"]
 
+        # Rev 3 R2: resolve signal_type from the Blackboard (Fact-Sheet auth source),
+        # NOT from arr.dtype or np.unique heuristics.
+        signal_type = _resolve_signal_type(self._bb, signal_name)
+
+        # Binary ambient-sensor branch — fixed duty-cycle / events / durations
+        if signal_type in BINARY_SIGNAL_TYPES:
+            return self._inspect_binary(signal_name, arr, fs, signal_type)
+
+        # Continuous branch (default — same as legacy behaviour)
+        results = [
+            f"Analysis of '{signal_name}' "
+            f"(n={len(arr)}, fs={fs:.1f} Hz, signal_type={signal_type}):"
+        ]
         analyses = {
             "statistics": self._statistics,
             "frequency": self._frequency,
@@ -136,6 +265,28 @@ class InspectSignalTool(Tool):
             return f"Error: Unknown analysis type '{analysis_type}'"
 
         return "\n".join(results)
+
+    @staticmethod
+    def _inspect_binary(
+        signal_name: str,
+        arr: np.ndarray,
+        fs: float,
+        signal_type: str,
+    ) -> str:
+        """Fixed binary-trace analysis: duty cycle, events, active durations."""
+        stats = _binary_stats(arr, fs)
+        duration_s = float(len(arr)) / float(fs) if fs > 0 else float(len(arr))
+        lines = [
+            f"Binary signal analysis of '{signal_name}' "
+            f"(n={len(arr)}, fs={fs:.1f} Hz, signal_type={signal_type}):",
+            f"  Duration: {duration_s:.2f} s",
+            f"  Duty cycle: {stats['duty_cycle_pct']:.2f}%",
+            f"  Events per hour: {stats['events_per_hour']:.2f}",
+            f"  Mean active duration: {stats['mean_active_duration_s']:.2f} s",
+            f"  Total transitions (rising+falling): {stats['n_transitions']}",
+            f"  Distinct active runs: {stats['n_active_runs']}",
+        ]
+        return "\n".join(lines)
 
     def _get_sampling_rate(self) -> float:
         meta = self._store.get("metadata", {})
@@ -341,13 +492,26 @@ class InspectSignalTool(Tool):
 
 
 class CompareReferenceTool(Tool):
-    """Compare simulated signal against real-world reference ranges."""
+    """Compare simulated signal against real-world reference ranges.
+
+    Rev 3 R2: ``signal_type`` is NOT an LLM-visible parameter. It is resolved
+    from ``bb.profile.data.signals_summary[signal_name].signal_type`` — the
+    Fact-Sheet authoritative source. Falls back to channel-name lookup via
+    ``classify_signal()`` when no Profile is committed (pre-Profiler runs
+    or unit-test fixtures).
+    """
 
     name = "compare_reference"
     description = "Compare a simulated signal against real-world reference ranges and distributions"
 
-    def __init__(self, data_store: dict[str, Any]) -> None:
+    def __init__(
+        self,
+        data_store: dict[str, Any],
+        *,
+        bb: "Blackboard | None" = None,
+    ) -> None:
         self._store = data_store
+        self._bb = bb
 
     @property
     def parameters(self) -> dict[str, Any]:
@@ -355,20 +519,20 @@ class CompareReferenceTool(Tool):
             "type": "object",
             "properties": {
                 "signal_name": {"type": "string", "description": "Name of the signal to compare"},
-                "signal_type": {
-                    "type": "string",
-                    "enum": ["ecg", "heart_rate", "blood_pressure", "spo2", "respiration", "temperature", "cgm", "emg"],
-                    "description": "Type of physiological signal for domain-specific comparison",
-                },
                 "reference_source": {
                     "type": "string",
                     "description": "Optional: path to real-world reference data file for direct comparison",
                 },
             },
-            "required": ["signal_name", "signal_type"],
+            "required": ["signal_name"],
         }
 
-    async def execute(self, signal_name: str, signal_type: str, reference_source: str | None = None, **_: Any) -> str:
+    async def execute(
+        self,
+        signal_name: str,
+        reference_source: str | None = None,
+        **_: Any,
+    ) -> str:
         signals = self._store.get("signals", {})
         if signal_name not in signals:
             available = ", ".join(sorted(signals.keys()))
@@ -381,12 +545,35 @@ class CompareReferenceTool(Tool):
         if arr.ndim > 1:
             arr = arr.flatten()
 
+        # Authoritative signal_type — Blackboard first, classify_signal() fallback.
+        signal_type = _resolve_signal_type(self._bb, signal_name)
+
+        # Binary ambient signals → fixed binary comparison branch.
+        if signal_type in BINARY_SIGNAL_TYPES:
+            return self._compare_binary(signal_name, arr, signal_type)
+
+        # Unknown signal_type → graceful sanity-check, no reference table.
+        if signal_type not in CONTINUOUS_SIGNAL_TYPES:
+            return (
+                f"Reference comparison for '{signal_name}' "
+                f"(type: {signal_type}): no reference available for "
+                f"signal_type='{signal_type}'; sanity-check only.\n"
+                f"  n={len(arr)}, mean={float(arr.mean()):.4f}, "
+                f"sd={float(arr.std()):.4f}, min={float(arr.min()):.4f}, "
+                f"max={float(arr.max()):.4f}"
+            )
+
         # Auto-detect SpO2 in fraction (0-1) format and convert to percentage
         if signal_type == "spo2" and arr.max() <= 1.0:
             arr = arr * 100
-            results = [f"Reference comparison for '{signal_name}' (type: {signal_type}, auto-converted from fraction to %):"]
+            results = [
+                f"Reference comparison for '{signal_name}' "
+                f"(type: {signal_type}, auto-converted from fraction to %):"
+            ]
         else:
-            results = [f"Reference comparison for '{signal_name}' (type: {signal_type}):"]
+            results = [
+                f"Reference comparison for '{signal_name}' (type: {signal_type}):"
+            ]
 
         # Compare against built-in reference ranges
         ref = REFERENCE_RANGES.get(signal_type, {})
@@ -394,7 +581,9 @@ class CompareReferenceTool(Tool):
             results.append(f"\n## Built-in Reference Ranges ({signal_type})")
             results.extend(self._compare_ranges(arr, ref, signal_type))
         else:
-            results.append(f"\n  Warning: No built-in references for signal type '{signal_type}'")
+            results.append(
+                f"\n  Warning: No built-in references for signal type '{signal_type}'"
+            )
 
         # Signal-type specific analysis
         fs = self._get_sampling_rate()
@@ -406,6 +595,55 @@ class CompareReferenceTool(Tool):
             results.extend(self._compare_with_reference(arr, reference_source))
 
         return "\n".join(results)
+
+    def _compare_binary(self, signal_name: str, arr: np.ndarray, signal_type: str) -> str:
+        """Compare a resampled binary ambient-sensor trace against the binary table."""
+        fs = self._get_sampling_rate()
+        stats = _binary_stats(arr, fs)
+        ref = REFERENCE_RANGES_BINARY.get(signal_type, {})
+        lines = [
+            f"Reference comparison for '{signal_name}' (type: {signal_type}, binary):",
+            f"  Duty cycle: {stats['duty_cycle_pct']:.2f}%",
+            f"  Events per hour: {stats['events_per_hour']:.2f}",
+            f"  Mean active duration: {stats['mean_active_duration_s']:.2f} s",
+        ]
+        if not ref:
+            lines.append(
+                f"  Warning: No binary reference ranges for signal_type='{signal_type}'."
+            )
+            return "\n".join(lines)
+
+        lines.append(f"\n## Built-in Binary Reference Ranges ({signal_type})")
+        # Key → value in our computed stats
+        key_map = {
+            "duty_cycle_pct": stats["duty_cycle_pct"],
+            "events_per_hour": stats["events_per_hour"],
+            "mean_active_duration_s": stats["mean_active_duration_s"],
+            "min_active_duration_s": stats["mean_active_duration_s"],  # proxy
+            "mean_on_duration_s": stats["mean_active_duration_s"],     # proxy
+        }
+        for metric, spec in ref.items():
+            observed = key_map.get(metric)
+            parts = [f"  {metric}:"]
+            if observed is not None:
+                parts.append(f"observed={observed:.2f}")
+            if "range" in spec and isinstance(spec["range"], tuple):
+                lo, hi = spec["range"]
+                if observed is not None:
+                    in_range = lo <= observed <= hi
+                    parts.append(f"expected=({lo}, {hi})")
+                    parts.append("OK" if in_range else "OUT OF RANGE")
+                else:
+                    parts.append(f"expected=({lo}, {hi})")
+            if "max" in spec:
+                parts.append(f"max_allowed={spec['max']}")
+            if "min" in spec:
+                parts.append(f"min_allowed={spec['min']}")
+            if "source" in spec:
+                parts.append(f"[{spec['source']}]")
+            lines.append(" | ".join(parts))
+
+        return "\n".join(lines)
 
     def _get_sampling_rate(self) -> float:
         meta = self._store.get("metadata", {})

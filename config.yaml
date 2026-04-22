@@ -28,15 +28,102 @@ agents:
   # ── Simulator agent overrides ─────────────────────────────────────
   simulator:
     workspace: agents/simulator/workspace
-    temperature: 0.4          # slightly higher for narrative creativity
-    max_tool_iterations: 5
+    temperature: 0.4          # legacy default; preserved
+    max_tool_iterations: 5    # legacy default; preserved
+
+    # ── Multi-agent additions (rev 2) ───────────────────────────────
+    # Architecture:
+    #   "legacy"      — today's single-agent loop (default during Phase 0–4)
+    #   "multi_agent" — orchestrator + 6 sub-agents (Phase 5 flip)
+    architecture: legacy
+    max_revisions: 2
+    runs_retention: 100
+
+    default_model: anthropic/claude-sonnet-4-6
+    default_temperature: 0.3
+    default_max_tokens: 4096
+    default_max_iterations: 10
+
+    models:
+      scout:         anthropic/claude-haiku-4-5-20251001
+      researcher:    anthropic/claude-sonnet-4-6
+      narrator:      anthropic/claude-sonnet-4-6
+      parameterizer: anthropic/claude-sonnet-4-6
+      critic:        anthropic/claude-sonnet-4-6
+      executor:      anthropic/claude-haiku-4-5-20251001
+
+    temperatures:
+      scout:         0.1
+      researcher:    0.3
+      narrator:      0.7
+      parameterizer: 0.4
+      critic:        0.2
+      executor:      0.1
+
+    max_iterations:
+      scout:         5
+      researcher:    8
+      narrator:      8
+      parameterizer: 8
+      critic:        6
+      executor:      4
 
   # ── Post-processor agent overrides ────────────────────────────────
   post_processor:
     workspace: agents/post_processor/workspace
-    temperature: 0.3
-    max_tool_iterations: 5
+    temperature: 0.3          # legacy default; preserved
+    max_tool_iterations: 5    # legacy default; preserved
     reasoning_effort: medium
+
+    # ── Multi-agent architecture (rev 3 Phase 6) ────────────────────
+    # Legacy single-agent loop was removed; the ``architecture`` key is
+    # no longer read and kept here only for operator documentation.
+    max_dispatches: 30        # total orchestrator decisions per run
+    runs_retention: 100
+
+    default_model: anthropic/claude-sonnet-4-6
+    default_temperature: 0.3
+    default_max_tokens: 4096
+    default_max_iterations: 10
+
+    models:
+      orchestrator:    anthropic/claude-sonnet-4-6
+      profiler:        anthropic/claude-haiku-4-5-20251001
+      diagnostician:   anthropic/claude-sonnet-4-6
+      modifier:        anthropic/claude-sonnet-4-6
+      validator:       anthropic/claude-sonnet-4-6
+      reporter:        anthropic/claude-haiku-4-5-20251001
+
+    temperatures:
+      orchestrator:    0.1
+      profiler:        0.1
+      diagnostician:   0.3
+      modifier:        0.3
+      validator:       0.2
+      reporter:        0.1
+
+    max_tokens:
+      orchestrator:    1024
+      profiler:        4096
+      diagnostician:   6144
+      modifier:        2048
+      validator:       4096
+      reporter:        2048
+
+    max_iterations:
+      orchestrator:    3
+      profiler:        6
+      diagnostician:   8
+      modifier:        6
+      validator:       6
+      reporter:        4
+
+    dispatch_caps:
+      profiler:        1
+      diagnostician:   4
+      modifier:       15
+      validator:       5
+      reporter:        1
 
 # ── LLM providers ──────────────────────────────────────────────────
 # API keys are read from .env (see .env.example).
