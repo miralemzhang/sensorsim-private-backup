@@ -142,15 +142,64 @@ def _compute_metrics(y_true: np.ndarray, y_pred: np.ndarray, y_prob: np.ndarray 
         out["specificity_macro"] = float("nan")
 
     if y_prob is not None:
+        y_prob = np.asarray(y_prob)
+
+        # Always include AUC keys for consistent downstream parsing.
+        out.setdefault("auc_roc", float("nan"))
+        out.setdefault("auc_pr", float("nan"))
+        out.setdefault("auc_roc_ovr_macro", float("nan"))
+        out.setdefault("auc_pr_macro", float("nan"))
+
         try:
-            if num_classes == 2:
-                pos = y_prob[:, 1]
-                out["auc_roc"] = float(roc_auc_score(y_true, pos))
-                out["auc_pr"] = float(average_precision_score(y_true, pos))
+            if int(num_classes) == 2:
+                if y_prob.ndim == 2 and y_prob.shape[1] >= 2 and len(np.unique(y_true)) >= 2:
+                    pos = y_prob[:, 1]
+                    try:
+                        out["auc_roc"] = float(roc_auc_score(y_true, pos))
+                    except Exception:
+                        out["auc_roc"] = float("nan")
+                    try:
+                        out["auc_pr"] = float(average_precision_score(y_true, pos))
+                    except Exception:
+                        out["auc_pr"] = float("nan")
             else:
-                out["auc_roc_ovr_macro"] = float(roc_auc_score(y_true, y_prob, multi_class="ovr", average="macro"))
-                out["auc_pr_macro"] = float(average_precision_score(y_true, y_prob, average="macro"))
+                # Multiclass AUCs can fail when some classes are missing from y_true
+                # (common for smaller splits), because sklearn expects y_prob columns
+                # to match the inferred label set.
+                present = np.unique(y_true.astype(int))
+                if present.size >= 2 and y_prob.ndim == 2 and y_prob.shape[1] >= int(num_classes):
+                    aucs = []
+                    aps = []
+                    for c in np.sort(present).astype(int).tolist():
+                        if c < 0 or c >= y_prob.shape[1]:
+                            continue
+                        y_c = (y_true.astype(int) == int(c)).astype(int)
+                        if len(np.unique(y_c)) < 2:
+                            continue
+                        try:
+                            aucs.append(float(roc_auc_score(y_c, y_prob[:, int(c)])))
+                        except Exception:
+                            pass
+                        try:
+                            aps.append(float(average_precision_score(y_c, y_prob[:, int(c)])))
+                        except Exception:
+                            pass
+                    out["auc_roc_ovr_macro"] = float(np.mean(aucs)) if aucs else float("nan")
+                    out["auc_pr_macro"] = float(np.mean(aps)) if aps else float("nan")
+
+                    # For multiclass datasets, downstream code typically expects AUROC/AUPRC in
+                    # auc_roc/auc_pr columns. If the binary AUC slots are unset (nan), surface
+                    # the multiclass OVR-macro values there.
+                    if not np.isfinite(out.get("auc_roc", float("nan"))) and np.isfinite(
+                        out.get("auc_roc_ovr_macro", float("nan"))
+                    ):
+                        out["auc_roc"] = float(out["auc_roc_ovr_macro"])
+                    if not np.isfinite(out.get("auc_pr", float("nan"))) and np.isfinite(
+                        out.get("auc_pr_macro", float("nan"))
+                    ):
+                        out["auc_pr"] = float(out["auc_pr_macro"])
         except Exception:
+            # Keep nan defaults.
             pass
 
     return out
@@ -206,8 +255,11 @@ def _predict_test_outputs(model: nn.Module, dl: DataLoader, device: torch.device
 
         logits = model(x)
         probs = torch.softmax(logits, dim=1)
-        y_true_list.append(y.detach().cpu())
-        prob_list.append(probs.detach().cpu())
+        # Ignore invalid/unmapped targets (e.g. y=-1)
+        mask = (y != -1)
+        if int(mask.sum().item()) > 0:
+            y_true_list.append(y[mask].detach().cpu())
+            prob_list.append(probs[mask].detach().cpu())
 
         del x, y, logits, probs
 
@@ -279,10 +331,10 @@ def _infer_axial_mode(cfg: Dict[str, Any]) -> str:
     return "uniaxial" if axes == 1 else "triaxial"
 
 
-def _infer_hz_and_window(cfg: Dict[str, Any]) -> Tuple[int, int]:
+def _infer_hz_and_window(cfg: Dict[str, Any]) -> Tuple[float, int]:
     ecfg = (cfg.get("eval_motion", {}) or {})
     dcfg = (cfg.get("data", {}) or {})
-    hz = int(ecfg.get("sampling_rate") or dcfg.get("hz", 20))
+    hz = float(ecfg.get("sampling_rate") or dcfg.get("hz", 20))
     window_sec = int(ecfg.get("window_sec") or dcfg.get("window_sec", 60))
     return hz, window_sec
 
@@ -358,6 +410,12 @@ def _save_results_table(results: Dict[str, Any], save_dir: Path, prefix: str) ->
     rows: List[Dict[str, Any]] = []
     per_ds = results.get(prefix, {}) or {}
     for dataset_name, res in per_ds.items():
+        auc_roc = res.get("auc_roc", float("nan"))
+        auc_pr = res.get("auc_pr", float("nan"))
+        if not np.isfinite(float(auc_roc)):
+            auc_roc = res.get("auc_roc_ovr_macro", float("nan"))
+        if not np.isfinite(float(auc_pr)):
+            auc_pr = res.get("auc_pr_macro", float("nan"))
         rows.append(
             {
                 "dataset": dataset_name,
@@ -369,8 +427,8 @@ def _save_results_table(results: Dict[str, Any], save_dir: Path, prefix: str) ->
                 "recall_macro": res.get("recall_macro", float("nan")),
                 "sensitivity_macro": res.get("sensitivity_macro", float("nan")),
                 "specificity_macro": res.get("specificity_macro", float("nan")),
-                "auc_roc": res.get("auc_roc", res.get("auc_roc_ovr_macro", float("nan"))),
-                "auc_pr": res.get("auc_pr", res.get("auc_pr_macro", float("nan"))),
+                "auc_roc": auc_roc,
+                "auc_pr": auc_pr,
                 "n_samples": res.get("n", 0),
                 "n_classes": res.get("num_classes", 0),
                 "train_n": res.get("train_n", 0),
@@ -573,12 +631,17 @@ def _train_one_epoch(model: nn.Module, dl: DataLoader, opt: torch.optim.Optimize
     model.train()
     total = 0.0
     n = 0
-    loss_fn = nn.CrossEntropyLoss()
+    loss_fn = nn.CrossEntropyLoss(ignore_index=-1)
 
     for batch in dl:
         x, y = batch[0], batch[1]
         x = x.to(device, non_blocking=True).float()
         y = y.to(device, non_blocking=True).long()
+
+        # Skip batches that contain only ignored targets.
+        if int((y != -1).sum().item()) == 0:
+            del x, y
+            continue
 
         logits = model(x)
         loss = loss_fn(logits, y)
@@ -600,12 +663,16 @@ def _eval_loss(model: nn.Module, dl: DataLoader, device: torch.device) -> float:
     model.eval()
     total = 0.0
     n = 0
-    loss_fn = nn.CrossEntropyLoss()
+    loss_fn = nn.CrossEntropyLoss(ignore_index=-1)
 
     for batch in dl:
         x, y = batch[0], batch[1]
         x = x.to(device, non_blocking=True).float()
         y = y.to(device, non_blocking=True).long()
+
+        if int((y != -1).sum().item()) == 0:
+            del x, y
+            continue
 
         logits = model(x)
         loss = loss_fn(logits, y)
@@ -631,8 +698,9 @@ def _eval_accuracy(model: nn.Module, dl: DataLoader, device: torch.device) -> fl
 
         logits = model(x)
         preds = logits.argmax(dim=1)
-        correct += int((preds == y).sum().item())
-        total += int(y.numel())
+        mask = (y != -1)
+        correct += int(((preds == y) & mask).sum().item())
+        total += int(mask.sum().item())
 
         del x, y, logits, preds
 
@@ -691,7 +759,7 @@ def run_motion_supervised_baseline(cfg: Dict[str, Any], model_name: BaselineMode
     split_path_template = scfg.get("split_path_template", None) or ecfg.get("split_path_template", None)
     allow_oob_frozen_splits = bool(scfg.get("allow_oob_frozen_splits", False))
 
-    epochs = int(scfg.get("epochs", 20))
+    epochs = int(scfg.get("epochs", 200))
     lr = float(scfg.get("lr", 1e-3))
     wd = float(scfg.get("weight_decay", 0.0))
 
@@ -806,8 +874,12 @@ def run_motion_supervised_baseline(cfg: Dict[str, Any], model_name: BaselineMode
             print(f"  → {dataset_name}: ERROR - {err}")
             return
 
-        auc_roc = res.get("auc_roc", res.get("auc_roc_ovr_macro", float("nan")))
-        auc_pr = res.get("auc_pr", res.get("auc_pr_macro", float("nan")))
+        auc_roc = res.get("auc_roc", float("nan"))
+        auc_pr = res.get("auc_pr", float("nan"))
+        if not np.isfinite(float(auc_roc)):
+            auc_roc = res.get("auc_roc_ovr_macro", float("nan"))
+        if not np.isfinite(float(auc_pr)):
+            auc_pr = res.get("auc_pr_macro", float("nan"))
 
         parts = [
             f"acc={_fmt(res.get('acc'))}",
@@ -844,6 +916,68 @@ def run_motion_supervised_baseline(cfg: Dict[str, Any], model_name: BaselineMode
         print(f"[{ds_idx+1}/{len(dataset_keys)}] Supervised baseline on {key}")
         print(f"{'='*60}")
 
+        # Resolve frozen split path early so we can decide how to handle placement.
+        split_path: Path | None = None
+        split_dir: Path | None = None
+        if use_frozen_splits:
+            if isinstance(split_path_template, str) and "{dataset}" in split_path_template:
+                split_path = Path(split_path_template.format(dataset=key))
+            elif isinstance(frozen_splits_dir, str) and frozen_splits_dir:
+                split_path = Path(frozen_splits_dir) / f"{key}_splits.json"
+            if split_path is None:
+                print("  ERROR resolving frozen split: use_frozen_splits=True but neither split_path_template nor frozen_splits_dir is set")
+                results[prefix][key] = {"acc": float("nan"), "n": 0, "error": "split_path_missing"}
+                _print_dataset_report(key, results[prefix][key])
+                _maybe_save_intermediate()
+                continue
+            if not split_path.exists():
+                print(f"  ERROR: Frozen split file not found: {split_path}")
+                results[prefix][key] = {"acc": float("nan"), "n": 0, "error": f"split_not_found: {str(split_path)}"}
+                _print_dataset_report(key, results[prefix][key])
+                _maybe_save_intermediate()
+                continue
+            split_dir = split_path.parent
+
+        requested_placement = ecfg.get("placement", None)
+        placement_for_split = None
+        ds_placement = requested_placement
+
+        # If placement is not explicitly set, but we're using frozen splits, we can still
+        # enforce a per-dataset default placement *via the split indices* (legacy split dirs).
+        if use_frozen_splits and requested_placement is None and split_dir is not None:
+            try:
+                defaults_path = split_dir / "default_arm_placements.json"
+                if defaults_path.exists():
+                    payload = json.loads(defaults_path.read_text(encoding="utf-8"))
+                    defaults = payload.get("defaults", {}) if isinstance(payload, dict) else {}
+                    if isinstance(defaults, dict) and key in defaults:
+                        requested_placement = defaults.get(key)
+                        if requested_placement is not None:
+                            print(f"  Default placement from frozen splits: {key} -> {requested_placement}")
+            except Exception as e:
+                print(f"  Warning: failed to load default placements from frozen splits: {e}")
+            ds_placement = requested_placement
+
+        # Decide whether frozen split indices are defined against an unfiltered dataset window list
+        # (legacy behavior) or a placement-filtered dataset (default-placement-only splits).
+        if use_frozen_splits and requested_placement is not None and split_dir is not None:
+            try:
+                has_defaults = (split_dir / "default_arm_placements.json").exists()
+                has_by_place = (split_dir / f"{key}_splits_by_placement.json").exists()
+                has_only = False
+                if isinstance(requested_placement, str) and requested_placement.strip():
+                    ptag = requested_placement.strip().lower()
+                    has_only = (split_dir / f"{key}_{ptag}_only_splits.json").exists()
+                split_is_unfiltered_indexed = bool(has_defaults or has_by_place or has_only)
+            except Exception:
+                split_is_unfiltered_indexed = False
+
+            if split_is_unfiltered_indexed:
+                # Explicitly disable placement filtering in MotionDataset.
+                # (placement=None now defaults to config.default_placement for some datasets.)
+                ds_placement = []
+                placement_for_split = requested_placement
+
         try:
             ds = motion.MotionDataset(
                 data_root=data_root,
@@ -852,12 +986,13 @@ def run_motion_supervised_baseline(cfg: Dict[str, Any], model_name: BaselineMode
                 window_size=int(window_size),
                 sensor_types=ecfg.get("sensor_types", "accelerometer"),
                 axial_mode=axial_mode,
-                placement=ecfg.get("placement", None),
+                placement=ds_placement,
                 label_column=ecfg.get("label_column", None),
                 # Use MotionDataset defaults (matches frozen split generation);
                 # Recofit default is enforced to top-7 in motion_dataloader.py.
                 top_k_labels=ecfg.get("top_k_labels", None),
                 mode=ecfg.get("mode", "nonoverlap"),
+                overlap_stride_samples=int(ecfg.get("overlap_stride_samples", 1)),
                 preload=preload,
                 return_majority_label=bool(ecfg.get("return_majority_label", True)),
                 max_unwanted_frac=float(ecfg.get("max_unwanted_frac", 0.5)),
@@ -911,66 +1046,24 @@ def run_motion_supervised_baseline(cfg: Dict[str, Any], model_name: BaselineMode
         try:
             split_source = "stratified"
             if use_frozen_splits:
-                split_path: Path | None = None
-                if isinstance(split_path_template, str) and "{dataset}" in split_path_template:
-                    split_path = Path(split_path_template.format(dataset=key))
-                elif isinstance(frozen_splits_dir, str) and frozen_splits_dir:
-                    split_path = Path(frozen_splits_dir) / f"{key}_splits.json"
-
                 if split_path is None:
-                    raise ValueError("use_frozen_splits=True but neither split_path_template nor frozen_splits_dir is set")
-                if not split_path.exists():
-                    raise FileNotFoundError(f"Frozen split file not found: {split_path}")
+                    raise ValueError("Internal error: split_path was not resolved")
 
-                payload = _load_frozen_split_payload(split_path)
-                splits = payload.get("splits", {}) or {}
+                if hasattr(motion, "get_split_indices_for_dataset"):
+                    splits, payload = motion.get_split_indices_for_dataset(
+                        ds,
+                        split_path,
+                        allow_oob=bool(allow_oob_frozen_splits),
+                        placement=placement_for_split,
+                    )
+                else:
+                    payload = _load_frozen_split_payload(split_path)
+                    splits = payload.get("splits", {}) or {}
+
                 train_idx = list(splits.get("train", []))
                 val_idx = list(splits.get("val", []))
                 test_idx = list(splits.get("test", []))
                 split_source = str(split_path)
-
-                n = int(len(ds))
-                expected_n = payload.get("n_windows", None)
-
-                def _split_stats(idxs: List[int]) -> Dict[str, int]:
-                    if not idxs:
-                        return {"n": 0, "min": 0, "max": -1, "oob": 0}
-                    mn = int(min(idxs))
-                    mx = int(max(idxs))
-                    oob = sum(1 for i in idxs if i < 0 or i >= n)
-                    return {"n": int(len(idxs)), "min": mn, "max": mx, "oob": int(oob)}
-
-                stats_train = _split_stats(train_idx)
-                stats_val = _split_stats(val_idx)
-                stats_test = _split_stats(test_idx)
-                total_oob = stats_train["oob"] + stats_val["oob"] + stats_test["oob"]
-
-                if total_oob > 0 or (expected_n is not None and int(expected_n) != n):
-                    msg = (
-                        f"Frozen split mismatch for {key}: current_len={n}, "
-                        f"split_file_n_windows={expected_n}. "
-                        f"OOB counts train/val/test={stats_train['oob']}/{stats_val['oob']}/{stats_test['oob']} "
-                        f"(idx ranges train={stats_train['min']}..{stats_train['max']}, "
-                        f"val={stats_val['min']}..{stats_val['max']}, test={stats_test['min']}..{stats_test['max']}). "
-                        "This usually means the dataset window indexing changed (different hz/window_sec/mode/top_k_labels/" \
-                        "max_unwanted_frac/max_windows/subsample_ratio/max_files_per_dataset/etc) since the splits were generated."
-                    )
-                    if not allow_oob_frozen_splits:
-                        raise ValueError(msg + " Set eval_motion.supervised.allow_oob_frozen_splits=true to drop OOB indices, or regenerate splits with the exact same dataset settings.")
-
-                    def _filter_in_range(idxs: List[int]) -> List[int]:
-                        return [int(i) for i in idxs if 0 <= int(i) < n]
-
-                    train_idx2 = _filter_in_range(train_idx)
-                    val_idx2 = _filter_in_range(val_idx)
-                    test_idx2 = _filter_in_range(test_idx)
-                    print("  WARNING:", msg)
-                    print(
-                        "  WARNING: Dropping out-of-range indices (allow_oob_frozen_splits=true). "
-                        f"Sizes train/val/test {len(train_idx)}/{len(val_idx)}/{len(test_idx)} -> "
-                        f"{len(train_idx2)}/{len(val_idx2)}/{len(test_idx2)}"
-                    )
-                    train_idx, val_idx, test_idx = train_idx2, val_idx2, test_idx2
             else:
                 train_idx, val_idx, test_idx = _stratified_split(ys, seed=seed, train_frac=train_frac, val_frac=val_frac)
         except Exception as e:
@@ -1007,7 +1100,10 @@ def run_motion_supervised_baseline(cfg: Dict[str, Any], model_name: BaselineMode
 
             def __getitem__(self, i):
                 x, y = self.base[self.indices[i]]
-                return x, torch.tensor(self.mapping[int(y)], dtype=torch.long)
+                y_int = int(y)
+                if y_int not in self.mapping:
+                    return x, torch.tensor(-1, dtype=torch.long)
+                return x, torch.tensor(self.mapping[y_int], dtype=torch.long)
 
         train_set = _MappedSubset(ds, train_idx, label_map)
         val_set = _MappedSubset(ds, val_idx, label_map)

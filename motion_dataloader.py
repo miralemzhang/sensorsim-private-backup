@@ -388,9 +388,9 @@ TOP_K_LABELS = {
 }
 
 PRIORITY_LABELS = {
-    'daphnet_fog': [('2', 0.05)],  # Freezing of gait
-    'FoGTurning': [('1', 0.05)],  # Freezing of gait
-    'OdayFoG': [('1', 0.05)],  # Freezing of gait
+    'daphnet_fog': [('2', 0.2)],  # Freezing of gait
+    'FoGTurning': [('1', 0.2)],  # Freezing of gait
+    'OdayFoG': [('1', 0.2)],  # Freezing of gait
 }
 
 # Label frequencies for each dataset (sorted by count descending)
@@ -908,6 +908,7 @@ class MotionDataset(Dataset):
         preload: bool = False,
         labels_only: bool = False,
         mode: Literal['overlap', 'nonoverlap'] = 'nonoverlap',
+        overlap_stride_samples: int = 1,
         return_majority_label: bool = True,
         max_unwanted_frac: float = 0.5,
         max_files_per_dataset: Optional[int] = None,  # NEW
@@ -928,6 +929,15 @@ class MotionDataset(Dataset):
         self.preload = preload
         self.labels_only = bool(labels_only)
         self.mode = mode
+        try:
+            overlap_stride_samples = int(overlap_stride_samples)
+        except Exception as e:
+            raise ValueError(
+                f"overlap_stride_samples must be an int, got {overlap_stride_samples!r}: {e}"
+            )
+        if overlap_stride_samples < 1:
+            raise ValueError(f"overlap_stride_samples must be >= 1, got {overlap_stride_samples}")
+        self.overlap_stride_samples = overlap_stride_samples
         self.return_majority_label = return_majority_label
         self.max_unwanted_frac = float(max_unwanted_frac)
         self.max_files_per_dataset = max_files_per_dataset
@@ -1183,7 +1193,7 @@ class MotionDataset(Dataset):
         signal, labels = self._load_sample_data(sample)
         
         return signal, labels
-    
+
     def clear_cache(self):
         """Clear the sample cache to free memory."""
         self._sample_cache.clear()
@@ -1213,9 +1223,12 @@ class MotionDataset(Dataset):
 
     def get_window_placement(self, window_idx: int) -> Optional[str]:
         """Return placement tag for a window index into this dataset."""
-        if window_idx < 0 or window_idx >= len(self.valid_windows):
-            raise IndexError(f"window_idx {window_idx} out of range [0, {len(self.valid_windows)})")
-        sample_idx, _window_offset = self.valid_windows[window_idx]
+        if window_idx < 0 or window_idx >= len(self):
+            raise IndexError(f"window_idx {window_idx} out of range [0, {len(self)})")
+        if self.mode == 'overlap':
+            sample_idx, _start = self.valid_random_starts[window_idx]
+        else:
+            sample_idx, _window_offset = self.valid_windows[window_idx]
         return self.get_sample_placement(int(sample_idx))
     
     def get_memory_usage(self) -> float:
@@ -1436,6 +1449,12 @@ class MotionDataset(Dataset):
         self.valid_random_starts = []
         self.total_windows = 0
         self.total_windows_before_filter = 0
+
+        # When in overlap mode and returning majority labels, we also track labels
+        # aligned to valid_random_starts so get_all_labels() matches len(self).
+        random_start_labels_list = (
+            [] if (self.mode == 'overlap' and self.return_majority_label) else None
+        )
         
         # Track labels if return_majority_label is True
         window_labels_list = [] if self.return_majority_label else None
@@ -1481,7 +1500,8 @@ class MotionDataset(Dataset):
                 if self.mode == 'overlap':
                     max_start = resampled_length - self.window_size
                     if max_start > 0:
-                        all_starts = np.arange(max_start + 1)
+                        stride = int(getattr(self, "overlap_stride_samples", 1))
+                        all_starts = np.arange(0, max_start + 1, stride, dtype=np.int64)
                         all_ends = all_starts + self.window_size
                         all_num_unwanted = cumsum[all_ends] - cumsum[all_starts]
                         valid_mask = all_num_unwanted <= threshold
@@ -1489,6 +1509,9 @@ class MotionDataset(Dataset):
 
                         for start in valid_starts:
                             self.valid_random_starts.append((sample_idx, int(start)))
+                            if random_start_labels_list is not None:
+                                label_window = encoded_labels[int(start):int(start) + self.window_size]
+                                random_start_labels_list.append(self._get_window_label(label_window))
             else:
                 # No labels - keep all windows
                 for window_offset in range(num_windows):
@@ -1499,8 +1522,11 @@ class MotionDataset(Dataset):
                 if self.mode == 'overlap':
                     max_start = resampled_length - self.window_size
                     if max_start > 0:
-                        for start in range(max_start + 1):
+                        stride = int(getattr(self, "overlap_stride_samples", 1))
+                        for start in range(0, max_start + 1, stride):
                             self.valid_random_starts.append((sample_idx, start))
+                            if random_start_labels_list is not None:
+                                random_start_labels_list.append(0)
         
         # Convert to numpy array for fast access
         if window_labels_list is not None:
@@ -1598,8 +1624,18 @@ class MotionDataset(Dataset):
         
         self.total_windows = len(self.valid_windows)
         self.total_random_positions = len(self.valid_random_starts)
-        
-        print(f"  Final dataset size: {self.total_windows} windows")
+
+        if random_start_labels_list is not None:
+            self.random_start_labels = np.asarray(random_start_labels_list, dtype=np.int64)
+
+        if self.mode == 'overlap':
+            print(
+                f"  Final dataset size: {self.total_random_positions} windows "
+                f"(overlap stride={getattr(self, 'overlap_stride_samples', 1)} samples; "
+                f"nonoverlap_windows={self.total_windows})"
+            )
+        else:
+            print(f"  Final dataset size: {self.total_windows} windows")
     
     def _compute_num_channels(self) -> int:
         """Compute number of output channels based on sensor types and axial mode."""
@@ -2014,7 +2050,16 @@ class MotionDataset(Dataset):
         """
         if not self.return_majority_label:
             raise ValueError("get_all_labels() only works with return_majority_label=True")
-        
+
+        if self.mode == 'overlap':
+            if not hasattr(self, 'random_start_labels') or self.random_start_labels is None:
+                raise RuntimeError("Overlap-mode labels not computed during initialization")
+            if len(self.random_start_labels) != len(self.valid_random_starts):
+                raise RuntimeError(
+                    f"Overlap-mode label length mismatch: labels={len(self.random_start_labels)} vs windows={len(self.valid_random_starts)}"
+                )
+            return self.random_start_labels
+
         if self.window_labels is None:
             raise RuntimeError("Window labels not computed during initialization")
         
