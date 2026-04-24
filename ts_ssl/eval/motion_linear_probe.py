@@ -31,6 +31,7 @@ from sklearn.metrics import (
 import matplotlib.pyplot as plt
 import matplotlib
 matplotlib.use('Agg')  # Non-interactive backend
+import time
 
 def _load_motion_module(py_path: str):
     py_path = str(py_path)
@@ -169,6 +170,51 @@ def _subsample_indices_stratified(
     return out.tolist()
 
 
+def _cap_indices_per_class_within_split(
+    indices: list[int] | np.ndarray,
+    labels: np.ndarray,
+    max_per_class: int,
+    seed: int,
+) -> list[int]:
+    """Randomly cap windows per class within a single split index list.
+
+    Does not change global dataset indexing. If a class appears in this split at
+    least once, it still appears at least once after capping (for max_per_class >= 1).
+    """
+    if max_per_class is None or int(max_per_class) <= 0:
+        return list(indices)
+
+    k = int(max_per_class)
+    idx = np.asarray(indices, dtype=int)
+    if idx.size == 0:
+        return []
+
+    y = labels[idx]
+    rng = np.random.default_rng(int(seed))
+    parts: list[np.ndarray] = []
+    for cls in np.unique(y):
+        cls_idx = idx[y == cls]
+        if cls_idx.size == 0:
+            continue
+        rng.shuffle(cls_idx)
+        take = min(cls_idx.size, k)
+        parts.append(cls_idx[:take])
+
+    if not parts:
+        return []
+
+    out = np.concatenate(parts)
+    rng.shuffle(out)
+    return out.tolist()
+
+
+def _labels_present(indices: list[int], labels: np.ndarray) -> set[int]:
+    if not indices:
+        return set()
+    idx = np.asarray(indices, dtype=int)
+    return set(np.unique(labels[idx]).tolist())
+
+
 @torch.inference_mode()
 def _encode_dataset(module, dl, device):
     module.eval()
@@ -179,6 +225,15 @@ def _encode_dataset(module, dl, device):
         return torch.empty((0, 0), dtype=torch.float32), torch.empty((0,), dtype=torch.long)
 
     use_amp = (device.type == "cuda")
+    # Large backbones (notably PatchTST-large) can overflow under fp16 autocast and
+    # produce NaN/Inf embeddings, which then makes AUROC/AUPRC undefined.
+    # Prefer bf16 when available and retry in full fp32 if non-finite outputs appear.
+    amp_dtype = None
+    if use_amp:
+        try:
+            amp_dtype = torch.bfloat16 if torch.cuda.is_bf16_supported() else torch.float16
+        except Exception:
+            amp_dtype = torch.float16
     for batch in tqdm(dl, total=len(dl)):
         x, y = batch[0], batch[1]
 
@@ -188,7 +243,14 @@ def _encode_dataset(module, dl, device):
 
         x = x.to(device, non_blocking=True)
 
-        with torch.amp.autocast(enabled=use_amp, device_type="cuda"):
+        if use_amp:
+            with torch.amp.autocast(enabled=True, device_type="cuda", dtype=amp_dtype):
+                z = module.encode(x)
+            # If autocast produced non-finite values, recompute in fp32.
+            if not torch.isfinite(z).all():
+                with torch.amp.autocast(enabled=False):
+                    z = module.encode(x)
+        else:
             z = module.encode(x)
 
         # Some backbones may emit fp16 under autocast; keep embeddings in fp32 for
@@ -218,6 +280,7 @@ def _fit_linear_head(
     seed: int,
     device: torch.device,
     batch_size: int = 256,
+    early_stopping: Dict[str, Any] | None = None,
 ):
     """Fit linear head with improved memory management."""
     torch.manual_seed(seed)
@@ -238,8 +301,24 @@ def _fit_linear_head(
     best_val = float("inf")
     best_train = float("inf")
     best_state = None
+    best_epoch: int | None = None
     train_history = []
     val_history = []
+
+    es_cfg = early_stopping or {}
+    es_enabled = bool(es_cfg.get("enabled", False))
+    es_patience = es_cfg.get("patience", None)
+    es_min_delta = float(es_cfg.get("min_delta", 0.0))
+    es_warmup = int(es_cfg.get("warmup_epochs", 0))
+
+    # If patience is not set, treat early stopping as disabled.
+    if es_patience is None:
+        es_enabled = False
+    es_patience = int(es_patience) if es_enabled else 0
+
+    bad_epochs = 0
+
+    autocast_device_type = "cuda" if device.type == "cuda" else "cpu"
 
     for epoch in range(int(epochs)):
         head.train()
@@ -274,13 +353,23 @@ def _fit_linear_head(
                 val_history.append(vloss)
                 del logits
 
-            if vloss < best_val:
+            if vloss < (best_val - es_min_delta):
                 best_val = vloss
+                best_epoch = epoch
+                bad_epochs = 0
                 best_state = {k: v.detach().cpu().clone() for k, v in head.state_dict().items()}
+            else:
+                bad_epochs += 1
         else:
-            if avg_train_loss < best_train:
+            # No val split: monitor training loss.
+            val_history.append(float("nan"))
+            if avg_train_loss < (best_train - es_min_delta):
                 best_train = avg_train_loss
+                best_epoch = epoch
+                bad_epochs = 0
                 best_state = {k: v.detach().cpu().clone() for k, v in head.state_dict().items()}
+            else:
+                bad_epochs += 1
 
         if (epoch + 1) % 5 == 0:
             if has_val:
@@ -288,11 +377,35 @@ def _fit_linear_head(
             else:
                 print(f"    Epoch {epoch+1}/{epochs}: train_loss={avg_train_loss:.4f}")
 
+        if es_enabled and (epoch + 1) > es_warmup and bad_epochs >= es_patience:
+            monitor = "val_loss" if has_val else "train_loss"
+            best = best_val if has_val else best_train
+            print(
+                f"    EarlyStopping: stop at epoch {epoch+1}/{epochs} (monitor={monitor}, best={best:.6f}, "
+                f"patience={es_patience}, min_delta={es_min_delta})",
+                flush=True,
+            )
+            break
+
     if best_state is not None:
         head.load_state_dict(best_state)
     head.eval()
-    
-    return head, train_history, val_history
+
+    fit_info: Dict[str, Any] = {
+        "monitor": "val_loss" if has_val else "train_loss",
+        "best_epoch": (int(best_epoch) + 1) if best_epoch is not None else None,
+        "best_val_loss": float(best_val) if has_val else None,
+        "best_train_loss": float(best_train) if not has_val else None,
+        "epochs_ran": int(len(train_history)),
+        "early_stopping": {
+            "enabled": bool(es_enabled),
+            "patience": int(es_patience) if es_enabled else None,
+            "min_delta": float(es_min_delta),
+            "warmup_epochs": int(es_warmup),
+        },
+    }
+
+    return head, train_history, val_history, fit_info
 
 
 def _fit_full_finetune(
@@ -305,8 +418,11 @@ def _fit_full_finetune(
     weight_decay: float,
     seed: int,
     device: torch.device,
+    use_amp: bool = False,
+    amp_dtype: torch.dtype = torch.float16,
     max_grad_norm: float | None = 1.0,
-) -> Tuple[nn.Module, List[float], List[float]]:
+    early_stopping: Dict[str, Any] | None = None,
+) -> Tuple[nn.Module, List[float], List[float], Dict[str, Any]]:
     """Finetune backbone + linear classifier on raw windows."""
     torch.manual_seed(seed)
     np.random.seed(seed)
@@ -352,10 +468,38 @@ def _fit_full_finetune(
 
     best_val = float("inf")
     best_state = None
+    best_epoch: int | None = None
     train_hist: List[float] = []
     val_hist: List[float] = []
 
+    amp_enabled = bool(use_amp) and (device.type == "cuda")
+    if amp_enabled:
+        print(f"    AMP enabled for full_finetune (dtype={amp_dtype})")
+    autocast_device_type = "cuda" if device.type == "cuda" else "cpu"
+
+    # Prefer the newer torch.amp.GradScaler API when available.
+    try:
+        scaler = torch.amp.GradScaler(
+            autocast_device_type,
+            enabled=amp_enabled and amp_dtype == torch.float16,
+        )
+    except Exception:
+        scaler = torch.cuda.amp.GradScaler(enabled=amp_enabled and amp_dtype == torch.float16)
+
+    es_cfg = early_stopping or {}
+    es_enabled = bool(es_cfg.get("enabled", False))
+    es_patience = es_cfg.get("patience", None)
+    es_min_delta = float(es_cfg.get("min_delta", 0.0))
+    es_warmup = int(es_cfg.get("warmup_epochs", 0))
+
+    if es_patience is None:
+        es_enabled = False
+    es_patience = int(es_patience) if es_enabled else 0
+    bad_epochs = 0
+
+    t0 = time.perf_counter()
     for epoch in range(int(epochs)):
+        epoch_t0 = time.perf_counter()
         module.train()
         head.train()
         losses = []
@@ -363,12 +507,22 @@ def _fit_full_finetune(
         for batch in train_dl:
             x, y = batch[0].to(device, non_blocking=True).float(), batch[1].to(device, non_blocking=True).long()
             opt.zero_grad(set_to_none=True)
-            logits = encode_head(x)
-            loss = loss_fn(logits, y)
-            loss.backward()
-            if max_grad_norm is not None:
-                torch.nn.utils.clip_grad_norm_(params, float(max_grad_norm))
-            opt.step()
+            with torch.amp.autocast(enabled=amp_enabled, device_type=autocast_device_type, dtype=amp_dtype):
+                logits = encode_head(x)
+                loss = loss_fn(logits, y)
+
+            if scaler.is_enabled():
+                scaler.scale(loss).backward()
+                if max_grad_norm is not None:
+                    scaler.unscale_(opt)
+                    torch.nn.utils.clip_grad_norm_(params, float(max_grad_norm))
+                scaler.step(opt)
+                scaler.update()
+            else:
+                loss.backward()
+                if max_grad_norm is not None:
+                    torch.nn.utils.clip_grad_norm_(params, float(max_grad_norm))
+                opt.step()
             losses.append(loss.item())
             del x, y, logits, loss
 
@@ -382,20 +536,46 @@ def _fit_full_finetune(
         with torch.no_grad():
             for batch in val_dl:
                 x, y = batch[0].to(device, non_blocking=True).float(), batch[1].to(device, non_blocking=True).long()
-                logits = encode_head(x)
-                loss = loss_fn(logits, y)
+                with torch.amp.autocast(enabled=amp_enabled, device_type=autocast_device_type, dtype=amp_dtype):
+                    logits = encode_head(x)
+                    loss = loss_fn(logits, y)
                 vlosses.append(loss.item())
                 del x, y, logits, loss
 
         val_loss = float(np.mean(vlosses)) if vlosses else float("inf")
         val_hist.append(val_loss)
 
-        if val_loss < best_val:
+        # Periodic progress print (keeps SLURM logs alive and gives ETA)
+        if (epoch + 1) == 1 or (epoch + 1) % 5 == 0 or (epoch + 1) == int(epochs):
+            epoch_s = time.perf_counter() - epoch_t0
+            total_s = time.perf_counter() - t0
+            done = epoch + 1
+            avg_s = total_s / max(1, done)
+            eta_s = avg_s * max(0, int(epochs) - done)
+            print(
+                f"    Epoch {done}/{int(epochs)}: train_loss={train_loss:.4f}, val_loss={val_loss:.4f}, "
+                f"epoch_time={epoch_s:.1f}s, eta~{eta_s/60.0:.1f}m",
+                flush=True,
+            )
+
+        if val_loss < (best_val - es_min_delta):
             best_val = val_loss
+            best_epoch = epoch
+            bad_epochs = 0
             best_state = {
                 "module": {k: v.detach().cpu() for k, v in module.state_dict().items()},
                 "head": {k: v.detach().cpu() for k, v in head.state_dict().items()},
             }
+        else:
+            bad_epochs += 1
+
+        if es_enabled and (epoch + 1) > es_warmup and bad_epochs >= es_patience:
+            print(
+                f"    EarlyStopping: stop at epoch {epoch+1}/{int(epochs)} (monitor=val_loss, best={best_val:.6f}, "
+                f"patience={es_patience}, min_delta={es_min_delta})",
+                flush=True,
+            )
+            break
 
         # periodic cleanup
         gc.collect()
@@ -408,7 +588,21 @@ def _fit_full_finetune(
 
     module.eval()
     head.eval()
-    return head, train_hist, val_hist
+
+    fit_info: Dict[str, Any] = {
+        "monitor": "val_loss",
+        "best_epoch": (int(best_epoch) + 1) if best_epoch is not None else None,
+        "best_val_loss": float(best_val),
+        "epochs_ran": int(len(train_hist)),
+        "early_stopping": {
+            "enabled": bool(es_enabled),
+            "patience": int(es_patience) if es_enabled else None,
+            "min_delta": float(es_min_delta),
+            "warmup_epochs": int(es_warmup),
+        },
+    }
+
+    return head, train_hist, val_hist, fit_info
 
 
 def _build_encode_head_for_eval(module: Any, head: nn.Module, device: torch.device) -> nn.Module:
@@ -492,6 +686,13 @@ def _predict_probs_aggregate_mean(
         all_y.append(torch.as_tensor(y).long().cpu())
 
         del x_long, x_sub, z, logits, p_sub
+
+    if not all_probs:
+        raise ValueError(
+            "aggregate_mean produced no batches. This usually means the provided windows are shorter than "
+            f"base_window_size={base_window_size} (so k=L//base_window_size is 0 for all samples), or the "
+            "test split is empty after filtering."
+        )
 
     probs = torch.cat(all_probs, dim=0).numpy()
     y_true = torch.cat(all_y, dim=0).numpy()
@@ -616,6 +817,7 @@ def _save_results_table(results: Dict[str, Any], save_dir: Path, csv_name: str =
     """Save results as CSV and formatted text table."""
     rows = []
     for dataset_name, res in results["linear_probe"].items():
+        fit = (res.get("fit", {}) or {}) if isinstance(res, dict) else {}
         row = {
             "dataset": dataset_name,
             "accuracy": res.get("acc", float("nan")),
@@ -631,6 +833,8 @@ def _save_results_table(results: Dict[str, Any], save_dir: Path, csv_name: str =
             "train_n": res.get("train_n", 0),
             "val_n": res.get("val_n", 0),
             "test_n": res.get("test_n", 0),
+            "best_epoch": fit.get("best_epoch", None),
+            "epochs_ran": fit.get("epochs_ran", None),
             "error": res.get("error", ""),
         }
         rows.append(row)
@@ -869,7 +1073,13 @@ def run_motion_linear_probe(cfg: Dict[str, Any], module: Any, ckpt_path: str, ou
     axial_mode = _infer_axial_mode(cfg)
 
     extra_secs = ecfg.get("extra_eval_window_secs", []) or []
-    extra_secs = [int(s) for s in extra_secs if int(s) > 0 and int(s) != int(window_sec)]
+    # Extra eval is meant for *larger* windows where we can aggregate multiple base windows.
+    # E.g., base=30s with extra=[60] is valid. base=60s with extra=[30] is not.
+    extra_secs = [
+        int(s)
+        for s in extra_secs
+        if int(s) > 0 and int(s) != int(window_sec) and int(s) > int(window_sec)
+    ]
     extra_agg = str(ecfg.get("extra_eval_agg", "mean_prob"))
     save_prefix = str(ecfg.get("extra_eval_save_prefix", "linear_probe_results"))
     extra_results_by_sec = {s: {} for s in extra_secs}
@@ -908,6 +1118,13 @@ def run_motion_linear_probe(cfg: Dict[str, Any], module: Any, ckpt_path: str, ou
     num_workers = 0 if preload else int(lp.get("num_workers", 4))
     pin_memory = bool(lp.get("pin_memory", True)) and not preload
 
+    # Early stopping knobs
+    lp_es = (lp.get("early_stopping", {}) or {})
+    ft_es = ((ft.get("early_stopping", {}) or {}) if isinstance(ft, dict) else {})
+    # If user only specified eval_motion.linear_probe.early_stopping.*, reuse it for finetune.
+    if not ft_es and lp_es:
+        ft_es = dict(lp_es)
+
     flush_every_dataset = bool(ecfg.get("flush_every_dataset", True))
     flush_plots_every_dataset = bool(ecfg.get("flush_plots_every_dataset", False))
 
@@ -920,6 +1137,18 @@ def run_motion_linear_probe(cfg: Dict[str, Any], module: Any, ckpt_path: str, ou
     allow_oob_splits = bool(ecfg.get("allow_oob_splits", False))
 
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+
+    # Mixed precision control for full_finetune.
+    # We intentionally key off cfg.trainer.precision so existing sbatch scripts
+    # (which already set trainer.precision=16-mixed) behave as expected.
+    tcfg = (cfg.get("trainer", {}) or {})
+    prec = str(tcfg.get("precision", "32-true")).lower()
+    amp_enabled = ("16" in prec) or ("bf16" in prec)
+    if "bf16" in prec:
+        amp_dtype = torch.bfloat16
+    else:
+        amp_dtype = torch.float16
+
     module = module.to(device)
     module.eval()
 
@@ -958,6 +1187,9 @@ def run_motion_linear_probe(cfg: Dict[str, Any], module: Any, ckpt_path: str, ou
             "max_files_per_dataset": ecfg.get("max_files_per_dataset", None),
             "max_windows": ecfg.get("max_windows", None),
             "subsample_ratio": ecfg.get("subsample_ratio", None),
+            "capture24_split_max_windows_per_class": ecfg.get(
+                "capture24_split_max_windows_per_class", None
+            ),
         }
     }
 
@@ -1007,8 +1239,12 @@ def run_motion_linear_probe(cfg: Dict[str, Any], module: Any, ckpt_path: str, ou
 
         try:
             max_windows_per_class = None
-            if key == 'capture24':
-                max_windows_per_class = 2000
+            if key == "capture24":
+                # Frozen split indices are defined on the full filtered window list.
+                # Per-class downsampling must happen *after* split resolution; see
+                # eval_motion.capture24_split_max_windows_per_class.
+                if split_path_or_dir is None:
+                    max_windows_per_class = 1000
 
             module = _load_backbone_from_path(module, ckpt_path)
             module = module.to(device)
@@ -1077,6 +1313,7 @@ def run_motion_linear_probe(cfg: Dict[str, Any], module: Any, ckpt_path: str, ou
                 label_column=ecfg.get("label_column", None),
                 top_k_labels=top_k_labels,
                 mode=ecfg.get("mode", "nonoverlap"),
+                overlap_stride_samples=ecfg.get("overlap_stride_samples", 1),
                 preload=preload,
                 return_majority_label=bool(ecfg.get("return_majority_label", True)),
                 max_files_per_dataset=ecfg.get("max_files_per_dataset", None),
@@ -1153,12 +1390,66 @@ def run_motion_linear_probe(cfg: Dict[str, Any], module: Any, ckpt_path: str, ou
                 split_meta = payload.get("metadata", {}) or {}
                 if split_meta:
                     print(f"  Frozen split metadata keys: {sorted(split_meta.keys())}")
+
+                # Defensive checks: many confusing metric failures are caused by applying
+                # non-overlap split indices (n_windows ~ nonoverlap_windows) to an overlap-mode
+                # dataset (len(ds) much larger), or by stride mismatches.
+                n_windows = payload.get("n_windows", None)
+                if isinstance(n_windows, int) and n_windows > 0:
+                    # If split was generated for a much smaller indexing scheme, warn loudly.
+                    if len(ds) >= 10 * int(n_windows):
+                        mode_now = str(ecfg.get("mode", "nonoverlap"))
+                        print(
+                            f"  ⚠ Split/dataset indexing mismatch? split n_windows={n_windows} but len(ds)={len(ds)} "
+                            f"(eval_motion.mode={mode_now}). This often means a non-overlap split file is being applied "
+                            "to an overlap-mode dataset; AUROC can be missing if the resulting test subset is single-class."
+                        )
+
+                stride_in_split = split_meta.get("stride_samples", None)
+                stride_now = ecfg.get("overlap_stride_samples", None)
+                if stride_in_split is not None and stride_now is not None:
+                    try:
+                        if int(stride_in_split) != int(stride_now):
+                            print(
+                                f"  ⚠ Split stride mismatch: split stride_samples={int(stride_in_split)} vs "
+                                f"eval_motion.overlap_stride_samples={int(stride_now)}. Indices may not align."
+                            )
+                    except Exception:
+                        pass
             except Exception:
                 pass
         else:
             train_idx, val_idx, test_idx = _stratified_split(
                 ys, seed=seed, train_frac=train_frac, val_frac=val_frac
             )
+
+        # capture24 + frozen split: cap windows per class *within* each split so indices
+        # stay aligned with the frozen file while limiting compute.
+        cap_cfg = ecfg.get("capture24_split_max_windows_per_class", None)
+        if (
+            str(key) == "capture24"
+            and split_path_or_dir is not None
+            and cap_cfg is not None
+            and int(cap_cfg) > 0
+        ):
+            cap_k = int(cap_cfg)
+            global_classes = set(np.unique(ys).tolist())
+            before = (len(train_idx), len(val_idx), len(test_idx))
+            train_idx = _cap_indices_per_class_within_split(train_idx, ys, cap_k, seed + 11)
+            val_idx = _cap_indices_per_class_within_split(val_idx, ys, cap_k, seed + 22)
+            test_idx = _cap_indices_per_class_within_split(test_idx, ys, cap_k, seed + 33)
+            after = (len(train_idx), len(val_idx), len(test_idx))
+            print(
+                f"  capture24 per-split max_windows_per_class={cap_k}: "
+                f"train {before[0]}->{after[0]}, val {before[1]}->{after[1]}, test {before[2]}->{after[2]}"
+            )
+            for tag, part in (("train", train_idx), ("val", val_idx), ("test", test_idx)):
+                miss = sorted(global_classes - _labels_present(part, ys))
+                if miss:
+                    print(
+                        f"  ⚠ capture24 {tag} split has no windows for label(s) {miss} "
+                        "(inherited from frozen split; not caused by per-split capping)"
+                    )
         
         if len(train_idx) == 0 or len(test_idx) == 0:
             print(f"  Skipping {key}: insufficient data after split")
@@ -1258,11 +1549,12 @@ def run_motion_linear_probe(cfg: Dict[str, Any], module: Any, ckpt_path: str, ou
             yv_mapped = torch.tensor([label_map.get(int(y), 0) for y in yv])
             yte_mapped = torch.tensor([label_map.get(int(y), 0) for y in yte])
 
-            head, train_hist, val_hist = _fit_linear_head(
+            head, train_hist, val_hist, fit_info = _fit_linear_head(
                 Ztr, ytr_mapped, Zv, yv_mapped,
                 num_classes=num_classes, epochs=epochs, lr=lr,
                 weight_decay=wd, seed=seed, device=device,
                 batch_size=bs,
+                early_stopping=lp_es,
             )
 
             # We no longer need raw ds in linear probe mode.
@@ -1282,11 +1574,14 @@ def run_motion_linear_probe(cfg: Dict[str, Any], module: Any, ckpt_path: str, ou
                 _LabelMappedDataset(Subset(ds, val_idx), label_map), batch_size=bs, shuffle=False,
                 num_workers=num_workers, pin_memory=pin_memory, persistent_workers=False
             )
-            head, train_hist, val_hist = _fit_full_finetune(
+            head, train_hist, val_hist, fit_info = _fit_full_finetune(
                 module, dtrain_ft, dval_ft,
                 num_classes=num_classes, epochs=ft_epochs, lr=ft_lr,
                 weight_decay=ft_weight_decay, seed=seed, device=device,
+                use_amp=amp_enabled,
+                amp_dtype=amp_dtype,
                 max_grad_norm=ft_max_grad_norm,
+                early_stopping=ft_es,
             )
             del dtrain_ft, dval_ft
         else:
@@ -1323,7 +1618,8 @@ def run_motion_linear_probe(cfg: Dict[str, Any], module: Any, ckpt_path: str, ou
                 for batch in dtest_ft:
                     x = batch[0].to(device, non_blocking=True).float()
                     yb = batch[1]
-                    logits = encode_head(x)
+                    with torch.amp.autocast(enabled=(amp_enabled and device.type == "cuda"), device_type=("cuda" if device.type == "cuda" else "cpu"), dtype=amp_dtype):
+                        logits = encode_head(x)
                     pb = torch.softmax(logits, dim=1).cpu()
                     probs_list.append(pb)
                     y_true_list.append(torch.as_tensor(yb).long().cpu())
@@ -1356,6 +1652,7 @@ def run_motion_linear_probe(cfg: Dict[str, Any], module: Any, ckpt_path: str, ou
             "train_n": len(train_idx),
             "val_n": len(val_idx),
             "test_n": len(test_idx),
+            "fit": fit_info,
             }
         
         # ---- Extra eval on larger windows (aggregate mean prob) ----
@@ -1444,20 +1741,32 @@ def run_motion_linear_probe(cfg: Dict[str, Any], module: Any, ckpt_path: str, ou
             if extra_agg != "mean_prob":
                 raise ValueError(f"Unsupported extra_eval_agg={extra_agg} (only mean_prob supported)")
 
-            probs_b, y_true_b = _predict_probs_aggregate_mean(
-                module=module, head=head, dl=dtest_big, device=device, base_window_size=window_size
-            )
-            y_pred_b = probs_b.argmax(axis=1)
-            metrics_b = _compute_metrics(y_true=y_true_b, y_pred=y_pred_b, y_prob=probs_b, num_classes=num_classes)
-
-            extra_results_by_sec[big_sec][key] = {
-                **metrics_b,
-                "n": int(len(ys_big)),
-                "num_classes": int(num_classes),
-                "train_n": int(len(train_idx_b)),
-                "val_n": int(len(val_idx_b)),
-                "test_n": int(len(test_idx_b)),
-            }
+            try:
+                probs_b, y_true_b = _predict_probs_aggregate_mean(
+                    module=module, head=head, dl=dtest_big, device=device, base_window_size=window_size
+                )
+                y_pred_b = probs_b.argmax(axis=1)
+                metrics_b = _compute_metrics(
+                    y_true=y_true_b, y_pred=y_pred_b, y_prob=probs_b, num_classes=num_classes
+                )
+                extra_results_by_sec[big_sec][key] = {
+                    **metrics_b,
+                    "n": int(len(ys_big)),
+                    "num_classes": int(num_classes),
+                    "train_n": int(len(train_idx_b)),
+                    "val_n": int(len(val_idx_b)),
+                    "test_n": int(len(test_idx_b)),
+                }
+            except Exception as e:
+                extra_results_by_sec[big_sec][key] = {
+                    "acc": float("nan"),
+                    "n": int(len(ys_big)),
+                    "num_classes": int(num_classes),
+                    "train_n": int(len(train_idx_b)),
+                    "val_n": int(len(val_idx_b)),
+                    "test_n": int(len(test_idx_b)),
+                    "error": f"{type(e).__name__}: {e}",
+                }
 
             # cleanup big dataset
             del dtest_big
