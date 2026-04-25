@@ -111,13 +111,15 @@ eval_motion:
   dataloader_py: motion_dataloader.py
   data_root: /work/hdd/besp/shared_data/MotionFM_full_data
   sampling_rate: null     # defaults to data.hz
-  window_sec: 10          # defaults to data.window_sec
+  window_sec: null        # defaults to data.window_sec; do NOT hardcode a number here
+                          # or eval will silently use this instead of data.window_sec
+                          # when only data.window_sec is overridden.
   extra_eval_window_secs: [30, 60]  # additional window sizes to evaluate
   extra_eval_agg: mean_prob
   extra_eval_save_prefix: linear_probe_results
   split_dirs_by_window_sec:
     "10": ts_ssl/eval/splits_10s
-    "30": ts_ssl/eval/30s_default_splits
+    "30": ts_ssl/eval/splits_30s_stride1s
     "60": ts_ssl/eval/splits_60s
   mode: nonoverlap
   preload: true

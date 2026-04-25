@@ -170,6 +170,11 @@ def infer_preset_name_from_paths(config_paths: list[str]) -> str | None:
             return pp.stem  # e.g. medium.yaml -> "medium"
     return None
 
+
+def _should_strict_load_module(cfg: Dict[str, Any]) -> bool:
+    method = str((cfg.get("method", {}) or {}).get("name", "")).lower()
+    return method in {"dino", "simclr"}
+
 def apply_preset(cfg: Dict[str, Any]) -> Dict[str, Any]:
     """Apply a size preset (if present) in a method-aware way.
 
@@ -352,13 +357,13 @@ def main() -> None:
 
         print(f"[ts_ssl] Stage: {stage} -> running finetune/test using ckpt={ckpt_path}", flush=True)
 
-        # Load module weights from checkpoint for embedding extraction
-        # NOTE: user is responsible for matching cfg.method/model to the ckpt.
-        # We keep strict=False to allow minor key differences; you can tighten later.
+        # Load module weights from checkpoint for embedding extraction.
+        # Fail loudly for DINO/SimCLR so model drift is surfaced immediately.
         ckpt = torch.load(ckpt_path, map_location="cpu", weights_only=True)
         state = ckpt.get("state_dict", ckpt)
-        missing, unexpected = module.load_state_dict(state, strict=False)
-        if missing or unexpected:
+        strict_load = _should_strict_load_module(cfg)
+        missing, unexpected = module.load_state_dict(state, strict=strict_load)
+        if (not strict_load) and (missing or unexpected):
             print(f"[ts_ssl] WARNING: load_state_dict missing={len(missing)} unexpected={len(unexpected)}", flush=True)
 
         # Run MotionFM linear probe (train head + test). This is a separate step.

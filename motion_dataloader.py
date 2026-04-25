@@ -915,6 +915,7 @@ class MotionDataset(Dataset):
         max_windows: Optional[int] = None,  # NEW
         max_windows_per_class: Optional[int] = None,  # NEW
         subsample_ratio: Optional[float] = None,  # NEW
+        lazy_cache: bool = True,
     ):
         self.data_root = data_root
         self.dataset_name = dataset_name
@@ -927,6 +928,10 @@ class MotionDataset(Dataset):
         self.placement = placement
         self.label_column = label_column
         self.preload = preload
+        # When True (default), each worker will memoize a recording the first time
+        # it reads it. Set False to fall back to per-window disk reads (saves RAM
+        # at the cost of large I/O amplification on overlapping-window modes).
+        self.lazy_cache = bool(lazy_cache)
         self.labels_only = bool(labels_only)
         self.mode = mode
         try:
@@ -1175,23 +1180,37 @@ class MotionDataset(Dataset):
         print(f"Preload complete: {total_samples} samples, {mb_total:.1f} MB in memory")
     
     def _get_sample_data(self, sample_idx: int) -> Tuple[np.ndarray, np.ndarray]:
-        """Get sample data, using cache if available (only when preload=True).
-        
+        """Get sample data, using cache if available.
+
+        Caching policy:
+        - If preload=True, the cache is populated up-front in `_preload_all_samples`.
+        - Otherwise we *lazily* cache each recording the first time it's read from
+          disk. In overlap modes (e.g. stride=1), a single recording supplies many
+          windows; without lazy caching we re-read the same parquet file for every
+          window, which dominates training time. Lazy caching lives per-worker
+          process (DataLoader fork copies the cache dict), so memory growth is
+          bounded by what each worker actually touches.
+
         Args:
             sample_idx: Index into self.samples list
-            
+
         Returns:
             signal: numpy array of shape (num_timesteps, num_channels)
             labels: numpy array of shape (num_timesteps,)
         """
-        # Check cache first (only populated when preload=True)
-        if sample_idx in self._sample_cache:
-            return self._sample_cache[sample_idx]
-        
-        # Load from disk
+        cached = self._sample_cache.get(sample_idx)
+        if cached is not None:
+            return cached
+
         sample = self.samples[sample_idx]
         signal, labels = self._load_sample_data(sample)
-        
+
+        # Memoize the loaded recording so subsequent windows from the same recording
+        # don't re-read the parquet file. Disabled only when explicitly requested
+        # (e.g. extremely large datasets where per-worker caching would OOM).
+        if getattr(self, "lazy_cache", True):
+            self._sample_cache[sample_idx] = (signal, labels)
+
         return signal, labels
 
     def clear_cache(self):

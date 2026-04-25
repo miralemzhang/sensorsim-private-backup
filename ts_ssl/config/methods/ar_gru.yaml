@@ -1,6 +1,7 @@
 method:
   name: ar_gru
   params:
+    patch_len: 5
     hidden_size: 256
     num_layers: 2
     dropout: 0.0

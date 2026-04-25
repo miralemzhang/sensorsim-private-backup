@@ -67,11 +67,11 @@ class PSGModalityEncoderCLS(nn.Module):
             self.proj_head = None
     
     # ——— forward ———
-    def forward(self, x, normalize = True, is_patch = False):
+    def forward(self, x, normalize = False, is_patch = False):
         """
         Args:
             x: (bz, C, L) - input PSG data
-            normalize: whether to L2-normalize output
+            normalize: whether to L2-normalize output (default: False)
             is_patch: if True, returns patches; if False, returns CLS token (global representation)
         Returns:
             if is_patch=True: patches (bz, N, D) - patch embeddings

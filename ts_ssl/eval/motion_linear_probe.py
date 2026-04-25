@@ -215,7 +215,23 @@ def _labels_present(indices: list[int], labels: np.ndarray) -> set[int]:
     return set(np.unique(labels[idx]).tolist())
 
 
-@torch.inference_mode()
+class _EncodeWrapper(nn.Module):
+    """Adapter that exposes `backbone.encode(x)` as a regular `forward(x)`."""
+
+    def __init__(self, backbone: Any):
+        super().__init__()
+        self.backbone = backbone
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        return self.backbone.encode(x)
+
+
+def _make_encoder(module: Any, device: torch.device) -> nn.Module:
+    """Wrap `module.encode` as a forward()-callable nn.Module on `device`."""
+    return _EncodeWrapper(module).to(device)
+
+
+@torch.no_grad()
 def _encode_dataset(module, dl, device):
     module.eval()
     Z_chunks = []
@@ -224,37 +240,22 @@ def _encode_dataset(module, dl, device):
     if len(dl) == 0:
         return torch.empty((0, 0), dtype=torch.float32), torch.empty((0,), dtype=torch.long)
 
-    use_amp = (device.type == "cuda")
-    # Large backbones (notably PatchTST-large) can overflow under fp16 autocast and
-    # produce NaN/Inf embeddings, which then makes AUROC/AUPRC undefined.
-    # Prefer bf16 when available and retry in full fp32 if non-finite outputs appear.
-    amp_dtype = None
-    if use_amp:
-        try:
-            amp_dtype = torch.bfloat16 if torch.cuda.is_bf16_supported() else torch.float16
-        except Exception:
-            amp_dtype = torch.float16
+    encoder = _make_encoder(module, device)
+
+    # Embedding extraction is a single forward pass per split; the speedup from
+    # bf16 autocast here is negligible, but precision loss directly degrades
+    # downstream LP quality (AR-Transformer attention is bf16-sensitive enough
+    # that HHAR-scale signals get clobbered). Keep this in fp32 for fidelity.
     for batch in tqdm(dl, total=len(dl)):
         x, y = batch[0], batch[1]
 
-        # Cast on CPU if possible to avoid GPU-side conversion cost
         if x.dtype != torch.float32:
             x = x.float()
 
         x = x.to(device, non_blocking=True)
 
-        if use_amp:
-            with torch.amp.autocast(enabled=True, device_type="cuda", dtype=amp_dtype):
-                z = module.encode(x)
-            # If autocast produced non-finite values, recompute in fp32.
-            if not torch.isfinite(z).all():
-                with torch.amp.autocast(enabled=False):
-                    z = module.encode(x)
-        else:
-            z = module.encode(x)
+        z = encoder(x)
 
-        # Some backbones may emit fp16 under autocast; keep embeddings in fp32 for
-        # stable, consistent linear-probe training.
         Z_chunks.append(z.float())  # keep on GPU
         Y_chunks.append(y if torch.is_tensor(y) else torch.tensor(y))
 
@@ -266,6 +267,32 @@ def _encode_dataset(module, dl, device):
 
     # one copy at the end
     return Z.detach().cpu(), Y.detach().cpu()
+
+
+def _compute_class_weights(
+    y_train: torch.Tensor, num_classes: int, scheme: str = "inv_freq"
+) -> torch.Tensor:
+    """Per-class weights for nn.CrossEntropyLoss(weight=...).
+
+    Schemes:
+      - "inv_freq":  w_c = N / (K * n_c)   (sklearn 'balanced')
+      - "inv_sqrt":  w_c = sqrt(N / n_c)   (gentler reweighting)
+
+    Weights are normalized to mean=1 so the loss magnitude stays comparable to
+    the unweighted CE (so existing ES patience/min_delta values still make sense).
+    """
+    counts = torch.bincount(y_train.long(), minlength=num_classes).float()
+    counts = counts.clamp(min=1.0)
+    n = counts.sum()
+    s = (scheme or "inv_freq").lower()
+    if s == "inv_freq":
+        w = n / (float(num_classes) * counts)
+    elif s == "inv_sqrt":
+        w = torch.sqrt(n / counts)
+    else:
+        raise ValueError(f"Unknown class_weight scheme={scheme!r}")
+    w = w * (float(num_classes) / w.sum())
+    return w
 
 
 def _fit_linear_head(
@@ -281,8 +308,10 @@ def _fit_linear_head(
     device: torch.device,
     batch_size: int = 256,
     early_stopping: Dict[str, Any] | None = None,
+    class_balanced_loss: bool = True,
+    class_weight_scheme: str = "inv_freq",
 ):
-    """Fit linear head with improved memory management."""
+    """Fit linear head with optional class-balanced cross-entropy."""
     torch.manual_seed(seed)
 
     # Keep features in fp32 for linear head training.
@@ -296,7 +325,16 @@ def _fit_linear_head(
 
     head = nn.Linear(Z_train.shape[1], num_classes).to(device)
     opt = torch.optim.AdamW(head.parameters(), lr=lr, weight_decay=weight_decay)
-    loss_fn = nn.CrossEntropyLoss()
+
+    cls_weights = None
+    if class_balanced_loss:
+        cls_weights = _compute_class_weights(y_train, num_classes, scheme=class_weight_scheme).to(device)
+        print(
+            f"    class_balanced_loss=True scheme={class_weight_scheme} "
+            f"weights[min/mean/max]={cls_weights.min().item():.3f}/"
+            f"{cls_weights.mean().item():.3f}/{cls_weights.max().item():.3f}"
+        )
+    loss_fn = nn.CrossEntropyLoss(weight=cls_weights)
 
     best_val = float("inf")
     best_train = float("inf")
@@ -310,6 +348,9 @@ def _fit_linear_head(
     es_patience = es_cfg.get("patience", None)
     es_min_delta = float(es_cfg.get("min_delta", 0.0))
     es_warmup = int(es_cfg.get("warmup_epochs", 0))
+    # Hard floor: never early-stop before this many epochs have completed,
+    # regardless of patience/warmup.
+    es_min_epochs = int(es_cfg.get("min_epochs", 0))
 
     # If patience is not set, treat early stopping as disabled.
     if es_patience is None:
@@ -377,12 +418,18 @@ def _fit_linear_head(
             else:
                 print(f"    Epoch {epoch+1}/{epochs}: train_loss={avg_train_loss:.4f}")
 
-        if es_enabled and (epoch + 1) > es_warmup and bad_epochs >= es_patience:
+        if (
+            es_enabled
+            and (epoch + 1) > es_warmup
+            and (epoch + 1) >= es_min_epochs
+            and bad_epochs >= es_patience
+        ):
             monitor = "val_loss" if has_val else "train_loss"
             best = best_val if has_val else best_train
             print(
                 f"    EarlyStopping: stop at epoch {epoch+1}/{epochs} (monitor={monitor}, best={best:.6f}, "
-                f"patience={es_patience}, min_delta={es_min_delta})",
+                f"patience={es_patience}, min_delta={es_min_delta}, "
+                f"warmup={es_warmup}, min_epochs={es_min_epochs})",
                 flush=True,
             )
             break
@@ -402,6 +449,7 @@ def _fit_linear_head(
             "patience": int(es_patience) if es_enabled else None,
             "min_delta": float(es_min_delta),
             "warmup_epochs": int(es_warmup),
+            "min_epochs": int(es_min_epochs),
         },
     }
 
@@ -422,6 +470,9 @@ def _fit_full_finetune(
     amp_dtype: torch.dtype = torch.float16,
     max_grad_norm: float | None = 1.0,
     early_stopping: Dict[str, Any] | None = None,
+    class_balanced_loss: bool = True,
+    class_weight_scheme: str = "inv_freq",
+    train_labels: torch.Tensor | None = None,
 ) -> Tuple[nn.Module, List[float], List[float], Dict[str, Any]]:
     """Finetune backbone + linear classifier on raw windows."""
     torch.manual_seed(seed)
@@ -443,26 +494,40 @@ def _fit_full_finetune(
                 z = self.backbone.encode(x)
                 return self.head(z)
 
-        m: nn.Module = _EncodeHead(backbone, head).to(device)
-        if device.type == "cuda" and torch.cuda.device_count() > 1:
-            n = int(torch.cuda.device_count())
-            print(f"    Using DataParallel for full_finetune over {n} GPUs")
-            m = nn.DataParallel(m)
-        return m
+        return _EncodeHead(backbone, head).to(device)
 
-    # Infer embedding dim from a single batch
+    emb_probe = _make_encoder(module, device)
     xb, yb = next(iter(train_dl))
     xb = xb.to(device).float()
     with torch.no_grad():
-        zb = module.encode(xb)
+        zb = emb_probe(xb)
     emb_dim = int(zb.shape[-1])
-    del xb, yb, zb
-    torch.cuda.empty_cache()
+    del xb, yb, zb, emb_probe
+    if device.type == "cuda":
+        torch.cuda.empty_cache()
 
     head = nn.Linear(emb_dim, num_classes).to(device)
     params = list(module.parameters()) + list(head.parameters())
     opt = torch.optim.AdamW(params, lr=lr, weight_decay=weight_decay)
-    loss_fn = nn.CrossEntropyLoss()
+
+    cls_weights = None
+    if class_balanced_loss:
+        if train_labels is None:
+            # Fallback: scan the train dataloader once to collect labels.
+            ys: List[torch.Tensor] = []
+            for batch in train_dl:
+                yb = batch[1]
+                ys.append(yb if torch.is_tensor(yb) else torch.as_tensor(yb))
+            train_labels = torch.cat(ys, dim=0) if ys else torch.zeros(0, dtype=torch.long)
+        cls_weights = _compute_class_weights(
+            train_labels.long(), num_classes, scheme=class_weight_scheme
+        ).to(device)
+        print(
+            f"    class_balanced_loss=True scheme={class_weight_scheme} "
+            f"weights[min/mean/max]={cls_weights.min().item():.3f}/"
+            f"{cls_weights.mean().item():.3f}/{cls_weights.max().item():.3f}"
+        )
+    loss_fn = nn.CrossEntropyLoss(weight=cls_weights)
 
     encode_head = _build_encode_head(module, head, device)
 
@@ -491,6 +556,9 @@ def _fit_full_finetune(
     es_patience = es_cfg.get("patience", None)
     es_min_delta = float(es_cfg.get("min_delta", 0.0))
     es_warmup = int(es_cfg.get("warmup_epochs", 0))
+    # Hard floor: never early-stop before this many epochs have completed,
+    # regardless of patience/warmup.
+    es_min_epochs = int(es_cfg.get("min_epochs", 0))
 
     if es_patience is None:
         es_enabled = False
@@ -569,10 +637,16 @@ def _fit_full_finetune(
         else:
             bad_epochs += 1
 
-        if es_enabled and (epoch + 1) > es_warmup and bad_epochs >= es_patience:
+        if (
+            es_enabled
+            and (epoch + 1) > es_warmup
+            and (epoch + 1) >= es_min_epochs
+            and bad_epochs >= es_patience
+        ):
             print(
                 f"    EarlyStopping: stop at epoch {epoch+1}/{int(epochs)} (monitor=val_loss, best={best_val:.6f}, "
-                f"patience={es_patience}, min_delta={es_min_delta})",
+                f"patience={es_patience}, min_delta={es_min_delta}, "
+                f"warmup={es_warmup}, min_epochs={es_min_epochs})",
                 flush=True,
             )
             break
@@ -599,6 +673,7 @@ def _fit_full_finetune(
             "patience": int(es_patience) if es_enabled else None,
             "min_delta": float(es_min_delta),
             "warmup_epochs": int(es_warmup),
+            "min_epochs": int(es_min_epochs),
         },
     }
 
@@ -616,10 +691,7 @@ def _build_encode_head_for_eval(module: Any, head: nn.Module, device: torch.devi
             z = self.backbone.encode(x)
             return self.head(z)
 
-    m: nn.Module = _EncodeHead(module, head).to(device)
-    if device.type == "cuda" and torch.cuda.device_count() > 1:
-        m = nn.DataParallel(m)
-    return m
+    return _EncodeHead(module, head).to(device)
 
 
 @torch.no_grad()
@@ -631,7 +703,7 @@ def _predict_probs(head: nn.Module, Z: torch.Tensor, device: torch.device) -> to
     for i in range(0, Z.shape[0], bs):
         Zb = Z[i:i+bs].to(device)
         logits = head(Zb)
-        pb = torch.softmax(logits, dim=1).cpu()
+        pb = torch.softmax(logits.float(), dim=1).cpu()
         probs.append(pb)
         del Zb, logits, pb
     return torch.cat(probs, dim=0)
@@ -658,6 +730,10 @@ def _predict_probs_aggregate_mean(
 
     use_amp = (device.type == "cuda")
 
+    encode_head = _build_encode_head_for_eval(module, head, device=device)
+
+    autocast_device_type = "cuda" if device.type == "cuda" else "cpu"
+
     for batch in tqdm(dl, total=len(dl)):
         x_long = batch[0].to(device, non_blocking=True).float()  # (B,C,L)
         y = batch[1]
@@ -675,17 +751,16 @@ def _predict_probs_aggregate_mean(
         x_sub = x_long.view(B, C, k, base_window_size).permute(0, 2, 1, 3).contiguous()
         x_sub = x_sub.view(B * k, C, base_window_size)
 
-        with torch.amp.autocast(enabled=use_amp, device_type="cuda"):
-            z = module.encode(x_sub)
-            logits = head(z)
-            p_sub = torch.softmax(logits, dim=1)  # (B*k, num_classes)
+        with torch.amp.autocast(enabled=use_amp, device_type=autocast_device_type):
+            logits = encode_head(x_sub)
+        p_sub = torch.softmax(logits.float(), dim=1)  # (B*k, num_classes)
 
         p_sub = p_sub.view(B, k, -1).mean(dim=1)  # (B, num_classes)
 
         all_probs.append(p_sub.cpu())
         all_y.append(torch.as_tensor(y).long().cpu())
 
-        del x_long, x_sub, z, logits, p_sub
+        del x_long, x_sub, logits, p_sub
 
     if not all_probs:
         raise ValueError(
@@ -867,43 +942,80 @@ def _save_results_table(results: Dict[str, Any], save_dir: Path, csv_name: str =
         f.write(f"Timestamp: {results.get('timestamp', 'unknown')}\n")
         f.write("\n" + "-"*80 + "\n\n")
         
-        # Results table
-        f.write(f"{'Dataset':<25} {'Accuracy':>10} {'Samples':>10} {'Classes':>10} {'Status':>15}\n")
-        f.write("-"*80 + "\n")
-        
+        # Results table — include the metrics we already compute and persist to CSV
+        # so the txt report alone is enough to skim a run without opening the CSV.
+        header_cols = (
+            f"{'Dataset':<25} {'Acc':>8} {'BalAcc':>8} {'F1m':>8} {'F1w':>8} "
+            f"{'AUROC':>8} {'AUPR':>8} {'NumCls':>7} {'Test':>8} {'BestEp':>7} {'Status':>8}\n"
+        )
+        f.write(header_cols)
+        f.write("-"*120 + "\n")
+
+        def _fmt(v, w=8, p=4):
+            try:
+                fv = float(v)
+                if fv != fv:  # NaN
+                    return f"{'-':>{w}}"
+                return f"{fv:>{w}.{p}f}"
+            except Exception:
+                return f"{'-':>{w}}"
+
         for _, row in df.iterrows():
             dataset = row["dataset"]
+            n_cls = int(row.get("n_classes", 0) or 0)
+            test_n = int(row.get("test_n", 0) or 0)
+            best_ep = row.get("best_epoch", None)
+            best_ep_str = "-" if best_ep is None or best_ep == "" else str(int(best_ep))
             if row["error"]:
-                f.write(f"{dataset:<25} {'N/A':>10} {int(row['n_samples']):>10} {int(row['n_classes']):>10} {'ERROR':>15}\n")
+                f.write(
+                    f"{dataset:<25} {'N/A':>8} {'N/A':>8} {'N/A':>8} {'N/A':>8} "
+                    f"{'N/A':>8} {'N/A':>8} {n_cls:>7} {test_n:>8} {best_ep_str:>7} {'ERROR':>8}\n"
+                )
             else:
-                acc = row["accuracy"]
-                # Keep status ASCII-safe to avoid locale-dependent encoding failures.
-                f.write(f"{dataset:<25} {acc:>10.4f} {int(row['n_samples']):>10} {int(row['n_classes']):>10} {'OK':>15}\n")
-        
-        f.write("\n" + "-"*80 + "\n\n")
-        
-        # Summary statistics
-        valid_accs = df[df["error"] == ""]["accuracy"]
-        if len(valid_accs) > 0:
-            f.write("SUMMARY STATISTICS\n")
-            f.write("-"*80 + "\n")
-            f.write(f"Mean Accuracy:   {valid_accs.mean():.4f}\n")
-            f.write(f"Median Accuracy: {valid_accs.median():.4f}\n")
-            f.write(f"Std Accuracy:    {valid_accs.std():.4f}\n")
-            f.write(f"Min Accuracy:    {valid_accs.min():.4f}\n")
-            f.write(f"Max Accuracy:    {valid_accs.max():.4f}\n")
-            f.write(f"\nSuccessful Datasets: {len(valid_accs)} / {len(df)}\n")
-        
-        f.write("\n" + "="*80 + "\n")
+                f.write(
+                    f"{dataset:<25} "
+                    f"{_fmt(row.get('accuracy'))} "
+                    f"{_fmt(row.get('balanced_accuracy'))} "
+                    f"{_fmt(row.get('f1_macro'))} "
+                    f"{_fmt(row.get('f1_weighted'))} "
+                    f"{_fmt(row.get('auc_roc'))} "
+                    f"{_fmt(row.get('auc_pr'))} "
+                    f"{n_cls:>7} {test_n:>8} {best_ep_str:>7} {'OK':>8}\n"
+                )
+
+        f.write("\n" + "-"*120 + "\n\n")
+
+        # Summary statistics: report mean/median across valid datasets for each metric.
+        valid_df = df[df["error"] == ""]
+        if len(valid_df) > 0:
+            f.write("SUMMARY STATISTICS (across valid datasets)\n")
+            f.write("-"*120 + "\n")
+            f.write(f"{'metric':<22} {'mean':>10} {'median':>10} {'min':>10} {'max':>10} {'std':>10}\n")
+            for col in ("accuracy", "balanced_accuracy", "f1_macro", "f1_weighted", "auc_roc", "auc_pr"):
+                if col not in valid_df.columns:
+                    continue
+                series = valid_df[col].astype(float)
+                f.write(
+                    f"{col:<22} {series.mean():>10.4f} {series.median():>10.4f} "
+                    f"{series.min():>10.4f} {series.max():>10.4f} {series.std():>10.4f}\n"
+                )
+            f.write(f"\nSuccessful Datasets: {len(valid_df)} / {len(df)}\n")
+
+        f.write("\n" + "="*120 + "\n")
     
     print(f"✓ Saved formatted table to {txt_path}")
     
     return df
 
-def _load_backbone_from_path(backbone, ckpt_path):
+def _should_strict_load_backbone(cfg: Dict[str, Any]) -> bool:
+    method = str((cfg.get("method", {}) or {}).get("name", "")).lower()
+    return method in {"dino", "simclr"}
+
+
+def _load_backbone_from_path(backbone, ckpt_path, *, strict: bool = False):
     ckpt = torch.load(ckpt_path, map_location="cpu", weights_only=True)
     state = ckpt.get("state_dict", ckpt)
-    backbone.load_state_dict(state, strict=False)
+    backbone.load_state_dict(state, strict=strict)
     return backbone
 
 def _save_metadata(metadata: Dict[str, Any], save_dir: Path):
@@ -1112,11 +1224,41 @@ def run_motion_linear_probe(cfg: Dict[str, Any], module: Any, ckpt_path: str, ou
     ft_weight_decay = float(ft.get("weight_decay") or wd)
     ft_max_grad_norm = ft.get("max_grad_norm", 1.0)
 
+    # Class-balanced cross-entropy. Default ON for both LP and FF so all
+    # downstream datasets are trained with the same loss formulation. FF
+    # falls back to LP setting unless the user overrides it explicitly.
+    lp_class_balanced = bool(lp.get("class_balanced_loss", True))
+    lp_class_weight_scheme = str(lp.get("class_weight_scheme", "inv_freq"))
+    ft_class_balanced = bool(ft.get("class_balanced_loss", lp_class_balanced))
+    ft_class_weight_scheme = str(ft.get("class_weight_scheme", lp_class_weight_scheme))
+
     bs = int(lp.get("batch_size", 256))
+    # FF holds an autograd graph, so it usually needs a smaller batch than LP.
+    # Falls back to LP batch size if not explicitly set.
+    ft_bs = int(ft.get("batch_size", bs))
     preload = bool(ecfg.get("preload", False))
-    
-    num_workers = 0 if preload else int(lp.get("num_workers", 4))
-    pin_memory = bool(lp.get("pin_memory", True)) and not preload
+
+    # Workers + preload are *not* mutually exclusive on Linux: fork() gives each
+    # worker a COW view of the preloaded `_sample_cache`, so we get parallel batch
+    # assembly without duplicating memory. We also keep workers alive across epochs
+    # to avoid re-importing the (heavy) motion_dataloader module per epoch.
+    num_workers = int(lp.get("num_workers", 4))
+    pin_memory = bool(lp.get("pin_memory", True))
+    persistent_workers = bool(lp.get("persistent_workers", num_workers > 0))
+    prefetch_factor_cfg = lp.get("prefetch_factor", None)
+    prefetch_factor = int(prefetch_factor_cfg) if (prefetch_factor_cfg is not None and num_workers > 0) else None
+
+    def _loader_kwargs(*, shuffle: bool, batch_size: int | None = None) -> Dict[str, Any]:
+        kw: Dict[str, Any] = dict(
+            batch_size=int(batch_size if batch_size is not None else bs),
+            shuffle=shuffle,
+            num_workers=num_workers,
+            pin_memory=pin_memory,
+            persistent_workers=persistent_workers if num_workers > 0 else False,
+        )
+        if prefetch_factor is not None and num_workers > 0:
+            kw["prefetch_factor"] = prefetch_factor
+        return kw
 
     # Early stopping knobs
     lp_es = (lp.get("early_stopping", {}) or {})
@@ -1246,7 +1388,11 @@ def run_motion_linear_probe(cfg: Dict[str, Any], module: Any, ckpt_path: str, ou
                 if split_path_or_dir is None:
                     max_windows_per_class = 1000
 
-            module = _load_backbone_from_path(module, ckpt_path)
+            module = _load_backbone_from_path(
+                module,
+                ckpt_path,
+                strict=_should_strict_load_backbone(cfg),
+            )
             module = module.to(device)
 
             # Label filtering/encoding can be dataset-specific. By default we defer to MotionDataset's
@@ -1520,18 +1666,9 @@ def run_motion_linear_probe(cfg: Dict[str, Any], module: Any, ckpt_path: str, ou
         print(f"  Training ({finetune_mode})...")
         if finetune_mode == "linear_probe":
             # Encode embeddings and fit a linear head.
-            dtrain = DataLoader(
-                Subset(ds, train_idx), batch_size=bs, shuffle=False,
-                num_workers=num_workers, pin_memory=pin_memory, persistent_workers=False
-            )
-            dval = DataLoader(
-                Subset(ds, val_idx), batch_size=bs, shuffle=False,
-                num_workers=num_workers, pin_memory=pin_memory, persistent_workers=False
-            )
-            dtest = DataLoader(
-                Subset(ds, test_idx), batch_size=bs, shuffle=False,
-                num_workers=num_workers, pin_memory=pin_memory, persistent_workers=False
-            )
+            dtrain = DataLoader(Subset(ds, train_idx), **_loader_kwargs(shuffle=False))
+            dval = DataLoader(Subset(ds, val_idx), **_loader_kwargs(shuffle=False))
+            dtest = DataLoader(Subset(ds, test_idx), **_loader_kwargs(shuffle=False))
 
             print(f"  Encoding training set...")
             Ztr, ytr = _encode_dataset(module, dtrain, device)
@@ -1555,6 +1692,8 @@ def run_motion_linear_probe(cfg: Dict[str, Any], module: Any, ckpt_path: str, ou
                 weight_decay=wd, seed=seed, device=device,
                 batch_size=bs,
                 early_stopping=lp_es,
+                class_balanced_loss=lp_class_balanced,
+                class_weight_scheme=lp_class_weight_scheme,
             )
 
             # We no longer need raw ds in linear probe mode.
@@ -1567,13 +1706,25 @@ def run_motion_linear_probe(cfg: Dict[str, Any], module: Any, ckpt_path: str, ou
         elif finetune_mode == "full_finetune":
             # Supervised finetune backbone + head on raw windows.
             dtrain_ft = DataLoader(
-                _LabelMappedDataset(Subset(ds, train_idx), label_map), batch_size=bs, shuffle=True,
-                num_workers=num_workers, pin_memory=pin_memory, persistent_workers=False
+                _LabelMappedDataset(Subset(ds, train_idx), label_map),
+                **_loader_kwargs(shuffle=True, batch_size=ft_bs),
             )
             dval_ft = DataLoader(
-                _LabelMappedDataset(Subset(ds, val_idx), label_map), batch_size=bs, shuffle=False,
-                num_workers=num_workers, pin_memory=pin_memory, persistent_workers=False
+                _LabelMappedDataset(Subset(ds, val_idx), label_map),
+                **_loader_kwargs(shuffle=False, batch_size=ft_bs),
             )
+            # Pre-compute train labels for class weights so _fit_full_finetune
+            # doesn't have to scan the dataloader (which would touch every window).
+            train_labels_for_weights = None
+            if ft_class_balanced:
+                try:
+                    ytr_ff = ys[np.asarray(train_idx, dtype=np.int64)]
+                    train_labels_for_weights = torch.as_tensor(
+                        np.asarray([label_map[int(v)] for v in ytr_ff], dtype=np.int64)
+                    )
+                except Exception:
+                    train_labels_for_weights = None  # fallback: scan inside _fit_full_finetune
+
             head, train_hist, val_hist, fit_info = _fit_full_finetune(
                 module, dtrain_ft, dval_ft,
                 num_classes=num_classes, epochs=ft_epochs, lr=ft_lr,
@@ -1582,8 +1733,16 @@ def run_motion_linear_probe(cfg: Dict[str, Any], module: Any, ckpt_path: str, ou
                 amp_dtype=amp_dtype,
                 max_grad_norm=ft_max_grad_norm,
                 early_stopping=ft_es,
+                class_balanced_loss=ft_class_balanced,
+                class_weight_scheme=ft_class_weight_scheme,
+                train_labels=train_labels_for_weights,
             )
             del dtrain_ft, dval_ft
+            for p in module.parameters():
+                p.grad = None
+            gc.collect()
+            if torch.cuda.is_available():
+                torch.cuda.empty_cache()
         else:
             raise ValueError(f"Unknown eval_motion.finetune.mode: {finetune_mode}")
 
@@ -1608,8 +1767,8 @@ def run_motion_linear_probe(cfg: Dict[str, Any], module: Any, ckpt_path: str, ou
             y_true_list = []
             probs_list = []
             dtest_ft = DataLoader(
-                _LabelMappedDataset(Subset(ds, test_idx), label_map), batch_size=bs, shuffle=False,
-                num_workers=num_workers, pin_memory=pin_memory, persistent_workers=False
+                _LabelMappedDataset(Subset(ds, test_idx), label_map),
+                **_loader_kwargs(shuffle=False, batch_size=ft_bs),
             )
             module.eval()
             head.eval()
@@ -1620,13 +1779,15 @@ def run_motion_linear_probe(cfg: Dict[str, Any], module: Any, ckpt_path: str, ou
                     yb = batch[1]
                     with torch.amp.autocast(enabled=(amp_enabled and device.type == "cuda"), device_type=("cuda" if device.type == "cuda" else "cpu"), dtype=amp_dtype):
                         logits = encode_head(x)
-                    pb = torch.softmax(logits, dim=1).cpu()
+                    pb = torch.softmax(logits.float(), dim=1).cpu()
                     probs_list.append(pb)
                     y_true_list.append(torch.as_tensor(yb).long().cpu())
                     del x, yb, logits, pb
             probs = torch.cat(probs_list, dim=0).numpy()
             y_true = torch.cat(y_true_list, dim=0).numpy()
-            del dtest_ft, y_true_list, probs_list
+            del dtest_ft, y_true_list, probs_list, encode_head
+            for p in module.parameters():
+                p.grad = None
             if hasattr(ds, 'clear_cache'):
                 ds.clear_cache()
             del ds
@@ -1733,8 +1894,7 @@ def run_motion_linear_probe(cfg: Dict[str, Any], module: Any, ckpt_path: str, ou
 
             dtest_big = DataLoader(
                 _LabelMappedDataset(Subset(ds_big, test_idx_b), label_map),
-                batch_size=bs, shuffle=False,
-                num_workers=num_workers, pin_memory=pin_memory, persistent_workers=False
+                **_loader_kwargs(shuffle=False),
             )
 
             # sanity: big window should be multiple of base window (else we crop)
