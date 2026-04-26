@@ -237,6 +237,15 @@ class TSTEncoder(nn.Module):
                                                       activation=activation, res_attention=res_attention,
                                                       pre_norm=pre_norm, store_attn=store_attn) for i in range(n_layers)])
         self.res_attention = res_attention
+        self.pre_norm = pre_norm
+        
+        if self.pre_norm:
+            if "batch" in norm.lower():
+                self.norm = nn.Sequential(Transpose(1,2), nn.BatchNorm1d(d_model), Transpose(1,2))
+            else:
+                self.norm = nn.LayerNorm(d_model)
+        else:
+            self.norm = None
 
     def forward(self, src:Tensor):
         """
@@ -246,10 +255,13 @@ class TSTEncoder(nn.Module):
         scores = None
         if self.res_attention:
             for mod in self.layers: output, scores = mod(output, prev=scores)
-            return output
         else:
             for mod in self.layers: output = mod(output)
-            return output
+
+        if self.pre_norm and self.norm is not None:
+            output = self.norm(output)
+            
+        return output
 
 
 class TSTEncoderLayer(nn.Module):
@@ -295,12 +307,14 @@ class TSTEncoderLayer(nn.Module):
         """
         # Multi-Head attention sublayer
         if self.pre_norm:
-            src = self.norm_attn(src)
+            src2 = self.norm_attn(src)
+        else:
+            src2 = src
         ## Multi-Head attention
         if self.res_attention:
-            src2, attn, scores = self.self_attn(src, src, src, prev)
+            src2, attn, scores = self.self_attn(src2, src2, src2, prev)
         else:
-            src2, attn = self.self_attn(src, src, src)
+            src2, attn = self.self_attn(src2, src2, src2)
         if self.store_attn:
             self.attn = attn
         ## Add & Norm
@@ -310,9 +324,11 @@ class TSTEncoderLayer(nn.Module):
 
         # Feed-forward sublayer
         if self.pre_norm:
-            src = self.norm_ffn(src)
+            src2 = self.norm_ffn(src)
+        else:
+            src2 = src
         ## Position-wise Feed-Forward
-        src2 = self.ff(src)
+        src2 = self.ff(src2)
         ## Add & Norm
         src = src + self.dropout_ffn(src2)
         if not self.pre_norm:

@@ -59,8 +59,17 @@ class SimCLRModule(pl.LightningModule):
         return self.projection(z)
 
     def encode(self, x: torch.Tensor) -> torch.Tensor:
-        """Return a pooled representation [B, D] for evaluation (no projection head)."""
-        return self.encoder(x)
+        """Return raw ViT backbone CLS token [B, D_backbone] for downstream eval.
+
+        IMPORTANT: We bypass `PSGModalityEncoderCLS.proj_head` (the inner
+        LayerNorm-Linear-ReLU-Linear-LayerNorm MLP), not just the outer
+        `self.projection`. Both were trained for the contrastive task and
+        should be discarded at downstream time per standard SimCLR practice.
+        Calling `self.encoder(x)` would silently leave the inner proj_head in
+        place, returning a 256-d LayerNorm-bound contrastive embedding rather
+        than the raw ViT CLS token, which substantially hurts full-finetune.
+        """
+        return self.encoder.backbone(x)
 
     def training_step(self, batch, batch_idx):
         x = batch

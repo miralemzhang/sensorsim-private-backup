@@ -1,0 +1,33 @@
+method:
+  name: ssl_wearables
+  params:
+    positive_ratio: 0.5
+    n_perm_segments: 4
+    min_perm_segment_len: 10
+    time_warp_sigma: 0.2
+    loss_reduction: mean
+
+model:
+  name: ssl_wearables_resnet
+  params:
+    # Upstream default ssl-wearables ResNet (~10.47M params).
+    resnet_version: 1
+    epoch_len: 30
+
+optim:
+  name: adam
+  lr: 1.0e-3
+  weight_decay: 0.0
+  scheduler:
+    enabled: true
+    warmup_steps: 500
+    min_lr_ratio: 0.01
+
+data:
+  # Budgeted defaults for 20Hz / 30s NHANES pretraining.
+  batch_size: 256
+  train_subsample_ratio: 1.0
+  val_subsample_ratio: 0.10
+
+trainer:
+  max_epochs: 5

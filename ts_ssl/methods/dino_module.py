@@ -127,8 +127,17 @@ class DINOModule(pl.LightningModule):
         return self.student_head(z)
 
     def encode(self, x: torch.Tensor) -> torch.Tensor:
-        """Return student backbone representation [B, D] for evaluation."""
-        return self.student(x)
+        """Return raw ViT student CLS token [B, D_backbone] for downstream eval.
+
+        IMPORTANT: We bypass `PSGModalityEncoderCLS.proj_head` (the inner
+        LayerNorm-Linear-ReLU-Linear-LayerNorm MLP) and the DINO head. Both
+        were trained for the self-distillation objective and should be
+        discarded at downstream time. Calling `self.student(x)` would silently
+        leave the inner proj_head in place, returning a 256-d LayerNorm-bound
+        embedding rather than the raw ViT CLS token, which substantially hurts
+        full-finetune.
+        """
+        return self.student.backbone(x)
 
     def _dino_loss(self, student_out: torch.Tensor, teacher_out: torch.Tensor) -> torch.Tensor:
         # student_out/teacher_out: [B, out_dim]

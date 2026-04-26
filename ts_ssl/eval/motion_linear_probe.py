@@ -540,6 +540,8 @@ def _fit_full_finetune(
     amp_enabled = bool(use_amp) and (device.type == "cuda")
     if amp_enabled:
         print(f"    AMP enabled for full_finetune (dtype={amp_dtype})")
+    else:
+        print("    AMP disabled for full_finetune (fp32)")
     autocast_device_type = "cuda" if device.type == "cuda" else "cpu"
 
     # Prefer the newer torch.amp.GradScaler API when available.
@@ -728,7 +730,7 @@ def _predict_probs_aggregate_mean(
     all_probs = []
     all_y = []
 
-    use_amp = (device.type == "cuda")
+    use_amp = False
 
     encode_head = _build_encode_head_for_eval(module, head, device=device)
 
@@ -1009,7 +1011,7 @@ def _save_results_table(results: Dict[str, Any], save_dir: Path, csv_name: str =
 
 def _should_strict_load_backbone(cfg: Dict[str, Any]) -> bool:
     method = str((cfg.get("method", {}) or {}).get("name", "")).lower()
-    return method in {"dino", "simclr"}
+    return method in {"dino", "simclr", "patchtst"}
 
 
 def _load_backbone_from_path(backbone, ckpt_path, *, strict: bool = False):
@@ -1280,9 +1282,9 @@ def run_motion_linear_probe(cfg: Dict[str, Any], module: Any, ckpt_path: str, ou
 
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 
-    # Mixed precision control for full_finetune.
-    # We intentionally key off cfg.trainer.precision so existing sbatch scripts
-    # (which already set trainer.precision=16-mixed) behave as expected.
+    # Mixed precision control for full_finetune. We intentionally key off
+    # cfg.trainer.precision so sbatch overrides control the actual FF training
+    # loop, not just the Lightning trainer config.
     tcfg = (cfg.get("trainer", {}) or {})
     prec = str(tcfg.get("precision", "32-true")).lower()
     amp_enabled = ("16" in prec) or ("bf16" in prec)

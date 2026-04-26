@@ -61,8 +61,7 @@ submit_all.sh                     # batch wrapper: METHOD × MODE matrix
 ### SLURM resources
 
 ```
---gres=gpu:1          # single GH200; bf16-mixed actually engages because
-                      # there's no DataParallel thread spawning
+--gres=gpu:1          # single GH200
 --cpus-per-task=8     # enough for 8 dataloader workers + main thread
 --mem=128G            # GH200 unified memory; we no longer need the old 700G
                       # workaround that DataParallel forced
@@ -102,7 +101,7 @@ env vars.
 | `FT_ES_WARMUP` | `30` | FF early-stop warmup |
 | `FT_ES_MIN_EPOCHS` | `50` | FF early-stop min-epochs floor |
 | `LP_ES_PATIENCE` | _unset_ | If set, enables LP early stopping (off by default) |
-| `PRECISION` | `bf16-mixed` | Trainer precision. LP embedding extraction always runs in fp32 regardless (precision-critical). |
+| `PRECISION` | `32-true` | Trainer precision. LP embedding extraction always runs in fp32 regardless (precision-critical). |
 | `DATASETS` | all 12 | Comma-separated, **must** be wrapped in `[]`, e.g. `[harth,wisdm]` |
 | `SPLIT_DIR` | `ts_ssl/eval/splits_30s_stride1s` | Frozen split directory |
 | `EXTRA_ARGS` | _empty_ | Free-form Hydra overrides, space-separated |

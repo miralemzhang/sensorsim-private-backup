@@ -378,6 +378,24 @@ def _stratified_split(labels: np.ndarray, seed: int, train_frac: float, val_frac
     return train_idx.tolist(), val_idx.tolist(), test_idx.tolist()
 
 
+def _compute_class_weights(
+    y_train: torch.Tensor, num_classes: int, scheme: str = "inv_freq"
+) -> torch.Tensor:
+    """Per-class weights for CrossEntropyLoss, matching motion_linear_probe."""
+    counts = torch.bincount(y_train.long(), minlength=num_classes).float()
+    counts = counts.clamp(min=1.0)
+    n = counts.sum()
+    s = (scheme or "inv_freq").lower()
+    if s == "inv_freq":
+        w = n / (float(num_classes) * counts)
+    elif s == "inv_sqrt":
+        w = torch.sqrt(n / counts)
+    else:
+        raise ValueError(f"Unknown class_weight scheme={scheme!r}")
+    w = w * (float(num_classes) / w.sum())
+    return w
+
+
 def _save_metadata(metadata: Dict[str, Any], save_dir: Path, prefix: str):
     json_path = save_dir / f"{prefix}_metadata.json"
     with open(json_path, "w") as f:
@@ -627,12 +645,17 @@ def _plot_training_curves(dataset_histories: Dict[str, Tuple[List[float], List[f
     print(f"✓ Saved training curves to {curves_path}")
 
 
-def _train_one_epoch(model: nn.Module, dl: DataLoader, opt: torch.optim.Optimizer, device: torch.device) -> float:
+def _train_one_epoch(
+    model: nn.Module,
+    dl: DataLoader,
+    opt: torch.optim.Optimizer,
+    device: torch.device,
+    loss_fn: nn.Module,
+    max_grad_norm: float | None = 1.0,
+) -> float:
     model.train()
     total = 0.0
     n = 0
-    loss_fn = nn.CrossEntropyLoss(ignore_index=-1)
-
     for batch in dl:
         x, y = batch[0], batch[1]
         x = x.to(device, non_blocking=True).float()
@@ -648,6 +671,8 @@ def _train_one_epoch(model: nn.Module, dl: DataLoader, opt: torch.optim.Optimize
 
         opt.zero_grad(set_to_none=True)
         loss.backward()
+        if max_grad_norm is not None:
+            torch.nn.utils.clip_grad_norm_(model.parameters(), float(max_grad_norm))
         opt.step()
 
         total += float(loss.item())
@@ -659,12 +684,10 @@ def _train_one_epoch(model: nn.Module, dl: DataLoader, opt: torch.optim.Optimize
 
 
 @torch.no_grad()
-def _eval_loss(model: nn.Module, dl: DataLoader, device: torch.device) -> float:
+def _eval_loss(model: nn.Module, dl: DataLoader, device: torch.device, loss_fn: nn.Module) -> float:
     model.eval()
     total = 0.0
     n = 0
-    loss_fn = nn.CrossEntropyLoss(ignore_index=-1)
-
     for batch in dl:
         x, y = batch[0], batch[1]
         x = x.to(device, non_blocking=True).float()
@@ -755,20 +778,58 @@ def run_motion_supervised_baseline(cfg: Dict[str, Any], model_name: BaselineMode
     val_frac = float(scfg.get("val_frac", 0.15))
 
     use_frozen_splits = bool(scfg.get("use_frozen_splits", False))
-    frozen_splits_dir = scfg.get("frozen_splits_dir", None) or ecfg.get("frozen_splits_dir", None)
+    frozen_splits_dir = (
+        scfg.get("frozen_splits_dir", None)
+        or ecfg.get("split_path_or_dir", None)
+        or ecfg.get("frozen_splits_dir", None)
+    )
     split_path_template = scfg.get("split_path_template", None) or ecfg.get("split_path_template", None)
-    allow_oob_frozen_splits = bool(scfg.get("allow_oob_frozen_splits", False))
+    allow_oob_frozen_splits = bool(
+        scfg.get("allow_oob_frozen_splits", ecfg.get("allow_oob_splits", False))
+    )
 
     epochs = int(scfg.get("epochs", 200))
     lr = float(scfg.get("lr", 1e-3))
     wd = float(scfg.get("weight_decay", 0.0))
+    max_grad_norm = scfg.get("max_grad_norm", 1.0)
+    class_balanced = bool(scfg.get("class_balanced_loss", True))
+    class_weight_scheme = str(scfg.get("class_weight_scheme", "inv_sqrt"))
+
+    es_cfg = (scfg.get("early_stopping", {}) or {})
+    es_enabled = bool(es_cfg.get("enabled", True))
+    es_patience = es_cfg.get("patience", 20)
+    es_min_delta = float(es_cfg.get("min_delta", 0.0))
+    es_warmup = int(es_cfg.get("warmup_epochs", 30))
+    es_min_epochs = int(es_cfg.get("min_epochs", 50))
 
     save_after_each_dataset = bool(scfg.get("save_after_each_dataset", False))
 
     bs = int(scfg.get("batch_size", 256))
     preload = bool(ecfg.get("preload", False))
-    num_workers = 0 if preload else int(scfg.get("num_workers", 0))
-    pin_memory = bool(scfg.get("pin_memory", True)) and not preload
+    num_workers = int(scfg.get("num_workers", (ecfg.get("linear_probe", {}) or {}).get("num_workers", 4)))
+    pin_memory = bool(scfg.get("pin_memory", (ecfg.get("linear_probe", {}) or {}).get("pin_memory", True)))
+    persistent_workers = bool(scfg.get("persistent_workers", num_workers > 0))
+    prefetch_factor_cfg = scfg.get("prefetch_factor", (ecfg.get("linear_probe", {}) or {}).get("prefetch_factor", None))
+    prefetch_factor = int(prefetch_factor_cfg) if (prefetch_factor_cfg is not None and num_workers > 0) else None
+    print(
+        f"DataLoader: preload={preload} num_workers={num_workers} "
+        f"pin_memory={pin_memory} persistent_workers={persistent_workers if num_workers > 0 else False} "
+        f"prefetch_factor={prefetch_factor}"
+    )
+    if use_frozen_splits:
+        print(f"Frozen splits: {frozen_splits_dir}")
+
+    def _loader_kwargs(*, shuffle: bool) -> Dict[str, Any]:
+        kw: Dict[str, Any] = dict(
+            batch_size=bs,
+            shuffle=shuffle,
+            num_workers=num_workers,
+            pin_memory=pin_memory,
+            persistent_workers=persistent_workers if num_workers > 0 else False,
+        )
+        if prefetch_factor is not None and num_workers > 0:
+            kw["prefetch_factor"] = prefetch_factor
+        return kw
 
     device = _infer_device_from_env()
 
@@ -788,7 +849,11 @@ def run_motion_supervised_baseline(cfg: Dict[str, Any], model_name: BaselineMode
         if subsample_ratio is None:
             subsample_ratio = ecfg.get("subsample_ratio", None)
 
-    only_datasets = scfg.get("only_datasets", None)
+    only_datasets = (
+        scfg.get("only_datasets", None)
+        or ecfg.get("datasets", None)
+        or ecfg.get("dataset_keys", None)
+    )
     dataset_keys = list(getattr(motion, "DATASET_CONFIGS").keys())
     if isinstance(only_datasets, (list, tuple)) and len(only_datasets) > 0:
         dataset_keys = [k for k in dataset_keys if k in set(only_datasets)]
@@ -815,6 +880,7 @@ def run_motion_supervised_baseline(cfg: Dict[str, Any], model_name: BaselineMode
             "epochs": epochs,
             "lr": lr,
             "weight_decay": wd,
+            "max_grad_norm": max_grad_norm,
             "batch_size": bs,
             "seed": seed,
             "train_frac": train_frac,
@@ -822,6 +888,16 @@ def run_motion_supervised_baseline(cfg: Dict[str, Any], model_name: BaselineMode
             "use_frozen_splits": use_frozen_splits,
             "frozen_splits_dir": frozen_splits_dir,
             "split_path_template": split_path_template,
+            "allow_oob_frozen_splits": allow_oob_frozen_splits,
+            "class_balanced_loss": class_balanced,
+            "class_weight_scheme": class_weight_scheme,
+            "early_stopping": {
+                "enabled": es_enabled,
+                "patience": es_patience,
+                "min_delta": es_min_delta,
+                "warmup_epochs": es_warmup,
+                "min_epochs": es_min_epochs,
+            },
             "enable_dataset_sharding": enable_dataset_sharding,
         },
         "data_config": {
@@ -1110,9 +1186,9 @@ def run_motion_supervised_baseline(cfg: Dict[str, Any], model_name: BaselineMode
         test_set = _MappedSubset(ds, test_idx, label_map)
 
         try:
-            dtrain = DataLoader(train_set, batch_size=bs, shuffle=True, num_workers=num_workers, pin_memory=pin_memory, persistent_workers=False)
-            dval = DataLoader(val_set, batch_size=bs, shuffle=False, num_workers=num_workers, pin_memory=pin_memory, persistent_workers=False)
-            dtest = DataLoader(test_set, batch_size=bs, shuffle=False, num_workers=num_workers, pin_memory=pin_memory, persistent_workers=False)
+            dtrain = DataLoader(train_set, **_loader_kwargs(shuffle=True))
+            dval = DataLoader(val_set, **_loader_kwargs(shuffle=False))
+            dtest = DataLoader(test_set, **_loader_kwargs(shuffle=False))
         except Exception as e:
             print(f"  ERROR creating dataloaders: {e}")
             results[prefix][key] = {"acc": float("nan"), "n": len(ds), "error": f"dataloader: {str(e)}"}
@@ -1131,24 +1207,65 @@ def run_motion_supervised_baseline(cfg: Dict[str, Any], model_name: BaselineMode
 
         opt = torch.optim.AdamW(model.parameters(), lr=lr, weight_decay=wd)
 
+        train_labels_for_weights = torch.as_tensor(
+            np.asarray([label_map[int(v)] for v in ys[np.asarray(train_idx, dtype=np.int64)]], dtype=np.int64)
+        )
+        cls_weights = None
+        if class_balanced:
+            cls_weights = _compute_class_weights(
+                train_labels_for_weights, num_classes, scheme=class_weight_scheme
+            ).to(device)
+            print(
+                f"    class_balanced_loss=True scheme={class_weight_scheme} "
+                f"weights[min/mean/max]={cls_weights.min().item():.3f}/"
+                f"{cls_weights.mean().item():.3f}/{cls_weights.max().item():.3f}"
+            )
+        loss_fn = nn.CrossEntropyLoss(weight=cls_weights, ignore_index=-1)
+
         best_val = float("inf")
         best_state = None
+        best_epoch: int | None = None
+        bad_epochs = 0
         train_hist: List[float] = []
         val_hist: List[float] = []
 
         print(f"  Training {model_name} from scratch...")
         for epoch in range(epochs):
-            tr_loss = _train_one_epoch(model, dtrain, opt, device)
-            va_loss = _eval_loss(model, dval, device)
+            tr_loss = _train_one_epoch(
+                model,
+                dtrain,
+                opt,
+                device,
+                loss_fn,
+                max_grad_norm=max_grad_norm,
+            )
+            va_loss = _eval_loss(model, dval, device, loss_fn)
             train_hist.append(tr_loss)
             val_hist.append(va_loss)
 
-            if va_loss < best_val:
+            if va_loss < (best_val - es_min_delta):
                 best_val = va_loss
+                best_epoch = epoch
+                bad_epochs = 0
                 best_state = {k: v.detach().cpu().clone() for k, v in model.state_dict().items()}
+            else:
+                bad_epochs += 1
 
-            if (epoch + 1) % 5 == 0:
+            if (epoch + 1) == 1 or (epoch + 1) % 5 == 0 or (epoch + 1) == epochs:
                 print(f"    Epoch {epoch+1}/{epochs}: train_loss={tr_loss:.4f}, val_loss={va_loss:.4f}")
+
+            if (
+                es_enabled
+                and (epoch + 1) > es_warmup
+                and (epoch + 1) >= es_min_epochs
+                and bad_epochs >= int(es_patience)
+            ):
+                print(
+                    f"    EarlyStopping: stop at epoch {epoch+1}/{epochs} "
+                    f"(monitor=val_loss, best={best_val:.6f}, patience={int(es_patience)}, "
+                    f"min_delta={es_min_delta}, warmup={es_warmup}, min_epochs={es_min_epochs})"
+                )
+                break
 
         if best_state is not None:
             model.load_state_dict(best_state)
@@ -1178,6 +1295,19 @@ def run_motion_supervised_baseline(cfg: Dict[str, Any], model_name: BaselineMode
             "val_n": int(len(val_set)),
             "test_n": int(len(test_set)),
             "split_source": split_source,
+            "fit": {
+                "monitor": "val_loss",
+                "best_epoch": (int(best_epoch) + 1) if best_epoch is not None else None,
+                "best_val_loss": float(best_val),
+                "epochs_ran": int(len(train_hist)),
+                "early_stopping": {
+                    "enabled": bool(es_enabled),
+                    "patience": int(es_patience) if es_enabled else None,
+                    "min_delta": float(es_min_delta),
+                    "warmup_epochs": int(es_warmup),
+                    "min_epochs": int(es_min_epochs),
+                },
+            },
             "error": "",
         }
 

@@ -228,6 +228,12 @@ def build_experiment(cfg: Dict[str, Any]) -> Dict[str, Any]:
     elif method == "patchtst":
         from ts_ssl.methods.patchtst import build_patchtst_experiment
         return build_patchtst_experiment(cfg, build_trainer(cfg))
+    elif method == "relcon":
+        from ts_ssl.methods.relcon import build_relcon_experiment
+        return build_relcon_experiment(cfg, build_trainer(cfg))
+    elif method == "ssl_wearables":
+        from ts_ssl.methods.ssl_wearables import build_ssl_wearables_experiment
+        return build_ssl_wearables_experiment(cfg, build_trainer(cfg))
     elif method == "selfpab":
         from ts_ssl.methods.selfpab import build_selfpab_experiment
         return build_selfpab_experiment(cfg, build_trainer(cfg))
@@ -239,7 +245,7 @@ def build_experiment(cfg: Dict[str, Any]) -> Dict[str, Any]:
         return build_ar_transformer_experiment(cfg, build_trainer(cfg))
     else:
         raise ValueError(f"Unknown method.name='{method}'. Expected one of: "
-                         "simclr, dino, patchtst, selfpab, selfpab_legacy, melp, melp_contrastive, ar_gru, ar_transformer.")
+                         "simclr, dino, patchtst, relcon, ssl_wearables, selfpab, selfpab_legacy, melp, melp_contrastive, ar_gru, ar_transformer.")
     
 def infer_run_name(cfg: dict) -> str:
     method = cfg.get("method", {}).get("name", "unknown")
@@ -257,6 +263,10 @@ def infer_run_name(cfg: dict) -> str:
 
     if method in {"simclr", "melp_contrastive", "dino"}:
         tag = mp.get("encoder_name", "encoder")
+    elif method == "ssl_wearables":
+        tag = f"rv{mp.get('resnet_version')}_ep{mp.get('epoch_len')}"
+    elif method == "relcon":
+        tag = f"resnet1d_{mp.get('finalpool', 'pool')}"
     elif method == "patchtst":
         tag = f"dm{mp.get('d_model')}_L{mp.get('n_layers')}_H{mp.get('n_heads')}"
     elif method == "selfpab":

@@ -13,11 +13,10 @@
 # ============================================================================
 # Reusable evaluation entry point for motion downstream tasks.
 #
-# Single-GPU pipeline. Bf16-mixed precision actually engages because there's
-# no DataParallel thread spawning to break autocast's thread-local state.
+# Single-GPU pipeline. Default precision is fp32 for comparable FF behavior.
 #
 # Required env vars (passed via `sbatch --export=...`):
-#   METHOD      simclr | dino | ar_transformer | ar_gru
+#   METHOD      simclr | dino | ar_transformer | ar_gru | patchtst
 #   MODE        linear_probe | full_finetune
 #   CKPT_PATH   absolute path to last.ckpt to evaluate
 #
@@ -39,7 +38,13 @@
 #   LP_ES_PATIENCE          LP early-stop patience; if set enables LP ES
 #   LP_ES_WARMUP            LP early-stop warmup (default 0)
 #   LP_ES_MIN_EPOCHS        LP early-stop min epochs floor (default 0)
-#   PRECISION               trainer.precision (default bf16-mixed)
+#   LP_CB_SCHEME            LP class-balanced CE scheme (default inv_sqrt;
+#                           options: inv_freq, inv_sqrt). inv_sqrt compresses
+#                           the weight range substantially (e.g. ~5.5x vs 19x
+#                           on a 95/5 binary) while keeping the directional fix.
+#   FT_CB_SCHEME            FF class-balanced CE scheme (default inv_sqrt)
+#   PRECISION               trainer.precision (default 32-true)
+#   PYTHON_BIN              Python executable (default: motion env python)
 #   EXTRA_ARGS              free-form Hydra overrides, space-separated
 #
 # Example direct submission (prefer the wrapper scripts in this dir):
@@ -54,6 +59,11 @@ set -euo pipefail
 : "${MODE:?MODE env var (linear_probe|full_finetune) is required}"
 : "${CKPT_PATH:?CKPT_PATH env var is required}"
 
+# Some cluster nodes load Conda eagerly and may try to parse ~/.condarc before
+# activation. Keep eval jobs independent of user-level Conda config.
+export CONDARC=/dev/null
+export CONDA_NO_PLUGINS=true
+
 REPO_ROOT="/u/zongzhex/motion_benchmark_downstream"
 PRESET="${PRESET:-small}"
 BATCH_SIZE="${BATCH_SIZE:-2048}"
@@ -61,7 +71,8 @@ FT_BATCH_SIZE="${FT_BATCH_SIZE:-1024}"
 SPLIT_DIR="${SPLIT_DIR:-$REPO_ROOT/ts_ssl/eval/splits_30s_stride1s}"
 DATA_ROOT="${DATA_ROOT:-/work/hdd/besp/shared_data/motionFM_full_data,/work/hdd/besp/shared_data/MotionFM_full_data}"
 DATASETS="${DATASETS:-[wisdm,FoGTurning,OdayFoG,daphnet_fog,HHAR,OpportunityUCIDataset,Recofit,wear_dataset,harth,har70plus,MHEALTHDATASET,PAMAP2_Dataset]}"
-PRECISION="${PRECISION:-bf16-mixed}"
+PRECISION="${PRECISION:-32-true}"
+PYTHON_BIN="${PYTHON_BIN:-/u/zongzhex/.conda/envs/motion/bin/python}"
 
 LP_EPOCHS="${LP_EPOCHS:-200}"
 FT_EPOCHS="${FT_EPOCHS:-200}"
@@ -74,6 +85,9 @@ FT_ES_MIN_EPOCHS="${FT_ES_MIN_EPOCHS:-50}"
 LP_ES_PATIENCE="${LP_ES_PATIENCE:-}"   # empty = ES disabled for LP
 LP_ES_WARMUP="${LP_ES_WARMUP:-0}"
 LP_ES_MIN_EPOCHS="${LP_ES_MIN_EPOCHS:-0}"
+
+LP_CB_SCHEME="${LP_CB_SCHEME:-inv_sqrt}"
+FT_CB_SCHEME="${FT_CB_SCHEME:-inv_sqrt}"
 
 EXTRA_ARGS="${EXTRA_ARGS:-}"
 
@@ -99,13 +113,11 @@ fi
 
 module purge
 module load cuda/12.2.0
-module load python/miniforge3_pytorch/2.5.0
-eval "$(conda shell.bash hook)"
-conda activate motion
 export PYTHONNOUSERSITE=1
 
 cd "$REPO_ROOT"
 export PYTHONPATH="$REPO_ROOT:${PYTHONPATH:-}"
+export PATH="$(dirname "$PYTHON_BIN"):${PATH:-}"
 
 OUT_BASE="$REPO_ROOT/logs/motion_eval__${METHOD}__${MODE}__${SLURM_JOB_ID:-local}"
 mkdir -p "$OUT_BASE"
@@ -151,6 +163,8 @@ if [[ "$MODE" == "linear_probe" ]]; then
   MODE_ARGS+=(
     eval_motion.finetune.mode=linear_probe
     eval_motion.linear_probe.epochs="$LP_EPOCHS"
+    eval_motion.linear_probe.class_balanced_loss=true
+    eval_motion.linear_probe.class_weight_scheme="$LP_CB_SCHEME"
   )
   if [[ -n "$LP_ES_PATIENCE" ]]; then
     MODE_ARGS+=(
@@ -167,6 +181,8 @@ elif [[ "$MODE" == "full_finetune" ]]; then
     eval_motion.finetune.lr="$FT_LR"
     eval_motion.finetune.weight_decay="$FT_WD"
     eval_motion.finetune.batch_size="$FT_BATCH_SIZE"
+    eval_motion.finetune.class_balanced_loss=true
+    eval_motion.finetune.class_weight_scheme="$FT_CB_SCHEME"
     eval_motion.finetune.early_stopping.enabled=true
     eval_motion.finetune.early_stopping.patience="$FT_ES_PATIENCE"
     eval_motion.finetune.early_stopping.min_delta=0.0
@@ -185,7 +201,7 @@ if [[ -n "$EXTRA_ARGS" ]]; then
 fi
 
 set -x
-python -m ts_ssl.run \
+"$PYTHON_BIN" -m ts_ssl.run \
   "${COMMON_ARGS[@]}" \
   "${MODE_ARGS[@]}" \
   "${EXTRA_ARG_ARR[@]}" \
