@@ -55,7 +55,7 @@
 
 set -euo pipefail
 
-: "${METHOD:?METHOD env var (simclr|dino|ar_transformer|ar_gru) is required}"
+: "${METHOD:?METHOD env var (simclr|dino|ar_transformer|ar_gru|patchtst) is required}"
 : "${MODE:?MODE env var (linear_probe|full_finetune) is required}"
 : "${CKPT_PATH:?CKPT_PATH env var is required}"
 

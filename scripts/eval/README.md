@@ -5,7 +5,7 @@ motion benchmark, in either **linear probe (LP)** or **full finetune (FF)**
 mode.
 
 The same code path handles every supported method (`simclr`, `dino`,
-`ar_transformer`, `ar_gru`) — there is no per-model branching, no
+`ar_transformer`, `ar_gru`, `patchtst`) — there is no per-model branching, no
 per-dataset branching, no per-precision branching. If you find yourself adding
 a `if method == ...` here, you're probably wrong; fix the per-method
 `encode()` instead.
@@ -23,7 +23,7 @@ scripts/eval/submit_eval.sh ar_transformer full_finetune \
     /work/hdd/bgbj/motion_checkpoints/ar_transformer/last.ckpt v1 \
     FT_LR=2e-5 FT_WD=0.1
 
-# Everything (4 methods × 2 modes = 8 jobs) using canonical checkpoints
+# Everything (5 methods × 2 modes = 10 jobs) using canonical checkpoints
 scripts/eval/submit_all.sh v1
 ```
 
@@ -56,7 +56,7 @@ submit_all.sh                     # batch wrapper: METHOD × MODE matrix
 * `submit_eval.sh` is a thin wrapper that just builds `--export=...` and calls
   `sbatch`. It already handles the common gotcha of SLURM splitting
   `--export` on commas (e.g. `DATASETS=[a,b,c]`) — see comment in the script.
-* `submit_all.sh` is a one-shot for the 4 canonical methods.
+* `submit_all.sh` is a one-shot for the canonical methods.
 
 ### SLURM resources
 
@@ -80,7 +80,7 @@ If a single FF job for a given method blows the 2 hr wall, switch to
 
 | Var | Example | Notes |
 |---|---|---|
-| `METHOD` | `ar_transformer` | One of `simclr`, `dino`, `ar_transformer`, `ar_gru` |
+| `METHOD` | `ar_transformer` | One of `simclr`, `dino`, `ar_transformer`, `ar_gru`, `patchtst` |
 | `MODE` | `linear_probe` or `full_finetune` | |
 | `CKPT_PATH` | `/work/hdd/bgbj/motion_checkpoints/ar_transformer/last.ckpt` | Symlinks are fine |
 
@@ -101,6 +101,10 @@ env vars.
 | `FT_ES_WARMUP` | `30` | FF early-stop warmup |
 | `FT_ES_MIN_EPOCHS` | `50` | FF early-stop min-epochs floor |
 | `LP_ES_PATIENCE` | _unset_ | If set, enables LP early stopping (off by default) |
+| `LP_ES_WARMUP` | `0` | LP early-stop warmup, only used when LP early stopping is enabled |
+| `LP_ES_MIN_EPOCHS` | `0` | LP early-stop min-epochs floor, only used when LP early stopping is enabled |
+| `LP_CB_SCHEME` | `inv_sqrt` | LP class-weighted CE scheme (`inv_sqrt` or `inv_freq`) |
+| `FT_CB_SCHEME` | `inv_sqrt` | FF class-weighted CE scheme (`inv_sqrt` or `inv_freq`) |
 | `PRECISION` | `32-true` | Trainer precision. LP embedding extraction always runs in fp32 regardless (precision-critical). |
 | `DATASETS` | all 12 | Comma-separated, **must** be wrapped in `[]`, e.g. `[harth,wisdm]` |
 | `SPLIT_DIR` | `ts_ssl/eval/splits_30s_stride1s` | Frozen split directory |
@@ -131,7 +135,7 @@ shell rather than via `--export`, because SLURM splits `--export` on commas.)
 ## What the pipeline does, end-to-end
 
 1. **Backbone load.** `module = build_method(METHOD); module.load_state_dict(ckpt, strict=...)`.
-   `strict=True` for our four canonical methods; controlled by
+   `strict=True` for DINO, SimCLR, and PatchTST; controlled by
    `_should_strict_load_backbone`. **If you swap in a new pretraining repo and
    the keys don't match, fix the architecture, don't relax strictness.**
 2. **Per-dataset loop** over `DATASETS`. For each dataset:
@@ -159,7 +163,8 @@ These are the things that have actually bitten us. Read before debugging.
    Every method module must implement `encode(x: [B,C,T]) -> [B,D]` returning
    the **pre-head, pooled** representation. SimCLR returns the encoder output
    (no projection). DINO returns the student backbone output (no DINO head).
-   AR-Transformer / AR-GRU return their pooled patch embedding under their
+   PatchTST returns the pretrained PatchTST backbone output, mean-pooled over
+   patches, with no reconstruction head or masking. AR-Transformer / AR-GRU return their pooled patch embedding under their
    `encode_mode` (default `mean_causal` for AR-Transformer, matching causal
    training). LP/FF both call `module.encode(x)` exclusively — `forward()` is
    only used during pretraining.
@@ -182,12 +187,12 @@ These are the things that have actually bitten us. Read before debugging.
    `motion_linear_probe.py` (LP eval, FF aggregate eval, FF test loop). If
    you add a new eval site, do the same.
 
-4. **LP embedding extraction runs in fp32, not bf16.**
+4. **LP embedding extraction runs in fp32.**
    We removed the autocast wrapper around `_encode_dataset`. This used to be
    masked by DataParallel's thread-local autocast behavior. The single-GPU
-   path actually engages bf16 everywhere else, so don't be surprised that
-   training is bf16 but the cached embeddings are fp32 — that's intentional
-   to keep the linear probe's signal undistorted.
+   path now defaults to `PRECISION=32-true` for FF as well, so LP and FF are
+   both fp32 unless you explicitly override `PRECISION`. Keeping LP embeddings
+   fp32 is intentional to avoid distorting the linear probe signal.
 
 5. **No DataParallel anywhere.**
    We deleted the `_make_parallel_encoder` / `nn.DataParallel` wrapping
@@ -203,9 +208,11 @@ These are the things that have actually bitten us. Read before debugging.
    were removed from the sbatch. Tune `BATCH_SIZE` / `FT_BATCH_SIZE` only.
 
 7. **Class-weighted CE is on for both LP and FF on every dataset.**
-   Inverse-frequency weighting is computed from the train split. The sbatch
-   does not currently expose a flag to disable this — if you need an
-   unweighted comparison, override via `EXTRA_ARGS`:
+   Weights are computed from the train split, using `inv_sqrt` by default
+   (`LP_CB_SCHEME` / `FT_CB_SCHEME`). `inv_freq` is still available for
+   ablations, but it is no longer the default because it can over-amplify rare
+   classes. The sbatch does not currently expose a flag to disable weighting;
+   if you need an unweighted comparison, override via `EXTRA_ARGS`:
    ```
    EXTRA_ARGS="eval_motion.linear_probe.class_balanced_loss=false eval_motion.finetune.class_balanced_loss=false"
    ```

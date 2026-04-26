@@ -14,9 +14,10 @@ declare -A CKPTS=(
   [dino]="/work/hdd/bgbj/motion_checkpoints/dino/last.ckpt"
   [ar_transformer]="/work/hdd/bgbj/motion_checkpoints/ar_transformer/last.ckpt"
   [ar_gru]="/work/hdd/bgbj/motion_checkpoints/ar_gru/last.ckpt"
+  [patchtst]="/work/hdd/bgbj/motion_checkpoints/patchtst/last.ckpt"
 )
 
-for METHOD in simclr dino ar_transformer ar_gru; do
+for METHOD in simclr dino ar_transformer ar_gru patchtst; do
   CKPT="${CKPTS[$METHOD]:-}"
   if [[ -z "$CKPT" || ! -f "$CKPT" ]]; then
     echo "skip $METHOD (missing ckpt: $CKPT)"
