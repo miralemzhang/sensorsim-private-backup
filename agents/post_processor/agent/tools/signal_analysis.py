@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import json
 import logging
+from functools import lru_cache
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 import numpy as np
@@ -14,6 +16,7 @@ from agents.post_processor.agent.slot_schemas import (
     CONTINUOUS_SIGNAL_TYPES,
 )
 from agents.post_processor.agent.tools.base import Tool
+from agents.post_processor.skills.cgm_realism.metrics import mage as cgm_mage
 
 if TYPE_CHECKING:
     from agents.post_processor.agent.blackboard import Blackboard
@@ -111,6 +114,154 @@ REFERENCE_RANGES_BINARY: dict[str, dict[str, Any]] = {
         "mean_on_duration_s": {"range": (60, 7200), "source": "appliance runtime"},
     },
 }
+
+
+# ──────────────────────────────────────────────────────
+# Empirical priors (per-cohort quantile bands, ETLed offline)
+# ──────────────────────────────────────────────────────
+
+# JSON lives next to the cgm_realism SKILL.md so the priors and the LLM
+# guidance ship together. See ``skills/cgm_realism/build_priors.py``.
+_CGM_PRIORS_PATH = (
+    Path(__file__).resolve().parents[2]
+    / "skills" / "cgm_realism" / "cgm_priors.json"
+)
+
+
+@lru_cache(maxsize=1)
+def _load_cgm_priors() -> dict | None:
+    """Return the parsed ``cgm_priors.json`` dict, or None if unavailable.
+
+    Cached for the process lifetime; re-running ``build_priors.py`` requires
+    a process restart to take effect (acceptable for our agent loop).
+    """
+    if not _CGM_PRIORS_PATH.is_file():
+        return None
+    try:
+        return json.loads(_CGM_PRIORS_PATH.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        logger.exception("failed to load %s", _CGM_PRIORS_PATH)
+        return None
+
+
+def _sim_features_from_bb(bb: "Blackboard | None") -> dict | None:
+    """Extract a feature vector for k-NN matching from the run's parameters.
+
+    Returns ``None`` when the parameters dict is empty (typical pre-Profiler).
+    Missing fields stay missing; the matcher down-weights them.
+    """
+    if bb is None:
+        return None
+    params = (bb.request or {}).get("parameters", {}) or {}
+    if not params:
+        return None
+    out: dict[str, float | str] = {}
+    if "HbA1c" in params:
+        try:
+            out["hba1c_pct_ngsp"] = float(params["HbA1c"])
+        except (TypeError, ValueError):
+            pass
+    weight = params.get("body_weight")
+    height = params.get("height")  # mgipsim PARAMETERS.json units = cm
+    try:
+        if weight is not None:
+            out["weight_kg"] = float(weight)
+        if height is not None:
+            h_m = float(height) / 100.0 if float(height) > 3 else float(height)
+            out["height_m"] = h_m
+        if "weight_kg" in out and "height_m" in out and out["height_m"] > 0:
+            out["bmi"] = out["weight_kg"] / (out["height_m"] ** 2)
+    except (TypeError, ValueError):
+        pass
+    ctrl = str(params.get("controller_name", "")).strip().lower()
+    if ctrl:
+        if "openloop" in ctrl or ctrl in {"mdi", "open_loop"}:
+            out["regimen"] = "mdi"
+        elif any(k in ctrl for k in ("hcl", "closedloop", "closed_loop", "csii", "pump")):
+            out["regimen"] = "csii"
+    return out or None
+
+
+# Feature SDs computed once per process from the loaded subjects array.
+@lru_cache(maxsize=1)
+def _feature_scales() -> dict[str, float]:
+    """Per-feature SD across all T1DM subjects, used to standardize distances."""
+    priors = _load_cgm_priors() or {}
+    subjects = priors.get("subjects", [])
+    t1 = [s for s in subjects if s.get("cohort") == "t1dm"]
+    keys = ("hba1c_pct_ngsp", "bmi", "weight_kg", "age_yr")
+    out: dict[str, float] = {}
+    for k in keys:
+        vals = [s["features"].get(k) for s in t1 if k in s.get("features", {})]
+        vals = [v for v in vals if isinstance(v, (int, float))]
+        if vals:
+            sd = float(np.std(vals))
+            out[k] = sd if sd > 0 else 1.0
+    return out
+
+
+def _knn_neighbors(
+    sim: dict,
+    subjects: list[dict],
+    *,
+    cohort_filter: str = "t1dm",
+    k: int = 5,
+) -> list[dict]:
+    """Return top-k nearest subjects by standardized feature distance.
+
+    Same-regimen patients get their distance halved so they're preferred when
+    available; missing features on either side are skipped (no penalty).
+    """
+    scales = _feature_scales()
+    candidates = [s for s in subjects if s.get("cohort") == cohort_filter]
+    if not candidates or not sim:
+        return []
+    sim_regimen = sim.get("regimen")
+    scored: list[tuple[float, dict]] = []
+    for s in candidates:
+        feat = s.get("features", {})
+        sq = 0.0
+        n_used = 0
+        for key, sd in scales.items():
+            v_sim = sim.get(key)
+            v_sub = feat.get(key)
+            if not isinstance(v_sim, (int, float)) or not isinstance(v_sub, (int, float)):
+                continue
+            sq += ((v_sim - v_sub) / sd) ** 2
+            n_used += 1
+        if n_used == 0:
+            continue
+        d = (sq / n_used) ** 0.5  # mean-squared, normalized for #features
+        if sim_regimen and s.get("regimen") == sim_regimen:
+            d *= 0.5  # prefer same-regimen
+        scored.append((d, s))
+    scored.sort(key=lambda x: x[0])
+    return [{"distance": round(d, 3), "subject": s} for d, s in scored[:k]]
+
+
+def _select_cgm_cohort(bb: "Blackboard | None", priors: dict) -> str:
+    """Pick the most specific Shanghai T1DM cohort matching this run.
+
+    OpenLoop (MDI) → ``t1dm_adult_mdi`` if n≥5; HCL / closed-loop / pump
+    → ``t1dm_adult_csii`` if n≥5; otherwise the pooled ``t1dm_adult``.
+    """
+    cohorts = priors.get("cohorts", {}) or {}
+    pooled = "t1dm_adult"
+    if bb is None:
+        return pooled
+    params = (bb.request or {}).get("parameters", {}) or {}
+    ctrl = str(params.get("controller_name", "")).strip().lower()
+    if not ctrl:
+        return pooled
+    candidate = pooled
+    if "openloop" in ctrl or ctrl in {"mdi", "open_loop"}:
+        candidate = "t1dm_adult_mdi"
+    elif any(k in ctrl for k in ("hcl", "closedloop", "closed_loop", "csii", "pump")):
+        candidate = "t1dm_adult_csii"
+    sub = cohorts.get(candidate)
+    if sub and sub.get("n", 0) >= 5:
+        return candidate
+    return pooled
 
 
 # ──────────────────────────────────────────────────────
@@ -715,49 +866,217 @@ class CompareReferenceTool(Tool):
 
         return lines
 
-    @staticmethod
-    def _analyze_cgm(arr: np.ndarray) -> list[str]:
+    def _analyze_cgm(self, arr: np.ndarray) -> list[str]:
         lines = []
-        # Time in range analysis
-        tir = np.mean((arr >= 70) & (arr <= 180)) * 100
-        tbr1 = np.mean(arr < 70) * 100
-        tar1 = np.mean(arr > 180) * 100
-        cv = (arr.std() / arr.mean() * 100) if arr.mean() > 0 else 0
-        gmi = 3.31 + 0.02392 * arr.mean()
+        # Real CGM traces have ~10% missing-data dropouts (Aberer et al. 2024,
+        # Libre H median). All clinical metrics are computed over the FINITE
+        # samples — using NaN-naive numpy ops here would zero out CV/mean/GMI
+        # whenever the dropout pass had run, producing false "destroyed
+        # signal" verdicts at the validator.
+        finite_mask = np.isfinite(arr)
+        arr_finite = arr[finite_mask]
+        n_finite = arr_finite.size
 
-        lines.append(f"  TIR (70-180 mg/dL): {tir:.1f}% (target >70%)")
-        lines.append(f"  TBR Level 1 (<70): {tbr1:.1f}% (target <4%)")
-        lines.append(f"  TAR Level 1 (>180): {tar1:.1f}% (target <25%)")
-        lines.append(f"  CV%: {cv:.1f}% (target <=36%, preferred <33%)")
+        if n_finite == 0:
+            lines.append("  Signal is entirely NaN — cannot compute CGM metrics.")
+            return lines
+
+        tir = float(np.mean((arr_finite >= 70) & (arr_finite <= 180)) * 100)
+        tbr1 = float(np.mean(arr_finite < 70) * 100)
+        tar1 = float(np.mean(arr_finite > 180) * 100)
+        mean_g = float(np.mean(arr_finite))
+        sd_g = float(np.std(arr_finite))
+        cv = (sd_g / mean_g * 100) if mean_g > 0 else 0.0
+        gmi = 3.31 + 0.02392 * mean_g
+
+        lines.append(f"  TIR (70-180 mg/dL): {tir:.1f}% (ADA target >70%)")
+        lines.append(f"  TBR Level 1 (<70): {tbr1:.1f}% (ADA target <4%)")
+        lines.append(f"  TAR Level 1 (>180): {tar1:.1f}% (ADA target <25%)")
+        lines.append(f"  CV%: {cv:.1f}% (ADA target <=36%, preferred <33%)")
         lines.append(f"  GMI: {gmi:.2f}%")
-        lines.append(f"  Mean glucose: {arr.mean():.1f} mg/dL")
+        lines.append(f"  Mean glucose: {mean_g:.1f} mg/dL")
 
-        # MAGE estimate
-        from scipy.signal import find_peaks
-        peaks, _ = find_peaks(arr, distance=12)  # ~1h at 5min sampling
-        troughs, _ = find_peaks(-arr, distance=12)
-        if len(peaks) > 1 and len(troughs) > 1:
-            excursions = []
-            all_extrema = sorted(
-                [(p, "peak") for p in peaks] + [(t, "trough") for t in troughs],
-                key=lambda x: x[0],
-            )
-            for i in range(1, len(all_extrema)):
-                diff = abs(arr[all_extrema[i][0]] - arr[all_extrema[i - 1][0]])
-                if diff > arr.std():
-                    excursions.append(diff)
-            if excursions:
-                mage = np.mean(excursions)
-                lines.append(f"  MAGE estimate: {mage:.1f} mg/dL (normal ~30-40, T1D 80-150)")
+        # MAGE — Service/Yu prominence-based; see skills/cgm_realism/metrics.py.
+        # Same algorithm as build_priors so measured MAGE is directly comparable
+        # to the neighbor/cohort bands emitted below.
+        mage_val = cgm_mage(arr_finite)
+        if np.isfinite(mage_val):
+            lines.append(f"  MAGE estimate: {mage_val:.1f} mg/dL (normal ~30-40, T1D 80-150)")
 
-        # Check for quantization (integer values)
-        arr_clean = arr[~np.isnan(arr)]
-        is_integer = len(arr_clean) > 0 and np.all(arr_clean == arr_clean.astype(int))
+        # Check for quantization (integer values), computed on finite samples only.
+        is_integer = n_finite > 0 and np.all(arr_finite == arr_finite.astype(int))
         lines.append(f"  Quantized to integers: {'Yes' if is_integer else 'No'} (real CGMs output integers)")
 
-        # Check for missing data
-        nan_pct = np.isnan(arr).sum() / len(arr) * 100
-        lines.append(f"  Missing data: {nan_pct:.1f}% (real: median ~11%)")
+        # Missing data — divide by total length (including NaN) so this is the
+        # raw dropout rate against the sampling grid.
+        nan_pct = float((arr.size - n_finite) / arr.size * 100) if arr.size > 0 else 0.0
+        lines.append(f"  Missing data: {nan_pct:.1f}% (real CGM dropout: median ~11%, Aberer 2024)")
+
+        # Empirical priors — quantile bands from the matching real cohort
+        priors = _load_cgm_priors()
+        if priors:
+            cohort_key = _select_cgm_cohort(self._bb, priors)
+            cohort = (priors.get("cohorts") or {}).get(cohort_key) or {}
+            metrics = cohort.get("metrics", {})
+            if metrics:
+                lines.append(
+                    f"\n  Empirical priors — Shanghai T1DM cohort "
+                    f"'{cohort_key}' (n={cohort.get('n')}):"
+                )
+                measured = {
+                    "tir_pct":    tir,
+                    "tbr1_pct":   tbr1,
+                    "tar1_pct":   tar1,
+                    "cv_pct":     cv,
+                    "gmi_pct":    gmi,
+                    "mean_mgdl":  mean_g,
+                }
+                _LABELS = (
+                    ("tir_pct",   "TIR"),
+                    ("tbr1_pct",  "TBR<70"),
+                    ("tar1_pct",  "TAR>180"),
+                    ("cv_pct",    "CV"),
+                    ("gmi_pct",   "GMI"),
+                    ("mean_mgdl", "Mean"),
+                    ("mage_mgdl", "MAGE"),
+                )
+                for key, label in _LABELS:
+                    q = metrics.get(key)
+                    if not q:
+                        continue
+                    if key in measured:
+                        v = measured[key]
+                        in_band = q["q5"] <= v <= q["q95"]
+                        flag = "in-band" if in_band else "OUT-OF-BAND"
+                        lines.append(
+                            f"    {label}: measured={v:.1f}  "
+                            f"empirical [q5={q['q5']:.1f}, q50={q['q50']:.1f}, "
+                            f"q95={q['q95']:.1f}] (n={q['n']}) → {flag}"
+                        )
+                    else:
+                        lines.append(
+                            f"    {label}: empirical [q5={q['q5']:.1f}, "
+                            f"q50={q['q50']:.1f}, q95={q['q95']:.1f}] (n={q['n']})"
+                        )
+
+            # Phenotype-conditional priors via k-NN over per-subject records.
+            sim = _sim_features_from_bb(self._bb)
+            subjects = priors.get("subjects") or []
+            if sim and subjects:
+                neighbors = _knn_neighbors(sim, subjects, cohort_filter="t1dm", k=5)
+                if neighbors:
+                    feat_str = ", ".join(
+                        f"{k}={v}"
+                        for k, v in sim.items()
+                        if isinstance(v, (int, float, str))
+                    )
+                    lines.append(
+                        f"\n  Phenotype-matched neighbors (k={len(neighbors)}, "
+                        f"sim features: {feat_str}):"
+                    )
+                    nbrs_str = ", ".join(
+                        f"{n['subject']['id']}(d={n['distance']})"
+                        for n in neighbors
+                    )
+                    lines.append(f"    Selected: {nbrs_str}")
+
+                    # Aggregate metrics across neighbors → quantile band
+                    def _vals(metric_key: str) -> list[float]:
+                        return [
+                            n["subject"].get("metrics", {}).get(metric_key)
+                            for n in neighbors
+                            if isinstance(
+                                n["subject"].get("metrics", {}).get(metric_key),
+                                (int, float),
+                            )
+                        ]
+
+                    for key, label in _LABELS:
+                        vals = _vals(key)
+                        if len(vals) < 3:
+                            continue
+                        v_lo, v_med, v_hi = (
+                            float(np.quantile(vals, 0.05)),
+                            float(np.quantile(vals, 0.50)),
+                            float(np.quantile(vals, 0.95)),
+                        )
+                        if key in measured:
+                            v = measured[key]
+                            in_band = v_lo <= v <= v_hi
+                            flag = "in-band" if in_band else "OUT-OF-BAND"
+                            lines.append(
+                                f"    {label}: measured={v:.1f}  "
+                                f"neighbor [q5={v_lo:.1f}, q50={v_med:.1f}, "
+                                f"q95={v_hi:.1f}] (n={len(vals)}) → {flag}"
+                            )
+                        else:
+                            lines.append(
+                                f"    {label}: neighbor [q5={v_lo:.1f}, "
+                                f"q50={v_med:.1f}, q95={v_hi:.1f}] (n={len(vals)})"
+                            )
+
+                    # Match-quality warning
+                    median_d = float(np.median([n["distance"] for n in neighbors]))
+                    if median_d > 1.0:
+                        lines.append(
+                            f"    Match quality: poor (median distance "
+                            f"{median_d:.2f}). Treat neighbor band with caution; "
+                            f"prefer pooled cohort band above when in doubt."
+                        )
+
+                # Per-neighbor LLM-derived prose summaries (built once at
+                # build_priors time from the actual Shanghai CGM traces).
+                # Surfaces concrete exemplars to the Diagnostician, alongside
+                # the statistical bands above.
+                summaries = [
+                    (n["subject"]["id"], n["subject"].get("summary"))
+                    for n in neighbors
+                    if isinstance(n["subject"].get("summary"), dict)
+                       and n["subject"].get("summary")
+                ]
+                if summaries:
+                    lines.append(
+                        "\n  Neighbor exemplar summaries "
+                        "(LLM-derived from real Shanghai traces):"
+                    )
+                    for sid, summ in summaries:
+                        lines.append(f"    [{sid}]")
+                        for k in (
+                            "postprandial_pattern", "noise_character",
+                            "diurnal_pattern", "anomalies_observed",
+                            "rate_of_change", "realism_signature",
+                        ):
+                            v = summ.get(k)
+                            if v:
+                                lines.append(f"      {k}: {v}")
+
+            # Sensor-level priors (FreeStyle Libre H, pooled n=112)
+            sp = priors.get("sensor_priors") or {}
+            if sp:
+                a = (sp.get("calibration_drift") or {}).get("a_gain", {})
+                b = (sp.get("calibration_drift") or {}).get("b_offset_mgdl", {})
+                ns = sp.get("noise_sigma_mgdl", {})
+                if a and b and ns:
+                    def _fmt(q: dict, key: str, fmt: str = ".2f") -> str:
+                        v = q.get(key)
+                        return format(v, fmt) if isinstance(v, (int, float)) else "?"
+                    lines.append(
+                        f"\n  Sensor-level priors — {sp.get('device','?')} "
+                        f"(pooled n={sp.get('n_subjects_pooled')}, "
+                        f"n_pairs={sp.get('n_paired_cgm_cbg_total')}):"
+                    )
+                    lines.append(
+                        f"    Calibration CGM ≈ a·CBG + b:  "
+                        f"a={_fmt(a,'q50','.3f')} "
+                        f"[{_fmt(a,'q5','.2f')}-{_fmt(a,'q95','.2f')}], "
+                        f"b={_fmt(b,'q50','+.1f')} "
+                        f"[{_fmt(b,'q5','+.1f')}-{_fmt(b,'q95','+.1f')}] mg/dL"
+                    )
+                    lines.append(
+                        f"    Noise σ (residual vs 1h smooth): "
+                        f"q50={_fmt(ns,'q50','.2f')} mg/dL "
+                        f"(IQR {_fmt(ns,'q25','.2f')}-{_fmt(ns,'q75','.2f')})"
+                    )
 
         return lines
 

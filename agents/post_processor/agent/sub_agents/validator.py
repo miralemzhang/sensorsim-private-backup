@@ -9,6 +9,9 @@ from __future__ import annotations
 
 from typing import ClassVar
 
+from agents.post_processor.agent.sub_agents._skill_loader import (
+    skill_block_for_blackboard,
+)
 from agents.post_processor.agent.subagent_base import SubAgentBase
 
 
@@ -63,7 +66,11 @@ class ValidatorAgent(SubAgentBase):
     def build_system_prompt(self) -> str:
         # Audit-prompt is the canonical system prompt; the pass-through
         # guidance lives in the user prompt when applicable.
-        return _VALIDATOR_AUDIT_PROMPT
+        skill = skill_block_for_blackboard(self._bb)
+        return (
+            f"{_VALIDATOR_AUDIT_PROMPT}\n\n{skill}"
+            if skill else _VALIDATOR_AUDIT_PROMPT
+        )
 
     def build_user_prompt(self) -> str:
         bb = self._bb

@@ -88,3 +88,68 @@ Accuracy requirements by glucose range:
 GMI formula: `GMI(%) = 3.31 + 0.02392 * Mean_Glucose(mg/dL)`
 
 GRI (Glycemia Risk Index): 0 (ideal) to 100 (worst); r=0.95 vs clinician ranking (Klonoff et al. 2022, PMC10563532)
+
+## G. Empirical priors — Shanghai T1DM/T2DM dataset
+
+Numeric reference *distributions* (per-cohort quantile bands) are loaded at runtime from `cgm_priors.json` (computed by `build_priors.py` from Zhao et al. 2023, *Sci. Data* 10:35, doi:10.1038/s41597-023-01940-7, CC-BY 4.0). The §F table lists ADA *targets* — aspirational goals, not population norms. Use the empirical priors as the primary realism reference and §F as the secondary aspirational reference.
+
+**Cohorts emitted** (consumed by `CompareReferenceTool`):
+
+| Cohort key | n | Selection rule (engine `controller_name`) |
+|---|---|---|
+| `t1dm_adult_mdi` | 3 | `OpenLoop` / `MDI` — used only when n≥5; otherwise falls back to pooled |
+| `t1dm_adult_csii` | 9 | `HCL`, `closed_loop`, `CSII`, pump variants |
+| `t1dm_adult` | 12 | Pooled — fallback when sub-cohort absent or n<5 |
+| `t2dm_adult` | 100 | Future use only — no T2DM engine exists yet |
+
+**How to interpret the new lines emitted by `compare_reference`**:
+
+```
+TIR: measured=65.8  empirical [q5=38.0, q50=55.4, q95=78.1] (n=12) → in-band
+```
+
+Flag a deficiency only when measured falls **outside [q5, q95]** of the matching cohort. Do NOT flag a `TIR<70%` or `CV>36%` deviation when the metric is inside the empirical band — that's a real population-typical value for this cohort, not a simulator bug.
+
+**Scope**:
+- Empirical priors cover **summary metrics only**: TIR, TBR1/TBR2, TAR1/TAR2, CV, GMI, mean, MAGE, hour-of-day diurnal mean.
+- AR(2) noise / calibration drift / compression-low parameters in §B–E remain **unchanged** literature values (Vettoretti 2019, Helton 2013) — the Shanghai dataset's 15-min sampling is too coarse to refit those.
+
+**Important caveats**:
+- The Shanghai T1DM cohort skews older (mean age 57.8 ± 11.1 yr) and less-well-controlled (median HbA1c 71 mmol/mol ≈ 8.6 % NGSP). Pooled-cohort quantile bands are wider and shifted higher than ADA-target T1DM. **Use the phenotype-matched neighbor band (§H) instead whenever the simulated subject has features that diverge from the cohort centroid.**
+- `t1dm_adult_mdi` has n=3 in the source data; the comparator's selection rule falls back to the pooled `t1dm_adult` band when n<5 to keep quantiles meaningful.
+
+## H. Phenotype-matched neighbors (k-NN over Shanghai T1DM patients)
+
+When the simulator passes patient features (`HbA1c`, `body_weight`, `height`, `controller_name`) on `bb.request.parameters`, the comparator additionally surfaces a **neighbor band** computed over the k=5 Shanghai T1DM patients nearest to the simulated subject in feature space (standardized Euclidean over `hba1c_pct_ngsp`, `bmi`, `weight_kg`; same-regimen patients get distance halved).
+
+Lines look like:
+
+```
+Phenotype-matched neighbors (k=5, sim features: hba1c_pct_ngsp=7.2, bmi=24.8, regimen=mdi):
+  Selected: 1008(d=0.14), 1007(d=0.30), 1002(d=0.41), 1012(d=0.48), 1006(d=0.51)
+  TIR: measured=65.8  neighbor [q5=43.3, q50=49.3, q95=73.6] (n=5) → in-band
+  CV:  measured=24.5  neighbor [q5=37.2, q50=39.8, q95=41.2] (n=5) → OUT-OF-BAND
+  ...
+```
+
+**Authority order** when the diagnostician judges realism:
+
+1. **Neighbor band** (§H) — most specific; trust this when it's available *and* match quality is reasonable (median distance ≤ 1.0).
+2. **Pooled cohort band** (§G) — fall back when no neighbor data, or when the comparator emits a "Match quality: poor" warning (median distance > 1.0).
+3. **ADA targets** (§F) — aspirational; cite only when arguing about clinical optimality, never to flag realism deficiencies.
+
+Flag a deficiency **only when measured falls outside the neighbor band** (or pooled band when neighbors aren't available). A young well-controlled simulated subject can legitimately have `OUT-OF-BAND vs cohort` while sitting `in-band vs neighbors` — that's the neighbor band correctly distinguishing "atypical for this dataset's mean patient" from "atypical for *this kind* of patient."
+
+## I. Sensor-level priors (FreeStyle Libre H, pooled n=112)
+
+Sensor noise / calibration drift / dropout are **device properties**, not disease properties — so the comparator pools T1DM + T2DM Shanghai subjects (n=112). Each prior corresponds to **exactly one** modifier tool. Treat each as an independent realism check.
+
+| Prior | Maps to tool | Empirical median (Libre H) | Replaces literature value |
+|---|---|---|---|
+| Calibration drift | `add_signal_drift` | a≈0.85, b≈+9 mg/dL | Vettoretti a₀=0.95, b₀=+6.35 (Dexcom G6) |
+| Sensor noise σ | `add_sensor_noise` | σ ≈ 5.8 mg/dL | Vettoretti σ_w=3.19 mg/dL (Dexcom G6) |
+| AR(2) coefficients α₁, α₂ | `add_sensor_noise` | not refitted (Shanghai 15-min too coarse) | Vettoretti α₁=1.30, α₂=−0.42 (use these from §B) |
+
+**Hard rule for the Diagnostician**: Each numeric prior is its **own** Deficiency with **one** `recommended_modification` referring to one tool. Do **not** compose multiple priors into one "atomic pipeline rebuild" deficiency — the orchestrator runs the modifier once per dispatch and does not chain operations atomically. Compound prescriptions cause NaN-propagation pipeline bugs.
+
+Wide IQRs (especially on `b_offset`) reflect real per-patient sensor variation. CBG fingerstick is itself ~10% MARD, so the `b` band absorbs both calibration bias and reference noise. Use as a soft prior, not a hard target.

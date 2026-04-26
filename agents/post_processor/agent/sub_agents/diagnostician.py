@@ -9,6 +9,9 @@ from __future__ import annotations
 
 from typing import ClassVar
 
+from agents.post_processor.agent.sub_agents._skill_loader import (
+    skill_block_for_blackboard,
+)
 from agents.post_processor.agent.subagent_base import SubAgentBase
 
 
@@ -36,6 +39,27 @@ You are the DIAGNOSTICIAN. For each channel in bb.profile.data.signals_summary:
      id is filled in automatically by pydantic — do not generate ids yourself.
 If prior ModificationHistory shows a modification that addressed a deficiency,
 do NOT re-list the same deficiency unless Validator says it's still present.
+
+HARD RULE (rev 5): One Deficiency = one Modifier tool invocation, AND the
+modifier tools are ADDITIVE (calling add_sensor_noise twice stacks two
+layers of noise; calling add_signal_drift twice composes two calibration
+transforms). To avoid signal destruction:
+
+  • recommended_modification must reference exactly one tool from
+    {add_sensor_noise, add_signal_drift, add_motion_artifact,
+    modify_signal_dynamics}.
+  • AGGREGATE same-signal-same-tool concerns into ONE Deficiency. If
+    sigma_w AND alpha₁ AND quantization all need add_sensor_noise, emit
+    ONE Deficiency targeting add_sensor_noise with all params listed in
+    recommended_params — NOT three separate Deficiencies. Same for
+    calibration drift (gain + offset together → one add_signal_drift
+    Deficiency), and for dynamics ops (one modify_signal_dynamics call
+    can do clamp + add_hrv + circadian, not three).
+  • Do NOT emit a multi-tool "atomic pipeline rebuild" prescription in a
+    single Deficiency — that's the opposite failure mode. One tool, not
+    none, not many.
+  • Cap: at most 4 Deficiencies per signal in a single diagnosis (one
+    per tool category).
 """
 
 
@@ -49,7 +73,8 @@ class DiagnosticianAgent(SubAgentBase):
     })
 
     def build_system_prompt(self) -> str:
-        return _SYSTEM_PROMPT
+        skill = skill_block_for_blackboard(self._bb)
+        return f"{_SYSTEM_PROMPT}\n\n{skill}" if skill else _SYSTEM_PROMPT
 
     def build_user_prompt(self) -> str:
         context = self._bb.to_context_block(focused_slot="profile")

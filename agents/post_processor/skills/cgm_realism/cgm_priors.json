@@ -1,0 +1,4071 @@
+{
+  "schema_version": 2,
+  "summary_model": "anthropic/claude-sonnet-4-6",
+  "source": "Zhao et al. 2023, Shanghai T1DM/T2DM, doi:10.1038/s41597-023-01940-7, CC-BY 4.0 (https://figshare.com/articles/dataset/diabetes_datasets_zip/21600933)",
+  "raw_data_md5": "4bfb61cfa506b48155fd9e841ee48e21",
+  "metric_definitions": {
+    "tir_pct": "% of samples in [70, 180] mg/dL (Battelino 2019)",
+    "tbr1_pct": "% of samples < 70 mg/dL",
+    "tbr2_pct": "% of samples < 54 mg/dL",
+    "tar1_pct": "% of samples > 180 mg/dL",
+    "tar2_pct": "% of samples > 250 mg/dL",
+    "cv_pct": "100 * SD / mean glucose",
+    "gmi_pct": "3.31 + 0.02392 * mean_mgdl",
+    "mage_mgdl": "Mean amplitude of glycemic excursions > 1 SD (Service 1970)",
+    "diurnal_mean_mgdl": "Hour-of-day mean (24 elements, 0..23)"
+  },
+  "consumer_note": "Quantile bands are population priors. The CompareReferenceTool should select the most specific cohort whose engine controller_name matches the simulated subject (OpenLoop \u2192 t1dm_adult_mdi; closed-loop/HCL \u2192 t1dm_adult_csii); fall back to t1dm_adult when n < 5. T2DM cohort is provided for future use only \u2014 no T2DM engine exists today.",
+  "cohorts": {
+    "t1dm_adult": {
+      "n": 12,
+      "patient_ids": [
+        "1001",
+        "1002",
+        "1003",
+        "1004",
+        "1005",
+        "1006",
+        "1007",
+        "1008",
+        "1009",
+        "1010",
+        "1011",
+        "1012"
+      ],
+      "metrics": {
+        "mean_mgdl": {
+          "q5": 114.25426471288417,
+          "q25": 149.934528301361,
+          "q50": 177.63887157922775,
+          "q75": 185.65038069156532,
+          "q95": 193.3405816794803,
+          "n": 12
+        },
+        "sd_mgdl": {
+          "q5": 46.037704564957124,
+          "q25": 52.444096083969626,
+          "q50": 63.36845207558694,
+          "q75": 69.40998239529614,
+          "q95": 78.90058420193866,
+          "n": 12
+        },
+        "cv_pct": {
+          "q5": 27.303694465709256,
+          "q25": 32.68696219160378,
+          "q50": 38.96421333492414,
+          "q75": 41.686988208282685,
+          "q95": 48.51280573755257,
+          "n": 12
+        },
+        "tir_pct": {
+          "q5": 38.01048583818946,
+          "q25": 43.223788264564206,
+          "q50": 50.32682799302528,
+          "q75": 64.28921576691134,
+          "q95": 73.08002594432605,
+          "n": 12
+        },
+        "tbr1_pct": {
+          "q5": 0.2106002302726922,
+          "q25": 1.2520611081311956,
+          "q50": 4.4062733383121735,
+          "q75": 12.319077383781728,
+          "q95": 17.1861515826139,
+          "n": 12
+        },
+        "tbr2_pct": {
+          "q5": 0.0,
+          "q25": 0.22796352583586627,
+          "q50": 1.0455563853622105,
+          "q75": 4.890864488328738,
+          "q95": 7.213213940806934,
+          "n": 12
+        },
+        "tar1_pct": {
+          "q5": 9.73382247306005,
+          "q25": 28.43797721623399,
+          "q50": 47.78892270554614,
+          "q75": 49.85908456465113,
+          "q95": 57.62009058942726,
+          "n": 12
+        },
+        "tar2_pct": {
+          "q5": 1.5600246174743173,
+          "q25": 9.466183916592367,
+          "q50": 13.15016414697731,
+          "q75": 17.026335838485164,
+          "q95": 21.388696188593183,
+          "n": 12
+        },
+        "gmi_pct": {
+          "q5": 6.042962011932189,
+          "q25": 6.896433916968555,
+          "q50": 7.559121808175128,
+          "q75": 7.750757106142242,
+          "q95": 7.934706713773169,
+          "n": 12
+        },
+        "mage_mgdl": {
+          "q5": 106.60298695246969,
+          "q25": 129.55323117661948,
+          "q50": 146.7411188811189,
+          "q75": 163.29996268656714,
+          "q95": 189.9056953001232,
+          "n": 12
+        }
+      },
+      "diurnal_mean_mgdl": {
+        "q50": [
+          154.46,
+          150.13,
+          147.86,
+          142.28,
+          136.95,
+          137.11,
+          147.2,
+          173.42,
+          209.39,
+          192.01,
+          168.02,
+          156.37,
+          177.52,
+          164.2,
+          163.79,
+          173.38,
+          168.63,
+          193.04,
+          208.25,
+          190.7,
+          180.1,
+          182.39,
+          170.96,
+          167.95
+        ],
+        "q5": [
+          102.51,
+          103.83,
+          97.77,
+          94.67,
+          95.51,
+          96.92,
+          104.64,
+          103.94,
+          128.15,
+          129.84,
+          103.88,
+          88.2,
+          90.65,
+          95.57,
+          97.66,
+          89.84,
+          96.2,
+          111.39,
+          114.24,
+          112.24,
+          103.18,
+          107.59,
+          121.02,
+          109.52
+        ],
+        "q95": [
+          221.17,
+          218.39,
+          211.68,
+          212.68,
+          214.06,
+          221.42,
+          231.48,
+          228.05,
+          256.69,
+          243.3,
+          213.78,
+          208.7,
+          216.91,
+          203.65,
+          194.2,
+          204.6,
+          228.99,
+          235.4,
+          233.54,
+          220.52,
+          229.46,
+          222.58,
+          218.97,
+          213.72
+        ]
+      }
+    },
+    "t1dm_adult_mdi": {
+      "n": 3,
+      "patient_ids": [
+        "1006",
+        "1007",
+        "1012"
+      ],
+      "metrics": {
+        "mean_mgdl": {
+          "q5": 110.30290029900969,
+          "q25": 140.3067228862227,
+          "q50": 177.81150112023897,
+          "q75": 182.37087225656597,
+          "q95": 186.01836916562758,
+          "n": 3
+        },
+        "sd_mgdl": {
+          "q5": 43.740673942085294,
+          "q25": 54.431559823164136,
+          "q50": 67.7951671745127,
+          "q75": 70.94506055029112,
+          "q95": 73.46497525091384,
+          "n": 3
+        },
+        "cv_pct": {
+          "q5": 38.294881847754596,
+          "q25": 38.96421333492414,
+          "q50": 39.800877693886065,
+          "q75": 39.874746050349685,
+          "q95": 39.93384073552058,
+          "n": 3
+        },
+        "tir_pct": {
+          "q5": 42.593512812836195,
+          "q25": 45.56995836710135,
+          "q50": 49.290515309932786,
+          "q75": 61.63104673499631,
+          "q95": 71.50347187504713,
+          "n": 3
+        },
+        "tbr1_pct": {
+          "q5": 3.8305337411449214,
+          "q25": 4.514879310653658,
+          "q50": 5.370311272539578,
+          "q75": 12.63279961532738,
+          "q95": 18.44279028955762,
+          "n": 3
+        },
+        "tbr2_pct": {
+          "q5": 0.8194991404007271,
+          "q25": 1.1101917438258913,
+          "q50": 1.4735574981073463,
+          "q75": 3.242388322726074,
+          "q95": 4.657452982421056,
+          "n": 3
+        },
+        "tar1_pct": {
+          "q5": 10.224824227772432,
+          "q25": 26.59158561156223,
+          "q50": 47.05003734129948,
+          "q75": 49.915162322244996,
+          "q95": 52.2072623070014,
+          "n": 3
+        },
+        "tar2_pct": {
+          "q5": 1.8452634642336265,
+          "q25": 7.431253745999845,
+          "q50": 14.413741598207618,
+          "q75": 18.613631603131623,
+          "q95": 21.973543607070827,
+          "n": 3
+        },
+        "gmi_pct": {
+          "q5": 5.948445375152311,
+          "q25": 6.666136811438447,
+          "q50": 7.563251106796116,
+          "q75": 7.672311264377058,
+          "q95": 7.759559390441811,
+          "n": 3
+        },
+        "mage_mgdl": {
+          "q5": 102.56757966922146,
+          "q25": 129.97303348124245,
+          "q50": 164.22985074626868,
+          "q75": 177.57342739742583,
+          "q95": 188.24828871835155,
+          "n": 3
+        }
+      },
+      "diurnal_mean_mgdl": {
+        "q50": [
+          219.45,
+          214.14,
+          204.43,
+          190.67,
+          173.48,
+          155.64,
+          144.19,
+          152.84,
+          164.51,
+          140.01,
+          119.38,
+          106.57,
+          105.59,
+          119.25,
+          151.34,
+          176.37,
+          188.49,
+          217.83,
+          203.94,
+          175.5,
+          171.88,
+          151.52,
+          171.42,
+          211.29
+        ],
+        "q5": [
+          114.02,
+          107.01,
+          97.54,
+          90.49,
+          89.18,
+          86.0,
+          89.17,
+          98.51,
+          129.23,
+          136.82,
+          114.29,
+          97.5,
+          91.01,
+          99.93,
+          114.45,
+          123.98,
+          124.29,
+          120.05,
+          103.65,
+          102.6,
+          114.01,
+          124.76,
+          131.61,
+          121.37
+        ],
+        "q95": [
+          222.89,
+          222.64,
+          218.93,
+          213.13,
+          207.13,
+          206.87,
+          211.36,
+          199.67,
+          183.64,
+          146.65,
+          119.64,
+          133.98,
+          160.58,
+          167.01,
+          174.47,
+          195.11,
+          222.87,
+          229.83,
+          224.51,
+          210.62,
+          176.64,
+          187.74,
+          204.53,
+          214.08
+        ]
+      }
+    },
+    "t1dm_adult_csii": {
+      "n": 9,
+      "patient_ids": [
+        "1001",
+        "1002",
+        "1003",
+        "1004",
+        "1005",
+        "1008",
+        "1009",
+        "1010",
+        "1011"
+      ],
+      "metrics": {
+        "mean_mgdl": {
+          "q5": 132.84117402169684,
+          "q25": 151.02389843166543,
+          "q50": 177.46624203821654,
+          "q75": 185.22375979112275,
+          "q95": 194.29201740270577,
+          "n": 9
+        },
+        "sd_mgdl": {
+          "q5": 50.63716017100952,
+          "q25": 52.779760653669854,
+          "q50": 63.145102179487985,
+          "q75": 68.38496093402058,
+          "q95": 79.85849810178301,
+          "n": 9
+        },
+        "cv_pct": {
+          "q5": 26.799643317319596,
+          "q25": 31.299577742187534,
+          "q50": 36.92018832310631,
+          "q75": 42.10711194192858,
+          "q95": 48.76068779814202,
+          "n": 9
+        },
+        "tir_pct": {
+          "q5": 37.9146903374441,
+          "q25": 43.68191721132897,
+          "q50": 51.36314067611778,
+          "q75": 63.289280469897214,
+          "q95": 70.32595314205325,
+          "n": 9
+        },
+        "tbr1_pct": {
+          "q5": 0.18290505494998216,
+          "q25": 0.7598784194528876,
+          "q50": 2.3498694516971277,
+          "q75": 11.940298507462686,
+          "q95": 14.363916879417799,
+          "n": 9
+        },
+        "tbr2_pct": {
+          "q5": 0.0,
+          "q25": 0.0,
+          "q50": 0.5221932114882507,
+          "q75": 4.850746268656716,
+          "q95": 7.504225077969606,
+          "n": 9
+        },
+        "tar1_pct": {
+          "q5": 18.63105585248185,
+          "q25": 28.73134328358209,
+          "q50": 48.527808069792805,
+          "q75": 48.88535031847134,
+          "q95": 58.52613385779844,
+          "n": 9
+        },
+        "tar2_pct": {
+          "q5": 4.468845738469982,
+          "q25": 10.13215859030837,
+          "q50": 11.886586695747,
+          "q75": 16.261398176291795,
+          "q95": 19.86221749180955,
+          "n": 9
+        },
+        "gmi_pct": {
+          "q5": 6.487560882598989,
+          "q25": 6.922491650485437,
+          "q50": 7.55499250955414,
+          "q75": 7.740552334203656,
+          "q95": 7.9574650562727225,
+          "n": 9
+        },
+        "mage_mgdl": {
+          "q5": 119.0992028660994,
+          "q25": 131.24347826086955,
+          "q50": 145.37454545454545,
+          "q75": 153.15,
+          "q95": 178.6429565217391,
+          "n": 9
+        }
+      },
+      "diurnal_mean_mgdl": {
+        "q50": [
+          153.68,
+          149.84,
+          145.2,
+          139.18,
+          136.53,
+          135.48,
+          147.88,
+          176.6,
+          217.41,
+          208.75,
+          183.5,
+          167.27,
+          190.25,
+          167.45,
+          173.6,
+          170.4,
+          167.77,
+          191.57,
+          212.56,
+          192.57,
+          190.18,
+          182.48,
+          170.49,
+          167.19
+        ],
+        "q5": [
+          107.6,
+          114.06,
+          116.07,
+          113.93,
+          114.03,
+          115.64,
+          125.21,
+          130.83,
+          160.34,
+          137.73,
+          104.83,
+          103.08,
+          116.3,
+          110.84,
+          97.19,
+          84.87,
+          91.66,
+          113.21,
+          134.2,
+          131.31,
+          112.46,
+          106.59,
+          119.91,
+          114.31
+        ],
+        "q95": [
+          186.25,
+          186.26,
+          198.95,
+          202.3,
+          208.41,
+          220.07,
+          233.76,
+          229.84,
+          261.25,
+          244.72,
+          215.94,
+          212.2,
+          220.17,
+          209.68,
+          195.09,
+          205.01,
+          221.8,
+          236.33,
+          234.43,
+          222.42,
+          230.8,
+          227.2,
+          216.75,
+          197.31
+        ]
+      }
+    },
+    "t2dm_adult": {
+      "n": 100,
+      "patient_ids": [
+        "2000",
+        "2001",
+        "2002",
+        "2003",
+        "2004",
+        "2005",
+        "2006",
+        "2007",
+        "2008",
+        "2009",
+        "2010",
+        "2011",
+        "2012",
+        "2013",
+        "2014",
+        "2015",
+        "2016",
+        "2017",
+        "2018",
+        "2019",
+        "2020",
+        "2021",
+        "2022",
+        "2023",
+        "2024",
+        "2025",
+        "2026",
+        "2027",
+        "2028",
+        "2029",
+        "2030",
+        "2031",
+        "2032",
+        "2033",
+        "2034",
+        "2035",
+        "2036",
+        "2037",
+        "2038",
+        "2039",
+        "2040",
+        "2041",
+        "2042",
+        "2043",
+        "2044",
+        "2045",
+        "2046",
+        "2047",
+        "2048",
+        "2049",
+        "2050",
+        "2051",
+        "2052",
+        "2053",
+        "2054",
+        "2055",
+        "2056",
+        "2057",
+        "2058",
+        "2059",
+        "2060",
+        "2061",
+        "2062",
+        "2063",
+        "2064",
+        "2065",
+        "2066",
+        "2067",
+        "2068",
+        "2069",
+        "2070",
+        "2071",
+        "2072",
+        "2073",
+        "2074",
+        "2075",
+        "2076",
+        "2077",
+        "2078",
+        "2079",
+        "2080",
+        "2081",
+        "2082",
+        "2083",
+        "2084",
+        "2085",
+        "2086",
+        "2087",
+        "2088",
+        "2089",
+        "2090",
+        "2091",
+        "2092",
+        "2093",
+        "2094",
+        "2095",
+        "2096",
+        "2097",
+        "2098",
+        "2099"
+      ],
+      "metrics": {
+        "mean_mgdl": {
+          "q5": 97.08937941072897,
+          "q25": 118.77641379940135,
+          "q50": 139.52777854347755,
+          "q75": 157.6320158386534,
+          "q95": 190.7015540726911,
+          "n": 100
+        },
+        "sd_mgdl": {
+          "q5": 22.29852466659179,
+          "q25": 31.592862410469053,
+          "q50": 37.61699604655426,
+          "q75": 48.15560056095601,
+          "q95": 64.52806665264552,
+          "n": 100
+        },
+        "cv_pct": {
+          "q5": 19.635468604065576,
+          "q25": 24.426825782086944,
+          "q50": 28.11046991799426,
+          "q75": 33.0127356887674,
+          "q95": 39.36595293113934,
+          "n": 100
+        },
+        "tir_pct": {
+          "q5": 41.47141014648869,
+          "q25": 67.45698051275251,
+          "q50": 83.61471861471861,
+          "q75": 90.99722694939948,
+          "q95": 97.8242954960917,
+          "n": 100
+        },
+        "tbr1_pct": {
+          "q5": 0.0,
+          "q25": 0.0,
+          "q50": 0.4364482946134558,
+          "q75": 1.8101747966898682,
+          "q95": 9.707767722473601,
+          "n": 100
+        },
+        "tbr2_pct": {
+          "q5": 0.0,
+          "q25": 0.0,
+          "q50": 0.0,
+          "q75": 0.11882616175643199,
+          "q95": 2.130532633158288,
+          "n": 100
+        },
+        "tar1_pct": {
+          "q5": 0.35149044438661925,
+          "q25": 5.766307039750928,
+          "q50": 14.36223835078625,
+          "q75": 30.299845257371814,
+          "q95": 55.4590605755201,
+          "n": 100
+        },
+        "tar2_pct": {
+          "q5": 0.0,
+          "q25": 0.0,
+          "q50": 1.0645738583157804,
+          "q75": 6.288781024819856,
+          "q95": 16.574706540362207,
+          "n": 100
+        },
+        "gmi_pct": {
+          "q5": 5.632377955504637,
+          "q25": 6.15113181808168,
+          "q50": 6.647504462759983,
+          "q75": 7.08055781886059,
+          "q95": 7.871581173418772,
+          "n": 100
+        },
+        "mage_mgdl": {
+          "q5": 62.27357937147462,
+          "q25": 81.49753787878788,
+          "q50": 99.48623376623378,
+          "q75": 125.06023255813953,
+          "q95": 157.9114285714286,
+          "n": 100
+        }
+      },
+      "diurnal_mean_mgdl": {
+        "q50": [
+          117.76,
+          116.11,
+          112.4,
+          113.25,
+          115.91,
+          118.51,
+          125.23,
+          146.83,
+          176.99,
+          165.19,
+          151.9,
+          145.49,
+          143.82,
+          148.88,
+          147.07,
+          141.7,
+          139.17,
+          143.07,
+          153.17,
+          148.16,
+          147.75,
+          141.78,
+          132.16,
+          122.28
+        ],
+        "q5": [
+          81.58,
+          80.7,
+          77.86,
+          78.62,
+          76.4,
+          78.7,
+          81.92,
+          89.54,
+          97.84,
+          110.44,
+          93.98,
+          87.08,
+          98.43,
+          98.59,
+          101.12,
+          94.87,
+          92.29,
+          91.51,
+          91.08,
+          102.55,
+          105.98,
+          98.21,
+          90.7,
+          86.43
+        ],
+        "q95": [
+          180.31,
+          177.26,
+          173.5,
+          165.22,
+          159.25,
+          161.23,
+          179.91,
+          211.91,
+          242.02,
+          245.78,
+          220.26,
+          216.57,
+          237.53,
+          229.67,
+          228.96,
+          220.96,
+          203.17,
+          210.13,
+          222.66,
+          213.83,
+          207.66,
+          206.55,
+          202.17,
+          193.55
+        ]
+      }
+    }
+  },
+  "subjects": [
+    {
+      "id": "1001",
+      "cohort": "t1dm",
+      "regimen": "csii",
+      "n_periods": 1,
+      "features": {
+        "age_yr": 66.0,
+        "sex": 1.0,
+        "height_m": 1.5,
+        "weight_kg": 60.0,
+        "bmi": 26.666666666666668,
+        "hba1c_mmol_mol": 115.31099999999998,
+        "duration_yr": 10.0,
+        "hba1c_pct_ngsp": 12.7
+      },
+      "metrics": {
+        "mean_mgdl": 196.829,
+        "sd_mgdl": 50.104,
+        "cv_pct": 25.456,
+        "tir_pct": 38.298,
+        "tbr1_pct": 0.76,
+        "tbr2_pct": 0.304,
+        "tar1_pct": 60.942,
+        "tar2_pct": 16.261,
+        "gmi_pct": 8.018,
+        "mage_mgdl": 131.243
+      },
+      "summary": {
+        "postprandial_pattern": "Three distinct meal-driven excursions are visible in the 24h slice: a breakfast rise from ~139 mg/dL at 08:15 to ~207 mg/dL at 10:00 (+68 mg/dL over ~1.75h), a lunch rise from ~207 mg/dL at 10:30 to ~236 mg/dL at 12:30, and a large afternoon/dinner excursion from ~207 mg/dL at 14:30 to a plateau of ~302 mg/dL at 16:30\u201317:00 (+95 mg/dL over ~2h). The hour-of-day means confirm a sharp morning spike (08h=243, 09h=234) and a sustained evening elevation (18h=218, 19h=212, 20h=208). Decay after the afternoon peak is slow, taking roughly 4\u20135h to descend from 302 to ~196 mg/dL by 22:00.",
+        "noise_character": "Sample-to-sample variation is moderate, typically 2\u201315 mg/dL per 15-min step during stable overnight periods (e.g., 03:00\u201306:00 fluctuates between 148\u2013176 mg/dL with steps of 2\u20138 mg/dL). During rapid excursions, consecutive steps reach 13\u201320 mg/dL (e.g., 09:15\u219209:30: 175\u2192189, +14; 15:15\u219215:30: 290\u2192308, +18). No obvious periodic oscillation or sensor drift is apparent; the overnight segment shows mild irregular wandering rather than smooth monotonic drift.",
+        "diurnal_pattern": "No classic dawn phenomenon is present in the 24h slice; glucose actually drifts slightly downward from 03:00 (176 mg/dL) through 07:00 (140 mg/dL). The hour-of-day means across the full recording do show a modest pre-dawn rise (00h=177\u219205h=202), suggesting a dawn effect on some nights that is not captured in this particular slice. The dominant diurnal feature is a pronounced mid-to-late afternoon peak (15h=170 mean, but the slice shows 15:30=308), with the nadir occurring in the early-to-mid afternoon (13h=161, 14h=154 means) before a large postprandial surge.",
+        "anomalies_observed": "The 24h slice shows an abrupt plateau at 302 mg/dL sustained for ~1.5h (16:30\u201317:30: 302, 302, 302, 301, 299), which is characteristic of sensor saturation or a hard ceiling artifact rather than a physiological plateau. A rapid 50 mg/dL rise from 00:00 (113) to 01:30 (164) in the overnight window suggests either a late-evening meal effect or a post-hypoglycemic rebound; the 00:00 value of 113 is notably lower than the hour-of-day mean of 177, hinting at a preceding low. TBR2 of 0.30% indicates occasional values below 54 mg/dL exist in the full recording.",
+        "rate_of_change": "Typical overnight rate of change is \u00b12\u20138 mg/dL per 15-min step. The fastest rises occur in the afternoon meal window: 14:45\u219215:15 goes 212\u2192290 (+78 mg/dL in 30 min, ~39 mg/dL per step), and the notable events log confirms four separate 1-hour rises of 101\u2013119 mg/dL (\u224825\u201330 mg/dL per 15-min step). Decay rates are slower, with the post-peak descent from 302 to 196 mg/dL taking ~5h (roughly 20\u201325 mg/dL per 30-min interval).",
+        "realism_signature": "The trace is recognizable as real CGM data by its asymmetric meal spikes (fast steep rises of 25\u201339 mg/dL/15-min followed by slow multi-hour decays), a sustained flat-top plateau at 302 mg/dL consistent with sensor ceiling behavior, irregular sample-to-sample noise that increases proportionally during excursions, and a nocturnal segment that wanders non-monotonically rather than following a smooth simulator curve."
+      }
+    },
+    {
+      "id": "1002",
+      "cohort": "t1dm",
+      "regimen": "csii",
+      "n_periods": 3,
+      "features": {
+        "age_yr": 68.0,
+        "sex": 2.0,
+        "height_m": 1.7,
+        "weight_kg": 65.0,
+        "bmi": 22.491349480968857,
+        "hba1c_mmol_mol": 69.405,
+        "duration_yr": 26.0,
+        "hba1c_pct_ngsp": 8.5
+      },
+      "metrics": {
+        "mean_mgdl": 123.624,
+        "sd_mgdl": 51.437,
+        "cv_pct": 41.547,
+        "tir_pct": 72.351,
+        "tbr1_pct": 14.97,
+        "tbr2_pct": 6.34,
+        "tar1_pct": 12.68,
+        "tar2_pct": 2.469,
+        "gmi_pct": 6.267,
+        "mage_mgdl": 124.482
+      },
+      "summary": {
+        "postprandial_pattern": "Meal-driven rises of 70\u2013106 mg/dL over ~1 hour are visible across all periods; in period 0 the representative slice shows a sustained climb from ~86 mg/dL at 06:00 to a peak of ~283 mg/dL by 12:45, implying a breakfast excursion of ~197 mg/dL above the overnight nadir with a slow 5-hour decay back toward 170 mg/dL by 17:00. Evening meal responses appear around 18:00\u201319:30 (e.g., period 0: 162\u2192194 mg/dL, +32 mg/dL) and are smaller in amplitude than the midday excursion, suggesting variable carbohydrate load or bolus timing differences.",
+        "noise_character": "Sample-to-sample variation is typically 2\u201310 mg/dL per 15-min step during stable overnight segments (e.g., period 0: 95\u219299\u219297\u219297 mg/dL at 03:15\u201304:00), rising to 10\u201320 mg/dL per step during rapid excursions. Period 1 shows extended flat-floor segments at the sensor minimum of 40 mg/dL (06:00\u201308:15, 13:00\u201314:15, 16:30\u201318:00) indicating sensor saturation/clipping rather than true noise, and no obvious periodic drift is present in stable segments.",
+        "diurnal_pattern": "Period 0 shows a clear inverse dawn pattern: glucose is highest at 06h (mean 179 mg/dL) and falls sharply through 10h\u201314h (mean 87\u2013123 mg/dL), driven by a large postprandial excursion rather than a classical fasting rise. Nocturnal glucose in period 0 drifts downward from ~157 mg/dL at 00:00 to ~86 mg/dL by 06:00 (a ~71 mg/dL overnight decline), while period 1 shows a steeper nocturnal fall from 337 mg/dL at 00:00 to 40 mg/dL by 05:30, indicating highly variable overnight insulin action across recording periods.",
+        "anomalies_observed": "Period 1's representative slice contains a prolonged sensor floor at 40 mg/dL spanning 06:00\u201308:15 (~2.25 hours) and again 13:00\u201314:15 and 16:30\u201318:00, consistent with either true severe hypoglycemia or sensor compression/dropout artifacts; the abrupt recovery from 40\u219277 mg/dL in one 15-min step at 08:30 is physiologically implausible and suggests artifact. Period 0 records a 106 mg/dL rise in 1 hour ending 23:33 and an 81 mg/dL rise ending 02:03\u201303:18, which are unusually large nocturnal excursions possibly reflecting late meal or delayed absorption.",
+        "rate_of_change": "Typical stable-phase rate of change is 2\u20138 mg/dL per 15-min step; during the morning rise in period 0 (07:45\u201310:15) the trace advances ~16\u201320 mg/dL per step (e.g., 137\u2192164\u2192169\u2192173\u2192191\u2192207 mg/dL), and the maximum single-step excursion observed is ~30 mg/dL (e.g., 08:30\u219208:45: 173\u2192191 mg/dL). Rapid drops also reach ~15\u201320 mg/dL per step during the period 1 nocturnal descent (e.g., 04:00\u201305:30: 119\u2192103\u219290\u219283\u219270\u219261\u219252 mg/dL).",
+        "realism_signature": "The trace is marked by asymmetric, multi-hour postprandial plateaus with irregular step-wise rises and falls, sensor floor clipping at exactly 40 mg/dL during apparent severe hypoglycemia, and night-to-night variability in overnight glucose trajectory that no smooth simulator would reproduce without explicit stochastic insulin absorption and sensor saturation modeling."
+      }
+    },
+    {
+      "id": "1003",
+      "cohort": "t1dm",
+      "regimen": "csii",
+      "n_periods": 1,
+      "features": {
+        "age_yr": 37.0,
+        "sex": 2.0,
+        "height_m": 1.9,
+        "weight_kg": 60.0,
+        "bmi": 16.62049861495845,
+        "hba1c_mmol_mol": 121.869,
+        "duration_yr": 0.08333333333333333,
+        "hba1c_pct_ngsp": 13.3
+      },
+      "metrics": {
+        "mean_mgdl": 151.024,
+        "sd_mgdl": 63.592,
+        "cv_pct": 42.107,
+        "tir_pct": 67.289,
+        "tbr1_pct": 5.153,
+        "tbr2_pct": 1.344,
+        "tar1_pct": 27.558,
+        "tar2_pct": 7.468,
+        "gmi_pct": 6.922,
+        "mage_mgdl": 145.375
+      },
+      "summary": {
+        "postprandial_pattern": "Large postprandial excursions are visible at approximately 13:15\u201314:45 (rise from ~207 to 425 mg/dL, ~218 mg/dL above pre-meal baseline in ~90 min) and at 18:00\u201318:30 (rapid rise of ~160 mg/dL in 60 min from ~164 to ~248 mg/dL). A third smaller rise begins around 20:00\u201322:30 (229 to 319 mg/dL, ~90 mg/dL above local baseline). Decay after the afternoon peak is steep: 425\u2192164 mg/dL over roughly 2.5 hours (14:45\u201317:30).",
+        "noise_character": "Sample-to-sample variation is moderate, typically \u00b15\u201315 mg/dL between consecutive 15-min readings during stable periods (e.g., 06:00\u201312:00 where values oscillate 185\u2013209 mg/dL with steps of 0\u20139 mg/dL). During rapid excursions, consecutive steps reach 30\u201345 mg/dL (e.g., 13:30\u201314:30). No obvious periodic noise artifact; drift is physiologically driven rather than sensor-induced.",
+        "diurnal_pattern": "No classic dawn phenomenon; the hour-of-day means show a nadir at 03h\u201304h (~107\u2013108 mg/dL) and a sharp rise from 06h (122) to 08h (205), consistent with a morning meal or bolus effect rather than basal drift. The representative slice shows a prolonged high plateau from 00:00\u201302:45 (338\u2013373 mg/dL) followed by a sustained fall through the early morning hours (04:00\u201306:00: 263\u2192191 mg/dL). Daytime peaks cluster at 08h, 12h\u201315h, and 18h\u201323h, reflecting three meal events.",
+        "anomalies_observed": "The overnight segment (00:00\u201302:45) sits at 338\u2013373 mg/dL \u2014 severely hyperglycemic \u2014 before a prolonged monotonic descent to 187 mg/dL by 05:45, suggesting a late correction bolus or insulin action starting around 03:00. No sensor dropouts or compression lows are visible in the 24h slice; no hypoglycemic episodes appear in this window, though tbr2 of 1.34% across the full recording indicates occasional sub-54 mg/dL readings elsewhere.",
+        "rate_of_change": "Typical step-to-step change during stable periods is 0\u20138 mg/dL per 15 min. Maximum upward excursion reaches ~45 mg/dL per 15-min step (e.g., 13:30\u219213:45: 277\u2192322, and 13:45\u219214:00: 322\u2192365). Maximum downward rate is ~48 mg/dL per 15-min step (16:30\u219216:45: 313\u2192265). Fast changes are concentrated in the post-lunch rise (13:15\u201314:45) and the correction descent (16:30\u201317:30).",
+        "realism_signature": "The trace is marked by asymmetric, meal-driven spikes with physiologically plausible rise/decay kinetics, a sustained overnight hyperglycemic plateau that resolves via a smooth multi-hour insulin-driven descent, and inter-meal plateaus with low-amplitude noise \u2014 patterns that are difficult for simulators to reproduce without accurate meal-timing and bolus-delay modeling."
+      }
+    },
+    {
+      "id": "1004",
+      "cohort": "t1dm",
+      "regimen": "csii",
+      "n_periods": 1,
+      "features": {
+        "age_yr": 67.0,
+        "sex": 1.0,
+        "height_m": 1.55,
+        "weight_kg": 47.0,
+        "bmi": 19.562955254942764,
+        "hba1c_mmol_mol": 125.148,
+        "duration_yr": 12.0,
+        "hba1c_pct_ngsp": 13.6
+      },
+      "metrics": {
+        "mean_mgdl": 183.162,
+        "sd_mgdl": 52.78,
+        "cv_pct": 28.816,
+        "tir_pct": 51.363,
+        "tbr1_pct": 0.109,
+        "tbr2_pct": 0.0,
+        "tar1_pct": 48.528,
+        "tar2_pct": 11.887,
+        "gmi_pct": 7.691,
+        "mage_mgdl": 148.108
+      },
+      "summary": {
+        "postprandial_pattern": "Meal-driven excursions are large and rapid: a ~185 mg/dL rise ending ~12:11 (trough ~76 mg/dL at 10:45 rising to ~261 mg/dL by ~12:00) and a ~153 mg/dL rise ending ~11:56 confirm a mid-morning meal around 10:30\u201311:00. An afternoon meal near 14:15 drives glucose from ~158 to a peak of ~328 mg/dL by 15:15 (~170 mg/dL rise in ~60 min). A dinner excursion around 17:30\u201318:00 shows a rapid rebound from a nadir of ~68 mg/dL at 17:45 to ~254 mg/dL by 18:45 (~186 mg/dL rise in 60 min). Decay after peaks is typically 60\u2013120 min back toward pre-meal levels.",
+        "noise_character": "Sample-to-sample variation is moderate, typically \u00b15\u201320 mg/dL per 15-min step during stable periods (e.g., 22:00\u201323:45 shows steps of +6, +7, +2, +3 mg/dL). During rapid excursions, consecutive steps reach 40\u201363 mg/dL (e.g., 14:15\u219214:30: +52, 14:30\u219214:45: +41; 18:00\u219218:15: +74 mg/dL). No obvious sensor dropout or flat-line artifact is visible; noise appears physiologically driven rather than electronic.",
+        "diurnal_pattern": "The hour-of-day means show a clear nocturnal nadir around 03:00\u201304:00 (123\u2013124 mg/dL) followed by a pronounced dawn rise: 04h=123 \u2192 07h=177 \u2192 08h=231 \u2192 09h=235 mg/dL, a +112 mg/dL climb from 04:00 to 09:00. In the representative 24h slice this manifests as a broad overnight hump (272\u2013288 mg/dL at 03:00\u201303:45) followed by a sustained decline to 112 mg/dL by 10:00, suggesting the 'dawn' effect is superimposed on a late-night postprandial tail. Afternoon and evening hours (15h\u201320h) carry the highest mean values (214\u2013239 mg/dL).",
+        "anomalies_observed": "A sharp hypo-adjacent nadir of 68 mg/dL occurs at 17:45, immediately preceded by a 144 mg/dL drop from ~17:00 (144 mg/dL) to 17:45 (68 mg/dL) in 45 min \u2014 likely a bolus overcorrection. A second near-low of 76 mg/dL appears at 10:45 after a prolonged descent from 283 mg/dL at 04:00. The TBR1 of 0.11% confirms these lows are brief and infrequent across the full recording. No sensor compression artifacts or implausible flat segments are visible.",
+        "rate_of_change": "Typical stable-period steps are 5\u201315 mg/dL per 15 min. Maximum observed rise rate is ~74 mg/dL in one 15-min step (18:00\u219218:15: 101\u2192175 mg/dL), and the fastest sustained fall is ~35\u201340 mg/dL per step during the 16:30\u201317:30 post-peak descent (223\u2192182\u2192144\u2192113\u219279 mg/dL). Fast changes cluster around meal bolus interactions: mid-morning (~10:30\u201311:00), early afternoon (~14:15\u201315:15), and dinner (~17:30\u201318:30).",
+        "realism_signature": "The trace is marked by asymmetric, meal-bolus-interaction spikes \u2014 extremely rapid rises (up to 74 mg/dL/15 min) followed by overcorrection nadirs as low as 68 mg/dL, embedded in a high-mean, high-variability background (mean 183, SD 53, MAGE 148 mg/dL) with a genuine dawn-phenomenon ramp of +112 mg/dL between 04:00 and 09:00, all of which produce the irregular, non-sinusoidal shape that distinguishes real closed-loop CSII data from smooth simulator output."
+      }
+    },
+    {
+      "id": "1005",
+      "cohort": "t1dm",
+      "regimen": "csii",
+      "n_periods": 1,
+      "features": {
+        "age_yr": 58.0,
+        "sex": 2.0,
+        "height_m": 1.7,
+        "weight_kg": 50.0,
+        "bmi": 17.301038062283737,
+        "hba1c_mmol_mol": 68.312,
+        "duration_yr": 16.0,
+        "hba1c_pct_ngsp": 8.4
+      },
+      "metrics": {
+        "mean_mgdl": 177.466,
+        "sd_mgdl": 84.774,
+        "cv_pct": 47.769,
+        "tir_pct": 37.659,
+        "tbr1_pct": 13.455,
+        "tbr2_pct": 8.28,
+        "tar1_pct": 48.885,
+        "tar2_pct": 20.223,
+        "gmi_pct": 7.555,
+        "mage_mgdl": 189.078
+      },
+      "summary": {
+        "postprandial_pattern": "A major postprandial-like rise is visible around 19:30\u201320:30, climbing from ~65 mg/dL at 18:00 to a peak of ~322 mg/dL at 20:30, an excursion of ~257 mg/dL over ~2.5h. A second rise occurs around 14:30\u201315:00, jumping from the sensor floor (~40 mg/dL) to 149 mg/dL in 30 min (~109 mg/dL rise). Decay after the evening peak is slow, still at 265 mg/dL by 23:45, suggesting prolonged postprandial hyperglycemia.",
+        "noise_character": "Sample-to-sample variation is generally 5\u201320 mg/dL per 15-min step during stable segments (e.g., 20:30\u201321:30: 322\u2192319\u2192317\u2192311, steps of 3\u20138 mg/dL). During rapid transitions, steps reach 30\u201350 mg/dL (e.g., 03:00\u201304:00: 202\u2192153\u2192112\u219277\u219268, steps of ~35\u201349 mg/dL). No obvious periodic noise artifact; drift is directional and physiologically shaped rather than oscillatory.",
+        "diurnal_pattern": "No classic dawn phenomenon; the 03:00\u201307:00 window in the hourly means shows a modest rise from 128 to 186 mg/dL, but in the representative slice this period is dominated by a steep descent from hyperglycemia into hypoglycemia (202 mg/dL at 03:00 down to 68 mg/dL at 04:00). The daily nadir occurs in the late morning/early afternoon (hourly mean 140 mg/dL at 16:00), and the dominant peak is in the evening (215\u2013242 mg/dL at 08:00\u201309:00 and 20:00 in hourly means).",
+        "anomalies_observed": "The sensor repeatedly hits the FreeStyle Libre lower reporting limit of 40 mg/dL: values are clamped at 40 mg/dL from 12:45 through 14:15 (six consecutive readings), indicating a prolonged severe hypoglycemic episode or sensor floor saturation. A similar floor touch occurs at 09:30\u201309:45 (54\u219241\u219241 mg/dL). The overnight segment begins at 380\u2013407 mg/dL (00:00\u201300:15), which is at or near the upper sensor limit, suggesting possible sensor compression or extreme hyperglycemia.",
+        "rate_of_change": "Typical step-to-step change during gradual phases is 5\u201315 mg/dL/15 min. Maximum descent rate observed: ~49 mg/dL/15 min (03:15\u219203:30: 153\u2192112 mg/dL). Maximum ascent rate: ~60 mg/dL/15 min (19:30\u219219:45: 160\u2192220 mg/dL, and 20:00\u219220:15: 268\u2192308 mg/dL). Fast changes cluster around meal-related rises (19:30\u201320:15) and insulin-driven crashes (03:00\u201304:00 and 09:00\u201310:00).",
+        "realism_signature": "This trace is unmistakably real CGM data because it combines sensor floor clamping at 40 mg/dL for 90 consecutive minutes, asymmetric rise/fall kinetics with physiologically plausible rates, and a MAGE of 189 mg/dL driven by multiple full-range excursions (40\u2013407 mg/dL) within a single 24h window \u2014 a complexity no smooth simulator would reproduce without explicit floor-clipping and stochastic meal-timing logic."
+      }
+    },
+    {
+      "id": "1006",
+      "cohort": "t1dm",
+      "regimen": "mdi",
+      "n_periods": 3,
+      "features": {
+        "age_yr": 57.0,
+        "sex": 2.0,
+        "height_m": 1.61,
+        "weight_kg": 52.3,
+        "bmi": 20.18,
+        "hba1c_mmol_mol": 63.94,
+        "duration_yr": 7.0,
+        "hba1c_pct_ngsp": 8.0
+      },
+      "metrics": {
+        "mean_mgdl": 186.93,
+        "sd_mgdl": 74.095,
+        "cv_pct": 39.801,
+        "tir_pct": 41.849,
+        "tbr1_pct": 5.37,
+        "tbr2_pct": 1.474,
+        "tar1_pct": 52.78,
+        "tar2_pct": 22.814,
+        "gmi_pct": 7.781,
+        "mage_mgdl": 190.917
+      },
+      "summary": {
+        "postprandial_pattern": "A single dominant postprandial excursion is visible each day, typically rising ~180\u2013200 mg/dL above a pre-meal baseline within 2\u20133 hours. In period 0 the rise begins around 13:00 (81 mg/dL) and peaks at 15:00 (265 mg/dL), a +184 mg/dL climb in ~2 h; in period 2 a sustained plateau near 257\u2013274 mg/dL persists from 11:00\u201315:00 before a steep evening descent. Decay after the peak is rapid: in period 0 glucose falls from 265 at 15:00 to 106 at 18:15 (~159 mg/dL in 3.25 h); in period 2 it falls from ~263 at 16:30 to 61 at 19:45 (~202 mg/dL in 3.25 h).",
+        "noise_character": "Sample-to-sample variation is modest, typically \u00b13\u201310 mg/dL between consecutive 15-min readings during stable segments (e.g., period 1 plateau 10:00\u201314:00 fluctuates within a 7 mg/dL band: 189\u2013209). During rapid excursions step sizes reach 20\u201332 mg/dL per interval (period 0: 117\u2192149\u2192175\u2192200\u2192225\u2192243\u2192257 from 13:15\u201314:45). No obvious periodic oscillation or sensor drift is apparent; flat nocturnal segments in period 1 (22:00\u201323:45 at 92\u201399 mg/dL) show only \u00b13\u20134 mg/dL noise.",
+        "diurnal_pattern": "No classic dawn phenomenon is present; in period 0 the hourly means actually decline from 169 at 00h to 149 at 04h before a modest rise to 164 at 07h. In periods 1 and 2 overnight means are already very elevated (248\u2013260 mg/dL) with no further rise at 03:00\u201307:00. The dominant daily peak occurs in the mid-to-late afternoon (15:00\u201317:00 across all periods), and the nadir falls in the late morning (10:00\u201312:00, as low as 95\u2013105 mg/dL mean).",
+        "anomalies_observed": "Period 0 contains a severe nocturnal hypoglycaemic episode: glucose drops to 47 mg/dL at 01:00 and remains 40\u201359 mg/dL from 00:00\u201302:30, consistent with a level-2 hypo. Period 1 shows a rapid crash from 214 mg/dL at 19:00 to 41 mg/dL at 21:00 (\u2212173 mg/dL in 2 h) followed by a rebound to 95 mg/dL by 21:30, flagged by the notable-events list as drops of 193\u2013196 mg/dL over 1 h ending ~19:05\u201319:35. Period 2 shows a similar evening crash from 263 at 16:30 to 61 at 19:45 with the nadir at 61 mg/dL, flagged as drops of 209\u2013241 mg/dL over 1 h ending ~19:08\u201320:53.",
+        "rate_of_change": "Typical stable-segment rate of change is \u00b14\u20138 mg/dL per 15-min step. Maximum upward excursion observed is ~32 mg/dL/step (period 0: 14:15\u219214:30, 225\u2192243 mg/dL). Maximum downward excursion is ~40\u201344 mg/dL/step during the evening crash in period 2 (e.g., 18:30\u219218:45: 113\u219292, and 18:45\u219219:00: 92\u219277). Fast changes cluster in two windows: early afternoon (13:00\u201315:00, meal-driven rise) and early evening (17:00\u201320:00, insulin-driven fall).",
+        "realism_signature": "The trace is marked by asymmetric, meal-timed excursions with sharp insulin-driven crashes reaching level-2 hypoglycaemia (40\u201361 mg/dL) on multiple evenings, combined with inter-period glycaemic regime shifts (mean 156 vs 203 vs 201 mg/dL) and sample-to-sample noise that is small during plateaus but scales realistically with the rate of change \u2014 a pattern no smooth simulator would reproduce without explicit meal-bolus and hypoglycaemia-rebound mechanics."
+      }
+    },
+    {
+      "id": "1007",
+      "cohort": "t1dm",
+      "regimen": "mdi",
+      "n_periods": 1,
+      "features": {
+        "age_yr": 40.0,
+        "sex": 2.0,
+        "height_m": 1.78,
+        "weight_kg": 65.5,
+        "bmi": 20.67289483651054,
+        "hba1c_mmol_mol": 54.102999999999994,
+        "duration_yr": 3.0,
+        "hba1c_pct_ngsp": 7.1
+      },
+      "metrics": {
+        "mean_mgdl": 102.802,
+        "sd_mgdl": 41.068,
+        "cv_pct": 39.949,
+        "tir_pct": 73.972,
+        "tbr1_pct": 19.895,
+        "tbr2_pct": 5.011,
+        "tar1_pct": 6.133,
+        "tar2_pct": 0.449,
+        "gmi_pct": 5.769,
+        "mage_mgdl": 95.716
+      },
+      "summary": {
+        "postprandial_pattern": "Sharp meal spikes are visible at ~22:15\u201323:00 (83\u2192185 mg/dL, +102 mg/dL in ~45 min) and at ~08:00\u201311:30 (79\u2192135 mg/dL, +56 mg/dL over ~3.5h with a slower rise). The notable-events log confirms rapid 1-hour rises of 122\u2013157 mg/dL around 08:13\u201308:43 and 13:58\u201314:13, indicating at least three daily meal excursions (breakfast, lunch, late-night). Decay after the late-night spike is fast: 185\u2192130 mg/dL in ~45 min (23:00\u201323:45).",
+        "noise_character": "Sample-to-sample variation is modest during stable periods (\u00b13\u20137 mg/dL per 15-min step in the 04:00\u201307:00 plateau), but rises to \u00b110\u201320 mg/dL during post-spike descents (e.g., 00:00\u201302:30 drops 153\u219268 mg/dL with step sizes of 15\u201325 mg/dL). No obvious periodic oscillation or sensor drift is apparent; the SD of 41 mg/dL is driven by large excursions rather than high-frequency noise.",
+        "diurnal_pattern": "No classic dawn phenomenon; the hourly mean actually reaches its nadir at 05h (78 mg/dL) and rises only modestly to 83 mg/dL by 06h and 92 mg/dL by 07h. Nocturnal glucose is unstable in the representative slice: a large post-dinner spike peaks near 00:30 (184 mg/dL) then falls to a hypoglycaemic trough by 04:15 (59 mg/dL). The dominant daytime peak occurs at 09h (136 mg/dL mean), consistent with a breakfast response.",
+        "anomalies_observed": "A hypoglycaemic episode is visible in the representative slice from ~04:00\u201304:15 (61\u219259 mg/dL, below 70 mg/dL threshold), preceded by a prolonged sub-70 excursion from ~02:30 (72 mg/dL) through ~04:30 (68 mg/dL). A second hypoglycaemic cluster appears at 17:00\u201319:00 (54\u201361 mg/dL). The TBR2 metric (5.01% <54 mg/dL) confirms recurrent serious lows across the full recording. No obvious sensor dropouts or compression artifacts are visible.",
+        "rate_of_change": "Typical stable-period steps are 2\u20137 mg/dL per 15 min. The fastest ascent observed is ~42 mg/dL/15 min (22:30\u219222:45: 94\u2192131 mg/dL, then 131\u2192173 mg/dL). The fastest descent is ~21 mg/dL/15 min (01:45\u219202:00: 124\u2192106 mg/dL). The MAGE of 95.72 mg/dL reflects these large, rapid excursions occurring multiple times per day.",
+        "realism_signature": "The trace is recognisably real CGM data because it combines asymmetric spike shapes (steep 40+ mg/dL/15-min rises followed by slower, multi-hour decays), post-spike hypoglycaemic overshoots that reach 54\u201359 mg/dL several hours after meals, and a late-night meal spike that creates a full 130 mg/dL swing within a single overnight window \u2014 a pattern of irregular meal timing and insulin stacking that smooth simulators rarely reproduce."
+      }
+    },
+    {
+      "id": "1008",
+      "cohort": "t1dm",
+      "regimen": "csii",
+      "n_periods": 1,
+      "features": {
+        "age_yr": 73.0,
+        "sex": 1.0,
+        "height_m": 1.61,
+        "weight_kg": 64.0,
+        "bmi": 24.690405462752206,
+        "hba1c_mmol_mol": 62.84700000000001,
+        "duration_yr": 6.0,
+        "hba1c_pct_ngsp": 7.9
+      },
+      "metrics": {
+        "mean_mgdl": 185.224,
+        "sd_mgdl": 68.385,
+        "cv_pct": 36.92,
+        "tir_pct": 48.956,
+        "tbr1_pct": 2.35,
+        "tbr2_pct": 0.522,
+        "tar1_pct": 48.695,
+        "tar2_pct": 19.321,
+        "gmi_pct": 7.741,
+        "mage_mgdl": 153.15
+      },
+      "summary": {
+        "postprandial_pattern": "Two major meal excursions are visible in the representative 24h slice: a breakfast/morning rise beginning ~07:15 (119 mg/dL) that climbs continuously to a peak of ~416 mg/dL at 14:00\u201314:15, representing a ~297 mg/dL rise over ~7h with an unusually prolonged ascent; a second excursion begins ~18:00 (220 mg/dL) rising to ~310 mg/dL by 21:00 (~90 mg/dL above the post-correction nadir). The morning excursion is exceptionally large and slow-peaking, suggesting delayed or absent bolus coverage, while the evening rise is more modest (~90 mg/dL amplitude) with a faster decay starting ~21:15.",
+        "noise_character": "Sample-to-sample variation is generally small (2\u201315 mg/dL per 15-min step) during stable overnight and plateau phases, consistent with FreeStyle Libre sensor noise. During rapid rise phases (e.g., 09:15\u201314:00) steps are consistently 10\u201320 mg/dL, and during the overnight descent (22:00\u201304:30) steps are 5\u201315 mg/dL with no obvious periodicity or drift artifact. No large single-step outliers are visible.",
+        "diurnal_pattern": "The hour-of-day means show a pronounced inverse dawn pattern in the aggregate: means rise from 178 mg/dL at 00h to a peak of 240 mg/dL at 06h, then fall sharply through the morning to a nadir of 133 mg/dL at 14h, before rising again in the evening. However, in the representative 24h slice the overnight period (00:00\u201306:30) is actually a descent from 112 to 85 mg/dL (near-hypoglycemic trough at 04:30), with the aggregate 03\u201307h rise driven by the large postprandial excursion on other days; true nocturnal glucose is low-to-normal in this slice.",
+        "anomalies_observed": "A near-hypoglycemic episode is visible in the representative slice: glucose falls to 85 mg/dL at 04:30 and reaches a low of 88 mg/dL at 04:15, with values in the 85\u201399 mg/dL range from 03:15 to 05:15 (~2h). The overall dataset metrics confirm tbr1=2.35% and tbr2=0.52%, consistent with occasional low excursions. No obvious sensor dropouts or compression artifacts (flat-line runs) are visible in the 15-min cadence data.",
+        "rate_of_change": "Typical step size during stable phases is 3\u201310 mg/dL/15 min. The fastest sustained rise occurs 09:15\u201314:00 with steps of 15\u201329 mg/dL/15 min (e.g., 09:15\u219209:30: +16; 13:15\u219213:30: +16; 13:30\u219213:45: +9). The fastest single descent step is ~20 mg/dL/15 min during the post-peak correction (e.g., 14:15\u219214:30: \u221214; 22:00\u219222:15: \u221219). The notable events log confirms multiple 85\u201395 mg/dL rises within 1h in the 15:57\u201318:27 window, indicating a rapid rebound excursion after the afternoon correction.",
+        "realism_signature": "The trace is recognizably real CGM data because of its asymmetric, multi-hour postprandial rise (112\u2192416 mg/dL over ~14h with a flat plateau near 360\u2013416 mg/dL for ~2h), a genuine near-hypo nocturnal trough at 04:30 (85 mg/dL), and small but non-zero inter-sample noise that scales with the rate of change \u2014 none of which a simple compartmental simulator would reproduce without explicit meal-timing, insulin-on-board, and sensor noise models."
+      }
+    },
+    {
+      "id": "1009",
+      "cohort": "t1dm",
+      "regimen": "csii",
+      "n_periods": 1,
+      "features": {
+        "age_yr": 59.0,
+        "sex": 1.0,
+        "height_m": 1.65,
+        "weight_kg": 62.0,
+        "bmi": 22.77318640955005,
+        "hba1c_mmol_mol": 78.149,
+        "duration_yr": 20.0,
+        "hba1c_pct_ngsp": 9.3
+      },
+      "metrics": {
+        "mean_mgdl": 174.801,
+        "sd_mgdl": 54.712,
+        "cv_pct": 31.3,
+        "tir_pct": 63.289,
+        "tbr1_pct": 0.294,
+        "tbr2_pct": 0.0,
+        "tar1_pct": 36.417,
+        "tar2_pct": 10.132,
+        "gmi_pct": 7.491,
+        "mage_mgdl": 115.51
+      },
+      "summary": {
+        "postprandial_pattern": "Three distinct meal-driven excursions are visible in the 24h slice: a nocturnal/early-morning rise from ~178 mg/dL at 00:30 to a peak of ~347 mg/dL at 06:45 (+169 mg/dL above the 00:00 baseline of 164), a mid-morning spike from ~176 mg/dL at 08:45 to ~247 mg/dL at 09:30 (+71 mg/dL, rise ~45 min), and a large evening excursion from ~166 mg/dL at 18:00 to ~320 mg/dL at 20:00 (+154 mg/dL, rise ~2h). Decay after the evening peak is gradual (~10\u201315 mg/dL per 15-min step), consistent with CSII bolus action. The hour-of-day means confirm the largest average elevations at 08h (205), 17\u201318h (216\u2013223), confirming recurring meal timing.",
+        "noise_character": "Sample-to-sample variation is modest during stable periods (e.g., 12:00\u201316:45 the trace holds 151\u2013166 mg/dL with steps of 0\u20134 mg/dL), but rises to 15\u201330 mg/dL per step during rapid excursions (e.g., 02:15\u219202:30: +27; 19:30\u219219:45: +52; 20:00\u219220:15: \u22127). No obvious periodic oscillation or sensor drift is apparent; the flat midday plateau (166 mg/dL held across 12:00\u201312:45 identically) suggests occasional sensor quantization/rounding rather than true physiological flatness.",
+        "diurnal_pattern": "The hour-of-day means show a clear nadir at 04h (137 mg/dL) followed by a sharp dawn/breakfast rise to 08h (205 mg/dL), a +68 mg/dL climb from 04:00 to 08:00. The 24h slice shows this rise beginning around 02:30 and peaking near 06:30\u201306:45 (~347 mg/dL), which is unusually early and large, likely reflecting a late-night meal or missed bolus rather than a pure dawn phenomenon. Nocturnal values (00h\u201303h means 155\u2192139) are declining, not flat, indicating ongoing insulin action overnight.",
+        "anomalies_observed": "The 23:15\u219223:30\u219223:45 sequence shows a sudden re-rise from 207 to 286 mg/dL (+79 mg/dL in 30 min) after a sustained decay from 22:00, suggesting a late snack or sensor artifact at the end of the recorded slice. The midday segment 12:00\u201312:45 shows four consecutive identical readings of 166 mg/dL, which is atypical of true physiological variation and may reflect sensor saturation or data imputation. No hypoglycemic episodes are present (TBR1=0.29%, TBR2=0.00%).",
+        "rate_of_change": "Typical stable-period steps are 0\u20135 mg/dL per 15 min. During meal-driven rises the fastest observed rates reach +52 mg/dL in a single 15-min step (19:30\u219219:45) and +58 mg/dL (02:15\u219202:30 region, +27 then +58 across two steps). Descent rates after peaks are slower, typically \u221210 to \u221220 mg/dL per 15-min step (e.g., 20:00\u219222:00 decays at ~9\u201312 mg/dL per step). The 1-hour rise events flagged (130\u2013146 mg/dL/h) correspond to the 17:00\u201317:34 and 08:00 windows, confirming asymmetric fast-rise/slow-decay kinetics.",
+        "realism_signature": "The trace is recognizable as real CGM data by its asymmetric meal spikes (steep ~50 mg/dL/15-min rises versus slow 10\u201315 mg/dL/15-min decays), the occasional run of identical consecutive readings suggesting sensor quantization, and the irregular late-night re-excursion that breaks an otherwise smooth decay \u2014 none of which a simple pharmacokinetic simulator would reproduce without explicit noise and sensor-artifact models."
+      }
+    },
+    {
+      "id": "1010",
+      "cohort": "t1dm",
+      "regimen": "csii",
+      "n_periods": 1,
+      "features": {
+        "age_yr": 65.0,
+        "sex": 1.0,
+        "height_m": 1.6,
+        "weight_kg": 35.0,
+        "bmi": 13.671875,
+        "hba1c_mmol_mol": 165.589,
+        "duration_yr": 2.0,
+        "hba1c_pct_ngsp": 17.3
+      },
+      "metrics": {
+        "mean_mgdl": 190.486,
+        "sd_mgdl": 63.145,
+        "cv_pct": 33.149,
+        "tir_pct": 43.682,
+        "tbr1_pct": 1.416,
+        "tbr2_pct": 0.0,
+        "tar1_pct": 54.902,
+        "tar2_pct": 16.013,
+        "gmi_pct": 7.866,
+        "mage_mgdl": 133.246
+      },
+      "summary": {
+        "postprandial_pattern": "Two clear meal excursions are visible in the 24h slice: a sharp rise from ~167 mg/dL at 16:00 to 241 mg/dL at 16:30 (+74 mg/dL in 30 min, peak ~241), then decay back to 167 by 17:45; and a rise from ~170 mg/dL at 18:00 to 229 mg/dL at 18:30 (+59 mg/dL in 30 min). The notable-events log also flags a ~124\u2013128 mg/dL rise over 1h ending near 12:00\u201312:15, suggesting a midday meal spike not fully captured in the representative slice. Post-peak decay is rapid (~15\u201325 mg/dL per 15-min step on the descending limb).",
+        "noise_character": "Sample-to-sample variation is modest, typically 2\u201310 mg/dL between consecutive 15-min readings during stable periods (e.g., 10:00\u201315:00 range 131\u2013167 with steps of 0\u20138 mg/dL). One abrupt jump stands out at 23:15\u201323:45: 113\u2192106\u2192137 mg/dL, a 31 mg/dL rebound in 15 min that is inconsistent with physiology and likely a sensor artifact. No sustained drift is visible; the overnight descent from 346 at 00:30 to 184 at 08:00 is smooth and monotonic.",
+        "diurnal_pattern": "A pronounced inverse dawn pattern is present: glucose falls continuously from ~346 mg/dL at 00:30 to a nadir of ~121 mg/dL at the 05h mean, then rises steeply through 06:00\u201309:00 (hourly means 135\u2192170\u2192213), likely reflecting breakfast. Evening hours (17h\u201322h) carry the highest hourly means (233\u2013242 mg/dL), driven by late-afternoon/evening meal spikes. Nocturnal hours (01h\u201305h) show a steady, uninterrupted decline of ~215 mg/dL over ~5 hours.",
+        "anomalies_observed": "The 23:15\u201323:45 sequence (131\u2192113\u2192106\u2192137 mg/dL) shows a 25 mg/dL drop followed by an immediate 31 mg/dL rebound within two 15-min steps \u2014 physiologically implausible and consistent with a sensor compression artifact or brief signal dropout. No true hypoglycemia (<70 mg/dL) is observed in this slice despite tbr1=1.42% across the full recording. The overnight glucose at 00:00\u201300:30 (317\u2013346 mg/dL) is extremely elevated, suggesting a large uncompensated postprandial excursion from a late evening meal.",
+        "rate_of_change": "Typical stable-period steps are 2\u20138 mg/dL per 15 min. The fastest sustained rise occurs at 16:00\u201316:30: +74 mg/dL in 30 min (~37 mg/dL per 15-min step). The fastest descent is the overnight fall: ~8\u201312 mg/dL per 15-min step between 00:30 and 08:00. Post-meal decays run 15\u201325 mg/dL per 15-min step on the steepest portion (e.g., 17:00\u201317:30: 220\u2192175, ~22 mg/dL per step).",
+        "realism_signature": "The trace is marked by an asymmetric diurnal shape \u2014 a long, smooth 8-hour nocturnal descent from extreme hyperglycemia (346 mg/dL) to near-target levels, punctuated by two sharp afternoon meal spikes with physiologically plausible 30-min rise times and rapid decays, plus one isolated 3-point compression artifact at 23:15\u201323:45 that breaks the otherwise coherent signal structure."
+      }
+    },
+    {
+      "id": "1011",
+      "cohort": "t1dm",
+      "regimen": "csii",
+      "n_periods": 1,
+      "features": {
+        "age_yr": 51.0,
+        "sex": 1.0,
+        "height_m": 1.64,
+        "weight_kg": 74.0,
+        "bmi": 27.513384889946465,
+        "hba1c_mmol_mol": 54.102999999999994,
+        "duration_yr": 17.0,
+        "hba1c_pct_ngsp": 7.1
+      },
+      "metrics": {
+        "mean_mgdl": 146.666,
+        "sd_mgdl": 72.485,
+        "cv_pct": 49.422,
+        "tir_pct": 59.328,
+        "tbr1_pct": 11.94,
+        "tbr2_pct": 4.851,
+        "tar1_pct": 28.731,
+        "tar2_pct": 10.261,
+        "gmi_pct": 6.818,
+        "mage_mgdl": 162.99
+      },
+      "summary": {
+        "postprandial_pattern": "Meal-driven rises are large and sharp: a ~185 mg/dL rise from nadir ~40 mg/dL at 08:00\u201308:15 to ~272 mg/dL by 16:00 (with a clear postprandial shoulder peaking ~265\u2013272 mg/dL at 15:45\u201316:00), and a late-night rise visible around 23:00 (47\u2192113 mg/dL in 15 min). The 12:00\u201316:00 postprandial excursion rises ~184 mg/dL above the pre-meal trough (~88 mg/dL at 12:00) and decays slowly over 4+ hours. A morning meal around 08:15\u201308:30 produces a rapid 57 mg/dL jump in a single 15-min step (40\u219297 mg/dL).",
+        "noise_character": "Sample-to-sample variation is moderate, typically 5\u201320 mg/dL per 15-min step during stable periods (e.g., 09:15\u201310:45: 149\u2192117 mg/dL in smooth decline of ~8 mg/dL/step). During rapid transitions, consecutive steps can swing 30\u201350 mg/dL (e.g., 08:15\u201308:30: 50\u219297 mg/dL, +47 mg/dL). No obvious sensor dropout or flat-line artifacts; the trace shows physiologically plausible micro-fluctuations throughout.",
+        "diurnal_pattern": "The hour-of-day means show a pronounced and sustained morning rise: glucose climbs from 103 mg/dL at 00h to a peak of 273 mg/dL at 08h, representing a +170 mg/dL rise across the overnight-to-morning window \u2014 this is not a classic dawn phenomenon but rather a prolonged nocturnal hyperglycemic excursion peaking at 08h. The representative 24h slice shows a deep nocturnal nadir (40 mg/dL at 07:30\u201308:00) embedded within this pattern, suggesting a rebound or meal-bolus mismatch. Afternoon/evening hours (14h\u201322h) show the lowest mean values (72\u2013113 mg/dL), with a secondary trough around 14:00\u201315:00 (mean 96 mg/dL) before a large afternoon postprandial peak.",
+        "anomalies_observed": "Multiple severe hypoglycemic episodes are visible: glucose drops to 40 mg/dL at 07:30\u201308:00 and again at 03:45\u201304:15 (nadir 43 mg/dL), both representing level-2 hypoglycemia (<54 mg/dL). A rapid 119 mg/dL drop over 1 hour ending ~11:23 and two additional ~100+ mg/dL drops ending ~11:08 and ~11:38 indicate a sharp post-breakfast correction crash. The 22:00\u201322:30 segment shows a drop to 47 mg/dL followed by an abrupt 66 mg/dL rebound to 113 mg/dL at 23:00 in a single 15-min step, which may reflect a sensor compression artifact or rapid carbohydrate rescue.",
+        "rate_of_change": "Typical stable-period rate of change is 5\u201315 mg/dL per 15-min step. Maximum observed excursions include +47 mg/dL in one step (08:15\u219208:30: 50\u219297) and +66 mg/dL in one step (22:45\u219223:00: 47\u2192113). Rapid declines of 20\u201330 mg/dL per step occur during the 02:00\u201304:00 window (e.g., 194\u2192182\u2192164\u2192133\u2192103\u219285\u219276\u219265\u219252 mg/dL, averaging ~18 mg/dL/step). The notable events log confirms sustained 100+ mg/dL/hour fall rates around 11:00.",
+        "realism_signature": "This trace is unmistakably real CGM data because it combines physiologically inconsistent but clinically recognizable features: recurrent level-2 hypoglycemia at 04:00 and 08:00 embedded within an overall hyperglycemic day (mean 147 mg/dL, MAGE 163 mg/dL), asymmetric rise/fall kinetics with meal-driven spikes reaching 272 mg/dL, and abrupt single-step rebounds (47\u2192113 mg/dL) that reflect real-world rescue eating \u2014 a pattern no smooth simulator would generate without explicit event injection."
+      }
+    },
+    {
+      "id": "1012",
+      "cohort": "t1dm",
+      "regimen": "mdi",
+      "n_periods": 1,
+      "features": {
+        "age_yr": 53.0,
+        "sex": 1.0,
+        "height_m": 1.61,
+        "weight_kg": 55.0,
+        "bmi": 21.21831719455268,
+        "duration_yr": 0.038356164383561646
+      },
+      "metrics": {
+        "mean_mgdl": 177.812,
+        "sd_mgdl": 67.795,
+        "cv_pct": 38.128,
+        "tir_pct": 49.291,
+        "tbr1_pct": 3.659,
+        "tbr2_pct": 0.747,
+        "tar1_pct": 47.05,
+        "tar2_pct": 14.414,
+        "gmi_pct": 7.563,
+        "mage_mgdl": 164.23
+      },
+      "summary": {
+        "postprandial_pattern": "Two clear meal-driven excursions are visible in the representative slice: a morning meal around 10:30\u201312:00 drives glucose from a nadir of ~50 mg/dL at 10:00 up to 232 mg/dL by 12:30 (~182 mg/dL rise over ~2.5h), and an afternoon/evening meal around 15:00\u201317:30 drives glucose from ~193 mg/dL up to a peak of ~301 mg/dL at 17:45 (~108 mg/dL rise over ~2.75h). Decay from the evening peak is rapid: 301\u219292 mg/dL between 17:45 and 19:45 (~209 mg/dL drop in 2h). The hour-of-day means confirm a secondary evening peak at 18h=227 and a midday peak at 12h=167.",
+        "noise_character": "Sample-to-sample variation during stable overnight periods is modest, typically \u00b15\u201315 mg/dL per 15-min step (e.g., 00:00\u201303:00 range 137\u2013157 mg/dL with steps of 1\u201311 mg/dL). During rapid excursions, consecutive steps reach 25\u201340 mg/dL (e.g., 11:00=115\u219211:15=149, \u039434; 16:15=259\u219216:30=274, \u039415). No obvious periodic oscillation or sensor drift is apparent in the overnight segment.",
+        "diurnal_pattern": "There is a pronounced inverse dawn pattern: hour-of-day means fall from 00h=223 down to a nadir at 06h=144 and 07h=153, indicating a prolonged overnight decline rather than a classic dawn rise. The representative slice confirms continuous descent from 151 mg/dL at midnight to 83 mg/dL at 07:30 and 67 mg/dL at 08:00. The highest mean glucose occurs at 18h=227, driven by the large late-afternoon postprandial excursion.",
+        "anomalies_observed": "A severe hypoglycemic episode is visible around 09:30\u201310:15: glucose drops to 52 mg/dL at 09:45 and 50 mg/dL at 10:00, consistent with the notable event flagging a 194 mg/dL drop ending ~10:08. A second low cluster occurs around 19:30\u201320:15 (92\u219277 mg/dL), and the overnight descent reaches 63 mg/dL at 08:15. The MAGE of 164 mg/dL and TBR2 of 0.75% confirm recurrent excursions below 54 mg/dL across the full recording.",
+        "rate_of_change": "Typical overnight rate of change is \u22125 to \u221210 mg/dL per 15-min step (e.g., 00:00 to 08:00 averages ~\u221210.5 mg/dL/step). Maximum upward excursion reaches ~+34 mg/dL in a single 15-min step (11:00\u219211:15). Maximum downward excursion is ~\u221248 mg/dL per 15-min step (18:45=230\u219219:00=178 is \u221252 mg/dL; 19:00=178\u219219:15=131 is \u221247 mg/dL), occurring during the post-dinner correction phase around 18:45\u201319:30.",
+        "realism_signature": "The trace is marked by asymmetric, physiologically plausible excursions \u2014 a slow multi-hour overnight decline into frank hypoglycemia followed by a sharp rebound meal spike, then a second massive postprandial peak with a steep correction descent \u2014 combined with small but irregular sample-to-sample noise that is larger during transitions than during stable periods, a hallmark of real CGM sensor behavior."
+      }
+    },
+    {
+      "id": "2000",
+      "cohort": "t2dm",
+      "regimen": "mdi",
+      "n_periods": 1,
+      "features": {
+        "age_yr": 57.0,
+        "sex": 2.0,
+        "height_m": 1.69,
+        "weight_kg": 67.4,
+        "bmi": 23.6,
+        "hba1c_mmol_mol": 59.568,
+        "duration_yr": 25.0,
+        "hba1c_pct_ngsp": 7.6
+      },
+      "metrics": {
+        "mean_mgdl": 118.96,
+        "sd_mgdl": 35.905,
+        "cv_pct": 30.182,
+        "tir_pct": 88.872,
+        "tbr1_pct": 4.63,
+        "tbr2_pct": 1.12,
+        "tar1_pct": 6.497,
+        "tar2_pct": 0.075,
+        "gmi_pct": 6.156,
+        "mage_mgdl": 95.548
+      }
+    },
+    {
+      "id": "2001",
+      "cohort": "t2dm",
+      "regimen": "mdi",
+      "n_periods": 2,
+      "features": {
+        "age_yr": 69.0,
+        "sex": 1.0,
+        "height_m": 1.45,
+        "weight_kg": 54.5,
+        "bmi": 25.92,
+        "hba1c_mmol_mol": 56.8355,
+        "duration_yr": 14.0,
+        "hba1c_pct_ngsp": 7.35
+      },
+      "metrics": {
+        "mean_mgdl": 142.578,
+        "sd_mgdl": 32.681,
+        "cv_pct": 22.905,
+        "tir_pct": 87.145,
+        "tbr1_pct": 0.914,
+        "tbr2_pct": 0.084,
+        "tar1_pct": 11.941,
+        "tar2_pct": 0.451,
+        "gmi_pct": 6.72,
+        "mage_mgdl": 86.071
+      }
+    },
+    {
+      "id": "2002",
+      "cohort": "t2dm",
+      "regimen": "csii",
+      "n_periods": 1,
+      "features": {
+        "age_yr": 57.0,
+        "sex": 2.0,
+        "height_m": 1.7,
+        "weight_kg": 70.0,
+        "bmi": 24.221453287197235,
+        "hba1c_mmol_mol": 77.05599999999998,
+        "duration_yr": 10.0,
+        "hba1c_pct_ngsp": 9.2
+      },
+      "metrics": {
+        "mean_mgdl": 173.553,
+        "sd_mgdl": 60.138,
+        "cv_pct": 34.651,
+        "tir_pct": 61.296,
+        "tbr1_pct": 0.0,
+        "tbr2_pct": 0.0,
+        "tar1_pct": 38.704,
+        "tar2_pct": 11.909,
+        "gmi_pct": 7.461,
+        "mage_mgdl": 178.674
+      }
+    },
+    {
+      "id": "2003",
+      "cohort": "t2dm",
+      "regimen": "csii",
+      "n_periods": 1,
+      "features": {
+        "age_yr": 58.0,
+        "sex": 1.0,
+        "height_m": 1.64,
+        "weight_kg": 62.5,
+        "bmi": 23.237656157049376,
+        "hba1c_mmol_mol": 80.335,
+        "duration_yr": 22.0,
+        "hba1c_pct_ngsp": 9.5
+      },
+      "metrics": {
+        "mean_mgdl": 197.354,
+        "sd_mgdl": 41.033,
+        "cv_pct": 20.792,
+        "tir_pct": 39.91,
+        "tbr1_pct": 0.0,
+        "tbr2_pct": 0.0,
+        "tar1_pct": 60.09,
+        "tar2_pct": 11.659,
+        "gmi_pct": 8.031,
+        "mage_mgdl": 84.724
+      }
+    },
+    {
+      "id": "2004",
+      "cohort": "t2dm",
+      "regimen": "csii",
+      "n_periods": 1,
+      "features": {
+        "age_yr": 78.0,
+        "sex": 1.0,
+        "height_m": 1.55,
+        "weight_kg": 60.0,
+        "bmi": 24.973985431841832,
+        "hba1c_mmol_mol": 92.35799999999999,
+        "duration_yr": 20.0,
+        "hba1c_pct_ngsp": 10.6
+      },
+      "metrics": {
+        "mean_mgdl": 183.243,
+        "sd_mgdl": 51.766,
+        "cv_pct": 28.25,
+        "tir_pct": 52.479,
+        "tbr1_pct": 0.62,
+        "tbr2_pct": 0.0,
+        "tar1_pct": 46.901,
+        "tar2_pct": 10.95,
+        "gmi_pct": 7.693,
+        "mage_mgdl": 153.0
+      }
+    },
+    {
+      "id": "2005",
+      "cohort": "t2dm",
+      "regimen": "csii",
+      "n_periods": 1,
+      "features": {
+        "age_yr": 67.0,
+        "sex": 1.0,
+        "height_m": 1.6,
+        "weight_kg": 57.5,
+        "bmi": 22.4609375,
+        "hba1c_mmol_mol": 115.31099999999998,
+        "duration_yr": 0.005479452054794521,
+        "hba1c_pct_ngsp": 12.7
+      },
+      "metrics": {
+        "mean_mgdl": 147.548,
+        "sd_mgdl": 45.349,
+        "cv_pct": 30.735,
+        "tir_pct": 82.344,
+        "tbr1_pct": 0.0,
+        "tbr2_pct": 0.0,
+        "tar1_pct": 17.656,
+        "tar2_pct": 4.197,
+        "gmi_pct": 6.839,
+        "mage_mgdl": 131.727
+      }
+    },
+    {
+      "id": "2006",
+      "cohort": "t2dm",
+      "regimen": "csii",
+      "n_periods": 1,
+      "features": {
+        "age_yr": 35.0,
+        "sex": 1.0,
+        "height_m": 1.69,
+        "weight_kg": 55.0,
+        "bmi": 19.257028815517664,
+        "hba1c_mmol_mol": 104.38099999999999,
+        "duration_yr": 8.0,
+        "hba1c_pct_ngsp": 11.7
+      },
+      "metrics": {
+        "mean_mgdl": 157.838,
+        "sd_mgdl": 31.01,
+        "cv_pct": 19.647,
+        "tir_pct": 78.542,
+        "tbr1_pct": 0.0,
+        "tbr2_pct": 0.0,
+        "tar1_pct": 21.458,
+        "tar2_pct": 1.042,
+        "gmi_pct": 7.085,
+        "mage_mgdl": 64.029
+      }
+    },
+    {
+      "id": "2007",
+      "cohort": "t2dm",
+      "regimen": "csii",
+      "n_periods": 1,
+      "features": {
+        "age_yr": 68.0,
+        "sex": 2.0,
+        "height_m": 1.65,
+        "weight_kg": 51.5,
+        "bmi": 18.916437098255283,
+        "hba1c_mmol_mol": 115.31099999999998,
+        "duration_yr": 0.038356164383561646,
+        "hba1c_pct_ngsp": 12.7
+      },
+      "metrics": {
+        "mean_mgdl": 165.236,
+        "sd_mgdl": 60.351,
+        "cv_pct": 36.524,
+        "tir_pct": 70.517,
+        "tbr1_pct": 0.241,
+        "tbr2_pct": 0.0,
+        "tar1_pct": 29.242,
+        "tar2_pct": 9.266,
+        "gmi_pct": 7.262,
+        "mage_mgdl": 130.235
+      }
+    },
+    {
+      "id": "2008",
+      "cohort": "t2dm",
+      "regimen": "csii",
+      "n_periods": 1,
+      "features": {
+        "age_yr": 61.0,
+        "sex": 2.0,
+        "height_m": 1.8,
+        "weight_kg": 80.0,
+        "bmi": 24.69,
+        "hba1c_mmol_mol": 68.312,
+        "duration_yr": 12.0,
+        "hba1c_pct_ngsp": 8.4
+      },
+      "metrics": {
+        "mean_mgdl": 139.529,
+        "sd_mgdl": 52.207,
+        "cv_pct": 37.416,
+        "tir_pct": 73.734,
+        "tbr1_pct": 3.94,
+        "tbr2_pct": 0.0,
+        "tar1_pct": 22.326,
+        "tar2_pct": 3.377,
+        "gmi_pct": 6.648,
+        "mage_mgdl": 119.636
+      }
+    },
+    {
+      "id": "2009",
+      "cohort": "t2dm",
+      "regimen": "csii",
+      "n_periods": 1,
+      "features": {
+        "age_yr": 64.0,
+        "sex": 2.0,
+        "height_m": 1.7,
+        "weight_kg": 67.5,
+        "bmi": 23.356401384083043,
+        "hba1c_mmol_mol": 94.54400000000001,
+        "duration_yr": 0.0410958904109589,
+        "hba1c_pct_ngsp": 10.8
+      },
+      "metrics": {
+        "mean_mgdl": 182.048,
+        "sd_mgdl": 54.622,
+        "cv_pct": 30.004,
+        "tir_pct": 60.121,
+        "tbr1_pct": 0.0,
+        "tbr2_pct": 0.0,
+        "tar1_pct": 39.879,
+        "tar2_pct": 14.372,
+        "gmi_pct": 7.665,
+        "mage_mgdl": 148.582
+      }
+    },
+    {
+      "id": "2010",
+      "cohort": "t2dm",
+      "regimen": "csii",
+      "n_periods": 1,
+      "features": {
+        "age_yr": 37.0,
+        "sex": 2.0,
+        "height_m": 1.64,
+        "weight_kg": 64.0,
+        "bmi": 23.79535990481856,
+        "hba1c_mmol_mol": 94.54400000000001,
+        "duration_yr": 0.019178082191780823,
+        "hba1c_pct_ngsp": 10.8
+      },
+      "metrics": {
+        "mean_mgdl": 139.325,
+        "sd_mgdl": 53.748,
+        "cv_pct": 38.578,
+        "tir_pct": 80.891,
+        "tbr1_pct": 0.371,
+        "tbr2_pct": 0.0,
+        "tar1_pct": 18.738,
+        "tar2_pct": 3.154,
+        "gmi_pct": 6.643,
+        "mage_mgdl": 142.2
+      }
+    },
+    {
+      "id": "2011",
+      "cohort": "t2dm",
+      "regimen": "csii",
+      "n_periods": 1,
+      "features": {
+        "age_yr": 56.0,
+        "sex": 1.0,
+        "height_m": 1.5,
+        "weight_kg": 52.0,
+        "bmi": 23.11111111111111,
+        "hba1c_mmol_mol": 75.963,
+        "duration_yr": 9.0,
+        "hba1c_pct_ngsp": 9.1
+      },
+      "metrics": {
+        "mean_mgdl": 153.308,
+        "sd_mgdl": 44.931,
+        "cv_pct": 29.307,
+        "tir_pct": 83.766,
+        "tbr1_pct": 0.0,
+        "tbr2_pct": 0.0,
+        "tar1_pct": 16.234,
+        "tar2_pct": 4.978,
+        "gmi_pct": 6.977,
+        "mage_mgdl": 120.8
+      }
+    },
+    {
+      "id": "2012",
+      "cohort": "t2dm",
+      "regimen": "csii",
+      "n_periods": 1,
+      "features": {
+        "age_yr": 62.0,
+        "sex": 2.0,
+        "height_m": 1.69,
+        "weight_kg": 100.0,
+        "bmi": 35.01277966457757,
+        "hba1c_mmol_mol": 74.87,
+        "duration_yr": 7.0,
+        "hba1c_pct_ngsp": 9.0
+      },
+      "metrics": {
+        "mean_mgdl": 130.85,
+        "sd_mgdl": 43.06,
+        "cv_pct": 32.908,
+        "tir_pct": 82.639,
+        "tbr1_pct": 1.736,
+        "tbr2_pct": 0.0,
+        "tar1_pct": 15.625,
+        "tar2_pct": 0.694,
+        "gmi_pct": 6.44,
+        "mage_mgdl": 112.2
+      }
+    },
+    {
+      "id": "2013",
+      "cohort": "t2dm",
+      "regimen": "csii",
+      "n_periods": 1,
+      "features": {
+        "age_yr": 84.0,
+        "sex": 2.0,
+        "height_m": 1.5,
+        "weight_kg": 52.0,
+        "bmi": 23.11111111111111,
+        "hba1c_mmol_mol": 100.009,
+        "duration_yr": 9.0,
+        "hba1c_pct_ngsp": 11.3
+      },
+      "metrics": {
+        "mean_mgdl": 144.71,
+        "sd_mgdl": 47.22,
+        "cv_pct": 32.631,
+        "tir_pct": 83.714,
+        "tbr1_pct": 0.0,
+        "tbr2_pct": 0.0,
+        "tar1_pct": 16.286,
+        "tar2_pct": 3.429,
+        "gmi_pct": 6.771,
+        "mage_mgdl": 123.545
+      }
+    },
+    {
+      "id": "2014",
+      "cohort": "t2dm",
+      "regimen": "mdi",
+      "n_periods": 2,
+      "features": {
+        "age_yr": 42.0,
+        "sex": 1.0,
+        "height_m": 1.565,
+        "weight_kg": 81.44999999999999,
+        "bmi": 33.25,
+        "hba1c_mmol_mol": 57.9285,
+        "duration_yr": 7.5,
+        "hba1c_pct_ngsp": 7.45
+      },
+      "metrics": {
+        "mean_mgdl": 118.795,
+        "sd_mgdl": 21.399,
+        "cv_pct": 18.001,
+        "tir_pct": 98.651,
+        "tbr1_pct": 0.038,
+        "tbr2_pct": 0.0,
+        "tar1_pct": 1.312,
+        "tar2_pct": 0.0,
+        "gmi_pct": 6.152,
+        "mage_mgdl": 59.201
+      }
+    },
+    {
+      "id": "2015",
+      "cohort": "t2dm",
+      "regimen": "mdi",
+      "n_periods": 2,
+      "features": {
+        "age_yr": 55.0,
+        "sex": 2.0,
+        "height_m": 1.6549999999999998,
+        "weight_kg": 63.45,
+        "bmi": 23.165,
+        "hba1c_mmol_mol": 65.5795,
+        "duration_yr": 4.0,
+        "hba1c_pct_ngsp": 8.15
+      },
+      "metrics": {
+        "mean_mgdl": 179.649,
+        "sd_mgdl": 42.715,
+        "cv_pct": 23.803,
+        "tir_pct": 58.719,
+        "tbr1_pct": 0.0,
+        "tbr2_pct": 0.0,
+        "tar1_pct": 41.281,
+        "tar2_pct": 7.963,
+        "gmi_pct": 7.607,
+        "mage_mgdl": 117.077
+      }
+    },
+    {
+      "id": "2016",
+      "cohort": "t2dm",
+      "regimen": "mdi",
+      "n_periods": 1,
+      "features": {
+        "age_yr": 56.0,
+        "sex": 1.0,
+        "height_m": 1.65,
+        "weight_kg": 55.0,
+        "bmi": 20.2020202020202,
+        "hba1c_mmol_mol": 45.358999999999995,
+        "duration_yr": 1.0,
+        "hba1c_pct_ngsp": 6.3
+      },
+      "metrics": {
+        "mean_mgdl": 145.787,
+        "sd_mgdl": 32.937,
+        "cv_pct": 22.593,
+        "tir_pct": 86.034,
+        "tbr1_pct": 0.0,
+        "tbr2_pct": 0.0,
+        "tar1_pct": 13.966,
+        "tar2_pct": 1.046,
+        "gmi_pct": 6.797,
+        "mage_mgdl": 91.265
+      }
+    },
+    {
+      "id": "2017",
+      "cohort": "t2dm",
+      "regimen": "mdi",
+      "n_periods": 2,
+      "features": {
+        "age_yr": 66.0,
+        "sex": 1.0,
+        "height_m": 1.53,
+        "weight_kg": 40.0,
+        "bmi": 17.08744499978641,
+        "hba1c_mmol_mol": 59.568,
+        "duration_yr": 1.0,
+        "hba1c_pct_ngsp": 7.6
+      },
+      "metrics": {
+        "mean_mgdl": 142.765,
+        "sd_mgdl": 40.417,
+        "cv_pct": 28.311,
+        "tir_pct": 86.35,
+        "tbr1_pct": 0.037,
+        "tbr2_pct": 0.0,
+        "tar1_pct": 13.613,
+        "tar2_pct": 1.832,
+        "gmi_pct": 6.725,
+        "mage_mgdl": 91.675
+      }
+    },
+    {
+      "id": "2018",
+      "cohort": "t2dm",
+      "regimen": "mdi",
+      "n_periods": 1,
+      "features": {
+        "age_yr": 66.0,
+        "sex": 1.0,
+        "height_m": 1.6,
+        "weight_kg": 51.0,
+        "bmi": 19.921875,
+        "hba1c_mmol_mol": 71.591,
+        "duration_yr": 20.0,
+        "hba1c_pct_ngsp": 8.7
+      },
+      "metrics": {
+        "mean_mgdl": 145.797,
+        "sd_mgdl": 45.009,
+        "cv_pct": 30.871,
+        "tir_pct": 76.604,
+        "tbr1_pct": 2.193,
+        "tbr2_pct": 0.0,
+        "tar1_pct": 21.202,
+        "tar2_pct": 1.381,
+        "gmi_pct": 6.797,
+        "mage_mgdl": 107.46
+      }
+    },
+    {
+      "id": "2019",
+      "cohort": "t2dm",
+      "regimen": "csii",
+      "n_periods": 1,
+      "features": {
+        "age_yr": 66.0,
+        "sex": 2.0,
+        "height_m": 1.7,
+        "weight_kg": 71.0,
+        "bmi": 24.5674740484429,
+        "hba1c_mmol_mol": 120.77599999999998,
+        "duration_yr": 13.0,
+        "hba1c_pct_ngsp": 13.2
+      },
+      "metrics": {
+        "mean_mgdl": 145.112,
+        "sd_mgdl": 59.295,
+        "cv_pct": 40.861,
+        "tir_pct": 69.507,
+        "tbr1_pct": 5.992,
+        "tbr2_pct": 0.266,
+        "tar1_pct": 24.501,
+        "tar2_pct": 6.658,
+        "gmi_pct": 6.781,
+        "mage_mgdl": 150.019
+      }
+    },
+    {
+      "id": "2020",
+      "cohort": "t2dm",
+      "regimen": "mdi",
+      "n_periods": 1,
+      "features": {
+        "age_yr": 61.0,
+        "sex": 2.0,
+        "height_m": 1.7,
+        "weight_kg": 62.0,
+        "bmi": 21.4532871972318,
+        "hba1c_mmol_mol": 54.102999999999994,
+        "duration_yr": 10.0,
+        "hba1c_pct_ngsp": 7.1
+      },
+      "metrics": {
+        "mean_mgdl": 137.024,
+        "sd_mgdl": 45.668,
+        "cv_pct": 33.328,
+        "tir_pct": 79.592,
+        "tbr1_pct": 0.0,
+        "tbr2_pct": 0.0,
+        "tar1_pct": 20.408,
+        "tar2_pct": 2.041,
+        "gmi_pct": 6.588,
+        "mage_mgdl": 121.564
+      }
+    },
+    {
+      "id": "2021",
+      "cohort": "t2dm",
+      "regimen": "csii",
+      "n_periods": 1,
+      "features": {
+        "age_yr": 78.0,
+        "sex": 1.0,
+        "height_m": 1.58,
+        "weight_kg": 47.5,
+        "bmi": 19.0273994552155,
+        "hba1c_mmol_mol": 144.822,
+        "duration_yr": 16.0,
+        "hba1c_pct_ngsp": 15.4
+      },
+      "metrics": {
+        "mean_mgdl": 188.367,
+        "sd_mgdl": 69.175,
+        "cv_pct": 36.724,
+        "tir_pct": 44.846,
+        "tbr1_pct": 1.41,
+        "tbr2_pct": 0.088,
+        "tar1_pct": 53.744,
+        "tar2_pct": 17.181,
+        "gmi_pct": 7.816,
+        "mage_mgdl": 166.03
+      }
+    },
+    {
+      "id": "2022",
+      "cohort": "t2dm",
+      "regimen": "mdi",
+      "n_periods": 1,
+      "features": {
+        "age_yr": 47.0,
+        "sex": 2.0,
+        "height_m": 1.74,
+        "weight_kg": 71.0,
+        "bmi": 23.4509182190513,
+        "hba1c_mmol_mol": 69.405,
+        "duration_yr": 4.0,
+        "hba1c_pct_ngsp": 8.5
+      },
+      "metrics": {
+        "mean_mgdl": 138.12,
+        "sd_mgdl": 37.74,
+        "cv_pct": 27.324,
+        "tir_pct": 87.619,
+        "tbr1_pct": 0.0,
+        "tbr2_pct": 0.0,
+        "tar1_pct": 12.381,
+        "tar2_pct": 1.905,
+        "gmi_pct": 6.614,
+        "mage_mgdl": 87.158
+      }
+    },
+    {
+      "id": "2023",
+      "cohort": "t2dm",
+      "regimen": "csii",
+      "n_periods": 1,
+      "features": {
+        "age_yr": 72.0,
+        "sex": 1.0,
+        "height_m": 1.49,
+        "weight_kg": 52.0,
+        "bmi": 23.4223683617855,
+        "hba1c_mmol_mol": 105.47400000000002,
+        "duration_yr": 4.0,
+        "hba1c_pct_ngsp": 11.8
+      },
+      "metrics": {
+        "mean_mgdl": 168.002,
+        "sd_mgdl": 45.155,
+        "cv_pct": 26.877,
+        "tir_pct": 66.913,
+        "tbr1_pct": 0.185,
+        "tbr2_pct": 0.0,
+        "tar1_pct": 32.902,
+        "tar2_pct": 5.915,
+        "gmi_pct": 7.329,
+        "mage_mgdl": 109.68
+      }
+    },
+    {
+      "id": "2024",
+      "cohort": "t2dm",
+      "regimen": "csii",
+      "n_periods": 1,
+      "features": {
+        "age_yr": 67.0,
+        "sex": 1.0,
+        "height_m": 1.62,
+        "weight_kg": 60.0,
+        "bmi": 22.8623685413808,
+        "hba1c_mmol_mol": 137.171,
+        "duration_yr": 20.0,
+        "hba1c_pct_ngsp": 14.7
+      },
+      "metrics": {
+        "mean_mgdl": 110.17,
+        "sd_mgdl": 31.933,
+        "cv_pct": 28.985,
+        "tir_pct": 91.084,
+        "tbr1_pct": 5.487,
+        "tbr2_pct": 0.0,
+        "tar1_pct": 3.429,
+        "tar2_pct": 0.0,
+        "gmi_pct": 5.945,
+        "mage_mgdl": 79.855
+      }
+    },
+    {
+      "id": "2025",
+      "cohort": "t2dm",
+      "regimen": "csii",
+      "n_periods": 1,
+      "features": {
+        "age_yr": 63.0,
+        "sex": 2.0,
+        "height_m": 1.78,
+        "weight_kg": 69.0,
+        "bmi": 21.7775533392248,
+        "hba1c_mmol_mol": 127.334,
+        "duration_yr": 20.0,
+        "hba1c_pct_ngsp": 13.8
+      },
+      "metrics": {
+        "mean_mgdl": 180.298,
+        "sd_mgdl": 55.356,
+        "cv_pct": 30.703,
+        "tir_pct": 52.431,
+        "tbr1_pct": 0.0,
+        "tbr2_pct": 0.0,
+        "tar1_pct": 47.569,
+        "tar2_pct": 11.827,
+        "gmi_pct": 7.623,
+        "mage_mgdl": 126.245
+      }
+    },
+    {
+      "id": "2026",
+      "cohort": "t2dm",
+      "regimen": "mdi",
+      "n_periods": 1,
+      "features": {
+        "age_yr": 58.0,
+        "sex": 1.0,
+        "height_m": 1.66,
+        "weight_kg": 53.0,
+        "bmi": 19.2335607490201,
+        "hba1c_mmol_mol": 125.148,
+        "duration_yr": 0.166666666666666,
+        "hba1c_pct_ngsp": 13.6
+      },
+      "metrics": {
+        "mean_mgdl": 143.214,
+        "sd_mgdl": 41.434,
+        "cv_pct": 28.932,
+        "tir_pct": 83.011,
+        "tbr1_pct": 0.792,
+        "tbr2_pct": 0.176,
+        "tar1_pct": 16.197,
+        "tar2_pct": 2.201,
+        "gmi_pct": 6.736,
+        "mage_mgdl": 106.007
+      }
+    },
+    {
+      "id": "2027",
+      "cohort": "t2dm",
+      "regimen": "csii",
+      "n_periods": 1,
+      "features": {
+        "age_yr": 71.0,
+        "sex": 2.0,
+        "height_m": 1.78,
+        "weight_kg": 87.0,
+        "bmi": 27.4586542103269,
+        "hba1c_mmol_mol": 78.149,
+        "duration_yr": 5.0,
+        "hba1c_pct_ngsp": 9.3
+      },
+      "metrics": {
+        "mean_mgdl": 151.202,
+        "sd_mgdl": 32.748,
+        "cv_pct": 21.658,
+        "tir_pct": 86.408,
+        "tbr1_pct": 0.0,
+        "tbr2_pct": 0.0,
+        "tar1_pct": 13.592,
+        "tar2_pct": 1.412,
+        "gmi_pct": 6.927,
+        "mage_mgdl": 80.647
+      }
+    },
+    {
+      "id": "2028",
+      "cohort": "t2dm",
+      "regimen": "csii",
+      "n_periods": 1,
+      "features": {
+        "age_yr": 66.0,
+        "sex": 2.0,
+        "height_m": 1.74,
+        "weight_kg": 68.0,
+        "bmi": 22.4600343506407,
+        "hba1c_mmol_mol": 115.31099999999998,
+        "duration_yr": 10.0,
+        "hba1c_pct_ngsp": 12.7
+      },
+      "metrics": {
+        "mean_mgdl": 125.304,
+        "sd_mgdl": 32.349,
+        "cv_pct": 25.817,
+        "tir_pct": 94.046,
+        "tbr1_pct": 0.486,
+        "tbr2_pct": 0.0,
+        "tar1_pct": 5.468,
+        "tar2_pct": 0.243,
+        "gmi_pct": 6.307,
+        "mage_mgdl": 88.533
+      }
+    },
+    {
+      "id": "2029",
+      "cohort": "t2dm",
+      "regimen": "csii",
+      "n_periods": 1,
+      "features": {
+        "age_yr": 63.0,
+        "sex": 2.0,
+        "height_m": 1.82,
+        "weight_kg": 82.0,
+        "bmi": 24.7554643159038,
+        "hba1c_mmol_mol": 66.12599999999999,
+        "duration_yr": 8.0,
+        "hba1c_pct_ngsp": 8.2
+      },
+      "metrics": {
+        "mean_mgdl": 114.776,
+        "sd_mgdl": 37.012,
+        "cv_pct": 32.247,
+        "tir_pct": 84.736,
+        "tbr1_pct": 9.615,
+        "tbr2_pct": 1.082,
+        "tar1_pct": 5.649,
+        "tar2_pct": 0.601,
+        "gmi_pct": 6.055,
+        "mage_mgdl": 97.26
+      }
+    },
+    {
+      "id": "2030",
+      "cohort": "t2dm",
+      "regimen": "csii",
+      "n_periods": 1,
+      "features": {
+        "age_yr": 68.0,
+        "sex": 2.0,
+        "height_m": 1.73,
+        "weight_kg": 76.0,
+        "bmi": 25.393431120318,
+        "hba1c_mmol_mol": 120.77599999999998,
+        "duration_yr": 20.0,
+        "hba1c_pct_ngsp": 13.2
+      },
+      "metrics": {
+        "mean_mgdl": 141.852,
+        "sd_mgdl": 50.017,
+        "cv_pct": 35.26,
+        "tir_pct": 78.118,
+        "tbr1_pct": 1.374,
+        "tbr2_pct": 0.0,
+        "tar1_pct": 20.507,
+        "tar2_pct": 3.383,
+        "gmi_pct": 6.703,
+        "mage_mgdl": 129.228
+      }
+    },
+    {
+      "id": "2031",
+      "cohort": "t2dm",
+      "regimen": "csii",
+      "n_periods": 1,
+      "features": {
+        "age_yr": 63.0,
+        "sex": 2.0,
+        "height_m": 1.75,
+        "weight_kg": 64.0,
+        "bmi": 20.8979591836734,
+        "hba1c_mmol_mol": 108.75299999999999,
+        "duration_yr": 20.0,
+        "hba1c_pct_ngsp": 12.1
+      },
+      "metrics": {
+        "mean_mgdl": 179.461,
+        "sd_mgdl": 49.687,
+        "cv_pct": 27.687,
+        "tir_pct": 53.579,
+        "tbr1_pct": 0.217,
+        "tbr2_pct": 0.108,
+        "tar1_pct": 46.204,
+        "tar2_pct": 8.894,
+        "gmi_pct": 7.603,
+        "mage_mgdl": 125.121
+      }
+    },
+    {
+      "id": "2032",
+      "cohort": "t2dm",
+      "regimen": "csii",
+      "n_periods": 1,
+      "features": {
+        "age_yr": 47.0,
+        "sex": 2.0,
+        "height_m": 1.78,
+        "weight_kg": 80.0,
+        "bmi": 25.2493372048983,
+        "hba1c_mmol_mol": 91.265,
+        "duration_yr": 0.0136986301369863,
+        "hba1c_pct_ngsp": 10.5
+      },
+      "metrics": {
+        "mean_mgdl": 156.907,
+        "sd_mgdl": 46.736,
+        "cv_pct": 29.786,
+        "tir_pct": 70.463,
+        "tbr1_pct": 0.0,
+        "tbr2_pct": 0.0,
+        "tar1_pct": 29.537,
+        "tar2_pct": 4.982,
+        "gmi_pct": 7.063,
+        "mage_mgdl": 124.389
+      }
+    },
+    {
+      "id": "2033",
+      "cohort": "t2dm",
+      "regimen": "csii",
+      "n_periods": 1,
+      "features": {
+        "age_yr": 38.0,
+        "sex": 2.0,
+        "height_m": 1.7,
+        "weight_kg": 92.5,
+        "bmi": 32.0069204152249,
+        "hba1c_mmol_mol": 101.102,
+        "duration_yr": 2.0,
+        "hba1c_pct_ngsp": 11.4
+      },
+      "metrics": {
+        "mean_mgdl": 165.655,
+        "sd_mgdl": 53.852,
+        "cv_pct": 32.508,
+        "tir_pct": 65.014,
+        "tbr1_pct": 0.0,
+        "tbr2_pct": 0.0,
+        "tar1_pct": 34.986,
+        "tar2_pct": 9.78,
+        "gmi_pct": 7.272,
+        "mage_mgdl": 123.54
+      }
+    },
+    {
+      "id": "2034",
+      "cohort": "t2dm",
+      "regimen": "csii",
+      "n_periods": 1,
+      "features": {
+        "age_yr": 54.0,
+        "sex": 2.0,
+        "height_m": 1.73,
+        "weight_kg": 72.0,
+        "bmi": 24.0569347455645,
+        "hba1c_mmol_mol": 87.98599999999999,
+        "duration_yr": 2.0,
+        "hba1c_pct_ngsp": 10.2
+      },
+      "metrics": {
+        "mean_mgdl": 151.823,
+        "sd_mgdl": 37.338,
+        "cv_pct": 24.593,
+        "tir_pct": 79.845,
+        "tbr1_pct": 0.0,
+        "tbr2_pct": 0.0,
+        "tar1_pct": 20.155,
+        "tar2_pct": 1.034,
+        "gmi_pct": 6.942,
+        "mage_mgdl": 77.538
+      }
+    },
+    {
+      "id": "2035",
+      "cohort": "t2dm",
+      "regimen": "csii",
+      "n_periods": 1,
+      "features": {
+        "age_yr": 78.0,
+        "sex": 2.0,
+        "height_m": 1.66,
+        "weight_kg": 67.0,
+        "bmi": 24.3141239657424,
+        "hba1c_mmol_mol": 100.009,
+        "duration_yr": 20.0,
+        "hba1c_pct_ngsp": 11.3
+      },
+      "metrics": {
+        "mean_mgdl": 119.245,
+        "sd_mgdl": 25.898,
+        "cv_pct": 21.718,
+        "tir_pct": 96.761,
+        "tbr1_pct": 2.429,
+        "tbr2_pct": 0.0,
+        "tar1_pct": 0.81,
+        "tar2_pct": 0.0,
+        "gmi_pct": 6.162,
+        "mage_mgdl": 69.545
+      }
+    },
+    {
+      "id": "2036",
+      "cohort": "t2dm",
+      "regimen": "csii",
+      "n_periods": 1,
+      "features": {
+        "age_yr": 22.0,
+        "sex": 2.0,
+        "height_m": 1.88,
+        "weight_kg": 87.5,
+        "bmi": 24.7566772295156,
+        "hba1c_mmol_mol": 95.637,
+        "duration_yr": 8.0,
+        "hba1c_pct_ngsp": 10.9
+      },
+      "metrics": {
+        "mean_mgdl": 215.847,
+        "sd_mgdl": 39.693,
+        "cv_pct": 18.389,
+        "tir_pct": 21.281,
+        "tbr1_pct": 0.0,
+        "tbr2_pct": 0.0,
+        "tar1_pct": 78.719,
+        "tar2_pct": 16.573,
+        "gmi_pct": 8.473,
+        "mage_mgdl": 93.45
+      }
+    },
+    {
+      "id": "2037",
+      "cohort": "t2dm",
+      "regimen": "mdi",
+      "n_periods": 1,
+      "features": {
+        "age_yr": 49.0,
+        "sex": 2.0,
+        "height_m": 1.63,
+        "weight_kg": 65.0,
+        "bmi": 24.464601603372348,
+        "hba1c_mmol_mol": 56.289,
+        "duration_yr": 0.1,
+        "hba1c_pct_ngsp": 7.3
+      },
+      "metrics": {
+        "mean_mgdl": 125.134,
+        "sd_mgdl": 30.399,
+        "cv_pct": 24.293,
+        "tir_pct": 92.003,
+        "tbr1_pct": 0.0,
+        "tbr2_pct": 0.0,
+        "tar1_pct": 7.997,
+        "tar2_pct": 0.0,
+        "gmi_pct": 6.303,
+        "mage_mgdl": 80.857
+      }
+    },
+    {
+      "id": "2038",
+      "cohort": "t2dm",
+      "regimen": "csii",
+      "n_periods": 1,
+      "features": {
+        "age_yr": 46.0,
+        "sex": 2.0,
+        "height_m": 1.72,
+        "weight_kg": 60.0,
+        "bmi": 20.2812330989724,
+        "hba1c_mmol_mol": 101.102,
+        "duration_yr": 1.0,
+        "hba1c_pct_ngsp": 11.4
+      },
+      "metrics": {
+        "mean_mgdl": 139.104,
+        "sd_mgdl": 39.433,
+        "cv_pct": 28.347,
+        "tir_pct": 86.081,
+        "tbr1_pct": 0.0,
+        "tbr2_pct": 0.0,
+        "tar1_pct": 13.919,
+        "tar2_pct": 1.832,
+        "gmi_pct": 6.637,
+        "mage_mgdl": 115.897
+      }
+    },
+    {
+      "id": "2039",
+      "cohort": "t2dm",
+      "regimen": "csii",
+      "n_periods": 1,
+      "features": {
+        "age_yr": 50.0,
+        "sex": 1.0,
+        "height_m": 1.57,
+        "weight_kg": 63.0,
+        "bmi": 25.5588462006572,
+        "hba1c_mmol_mol": 57.382000000000005,
+        "duration_yr": 8.0,
+        "hba1c_pct_ngsp": 7.4
+      },
+      "metrics": {
+        "mean_mgdl": 165.125,
+        "sd_mgdl": 43.426,
+        "cv_pct": 26.299,
+        "tir_pct": 65.561,
+        "tbr1_pct": 0.0,
+        "tbr2_pct": 0.0,
+        "tar1_pct": 34.439,
+        "tar2_pct": 3.476,
+        "gmi_pct": 7.26,
+        "mage_mgdl": 104.175
+      }
+    },
+    {
+      "id": "2040",
+      "cohort": "t2dm",
+      "regimen": "csii",
+      "n_periods": 1,
+      "features": {
+        "age_yr": 58.0,
+        "sex": 1.0,
+        "height_m": 1.66,
+        "weight_kg": 65.5,
+        "bmi": 23.7697779068079,
+        "hba1c_mmol_mol": 83.614,
+        "duration_yr": 0.0191780821917808,
+        "hba1c_pct_ngsp": 9.8
+      },
+      "metrics": {
+        "mean_mgdl": 118.99,
+        "sd_mgdl": 37.816,
+        "cv_pct": 31.781,
+        "tir_pct": 88.867,
+        "tbr1_pct": 3.809,
+        "tbr2_pct": 0.586,
+        "tar1_pct": 7.324,
+        "tar2_pct": 0.391,
+        "gmi_pct": 6.156,
+        "mage_mgdl": 106.024
+      }
+    },
+    {
+      "id": "2041",
+      "cohort": "t2dm",
+      "regimen": "csii",
+      "n_periods": 1,
+      "features": {
+        "age_yr": 71.0,
+        "sex": 2.0,
+        "height_m": 1.7,
+        "weight_kg": 77.0,
+        "bmi": 26.6435986159169,
+        "hba1c_mmol_mol": 93.451,
+        "duration_yr": 20.0,
+        "hba1c_pct_ngsp": 10.7
+      },
+      "metrics": {
+        "mean_mgdl": 197.385,
+        "sd_mgdl": 50.912,
+        "cv_pct": 25.793,
+        "tir_pct": 44.643,
+        "tbr1_pct": 0.0,
+        "tbr2_pct": 0.0,
+        "tar1_pct": 55.357,
+        "tar2_pct": 19.898,
+        "gmi_pct": 8.031,
+        "mage_mgdl": 125.04
+      }
+    },
+    {
+      "id": "2042",
+      "cohort": "t2dm",
+      "regimen": "csii",
+      "n_periods": 1,
+      "features": {
+        "age_yr": 40.0,
+        "sex": 1.0,
+        "height_m": 1.65,
+        "weight_kg": 100.0,
+        "bmi": 36.7309458218549,
+        "hba1c_mmol_mol": 104.38099999999999,
+        "duration_yr": 13.0,
+        "hba1c_pct_ngsp": 11.7
+      },
+      "metrics": {
+        "mean_mgdl": 151.281,
+        "sd_mgdl": 55.329,
+        "cv_pct": 36.574,
+        "tir_pct": 77.5,
+        "tbr1_pct": 0.0,
+        "tbr2_pct": 0.0,
+        "tar1_pct": 22.5,
+        "tar2_pct": 6.25,
+        "gmi_pct": 6.929,
+        "mage_mgdl": 136.246
+      }
+    },
+    {
+      "id": "2043",
+      "cohort": "t2dm",
+      "regimen": "csii",
+      "n_periods": 1,
+      "features": {
+        "age_yr": 61.0,
+        "sex": 1.0,
+        "height_m": 1.6,
+        "weight_kg": 57.0,
+        "bmi": 22.265625,
+        "hba1c_mmol_mol": 124.055,
+        "duration_yr": 0.0833333333333333,
+        "hba1c_pct_ngsp": 13.5
+      },
+      "metrics": {
+        "mean_mgdl": 137.441,
+        "sd_mgdl": 43.203,
+        "cv_pct": 31.434,
+        "tir_pct": 83.515,
+        "tbr1_pct": 0.848,
+        "tbr2_pct": 0.0,
+        "tar1_pct": 15.636,
+        "tar2_pct": 1.939,
+        "gmi_pct": 6.598,
+        "mage_mgdl": 125.576
+      }
+    },
+    {
+      "id": "2044",
+      "cohort": "t2dm",
+      "regimen": "csii",
+      "n_periods": 1,
+      "features": {
+        "age_yr": 71.0,
+        "sex": 1.0,
+        "height_m": 1.48,
+        "weight_kg": 50.0,
+        "bmi": 22.826880934989,
+        "hba1c_mmol_mol": 59.568,
+        "duration_yr": 30.0,
+        "hba1c_pct_ngsp": 7.6
+      },
+      "metrics": {
+        "mean_mgdl": 150.478,
+        "sd_mgdl": 70.418,
+        "cv_pct": 46.796,
+        "tir_pct": 71.139,
+        "tbr1_pct": 0.312,
+        "tbr2_pct": 0.0,
+        "tar1_pct": 28.549,
+        "tar2_pct": 10.608,
+        "gmi_pct": 6.909,
+        "mage_mgdl": 160.92
+      }
+    },
+    {
+      "id": "2045",
+      "cohort": "t2dm",
+      "regimen": "mdi",
+      "n_periods": 1,
+      "features": {
+        "age_yr": 69.0,
+        "sex": 2.0,
+        "height_m": 1.57,
+        "weight_kg": 60.0,
+        "bmi": 24.34175828634022,
+        "hba1c_mmol_mol": 68.312,
+        "duration_yr": 8.0,
+        "hba1c_pct_ngsp": 8.4
+      },
+      "metrics": {
+        "mean_mgdl": 172.467,
+        "sd_mgdl": 64.432,
+        "cv_pct": 37.359,
+        "tir_pct": 53.771,
+        "tbr1_pct": 1.494,
+        "tbr2_pct": 0.0,
+        "tar1_pct": 44.735,
+        "tar2_pct": 13.816,
+        "gmi_pct": 7.435,
+        "mage_mgdl": 144.874
+      }
+    },
+    {
+      "id": "2046",
+      "cohort": "t2dm",
+      "regimen": "mdi",
+      "n_periods": 1,
+      "features": {
+        "age_yr": 37.0,
+        "sex": 2.0,
+        "height_m": 1.78,
+        "weight_kg": 80.0,
+        "bmi": 25.24933720489837,
+        "hba1c_mmol_mol": 34.428999999999995,
+        "duration_yr": 3.0,
+        "hba1c_pct_ngsp": 5.3
+      },
+      "metrics": {
+        "mean_mgdl": 112.035,
+        "sd_mgdl": 31.338,
+        "cv_pct": 27.971,
+        "tir_pct": 92.851,
+        "tbr1_pct": 1.831,
+        "tbr2_pct": 0.0,
+        "tar1_pct": 5.318,
+        "tar2_pct": 0.0,
+        "gmi_pct": 5.99,
+        "mage_mgdl": 90.968
+      }
+    },
+    {
+      "id": "2047",
+      "cohort": "t2dm",
+      "regimen": "mdi",
+      "n_periods": 1,
+      "features": {
+        "age_yr": 41.0,
+        "sex": 1.0,
+        "height_m": 1.55,
+        "weight_kg": 64.0,
+        "bmi": 26.6389177939646,
+        "hba1c_mmol_mol": 45.358999999999995,
+        "duration_yr": 2.0,
+        "hba1c_pct_ngsp": 6.3
+      },
+      "metrics": {
+        "mean_mgdl": 97.235,
+        "sd_mgdl": 20.57,
+        "cv_pct": 21.154,
+        "tir_pct": 99.425,
+        "tbr1_pct": 0.575,
+        "tbr2_pct": 0.0,
+        "tar1_pct": 0.0,
+        "tar2_pct": 0.0,
+        "gmi_pct": 5.636,
+        "mage_mgdl": 58.292
+      }
+    },
+    {
+      "id": "2048",
+      "cohort": "t2dm",
+      "regimen": "mdi",
+      "n_periods": 1,
+      "features": {
+        "age_yr": 83.0,
+        "sex": 1.0,
+        "height_m": 1.59,
+        "weight_kg": 50.0,
+        "bmi": 19.7776986669831,
+        "hba1c_mmol_mol": 48.63799999999999,
+        "duration_yr": 20.0,
+        "hba1c_pct_ngsp": 6.6
+      },
+      "metrics": {
+        "mean_mgdl": 137.72,
+        "sd_mgdl": 34.13,
+        "cv_pct": 24.782,
+        "tir_pct": 86.64,
+        "tbr1_pct": 2.186,
+        "tbr2_pct": 0.324,
+        "tar1_pct": 11.174,
+        "tar2_pct": 0.0,
+        "gmi_pct": 6.604,
+        "mage_mgdl": 97.354
+      }
+    },
+    {
+      "id": "2049",
+      "cohort": "t2dm",
+      "regimen": "mdi",
+      "n_periods": 1,
+      "features": {
+        "age_yr": 37.0,
+        "sex": 2.0,
+        "height_m": 1.78,
+        "weight_kg": 92.5,
+        "bmi": 29.1945461431637,
+        "hba1c_mmol_mol": 103.288,
+        "duration_yr": 11.0,
+        "hba1c_pct_ngsp": 11.6
+      },
+      "metrics": {
+        "mean_mgdl": 187.403,
+        "sd_mgdl": 77.661,
+        "cv_pct": 41.441,
+        "tir_pct": 56.752,
+        "tbr1_pct": 0.088,
+        "tbr2_pct": 0.0,
+        "tar1_pct": 43.16,
+        "tar2_pct": 21.006,
+        "gmi_pct": 7.793,
+        "mage_mgdl": 158.4
+      }
+    },
+    {
+      "id": "2050",
+      "cohort": "t2dm",
+      "regimen": "mdi",
+      "n_periods": 1,
+      "features": {
+        "age_yr": 68.0,
+        "sex": 1.0,
+        "height_m": 1.64,
+        "weight_kg": 51.0,
+        "bmi": 18.9619274241522,
+        "hba1c_mmol_mol": 59.568,
+        "duration_yr": 0.166666666666666,
+        "hba1c_pct_ngsp": 7.6
+      },
+      "metrics": {
+        "mean_mgdl": 134.135,
+        "sd_mgdl": 35.394,
+        "cv_pct": 26.387,
+        "tir_pct": 87.48,
+        "tbr1_pct": 0.0,
+        "tbr2_pct": 0.0,
+        "tar1_pct": 12.52,
+        "tar2_pct": 0.0,
+        "gmi_pct": 6.519,
+        "mage_mgdl": 95.111
+      }
+    },
+    {
+      "id": "2051",
+      "cohort": "t2dm",
+      "regimen": "mdi",
+      "n_periods": 1,
+      "features": {
+        "age_yr": 52.0,
+        "sex": 2.0,
+        "height_m": 1.75,
+        "weight_kg": 81.0,
+        "bmi": 26.4489795918367,
+        "hba1c_mmol_mol": 46.452,
+        "duration_yr": 20.0,
+        "hba1c_pct_ngsp": 6.4
+      },
+      "metrics": {
+        "mean_mgdl": 113.777,
+        "sd_mgdl": 28.543,
+        "cv_pct": 25.087,
+        "tir_pct": 94.828,
+        "tbr1_pct": 0.985,
+        "tbr2_pct": 0.0,
+        "tar1_pct": 4.187,
+        "tar2_pct": 0.0,
+        "gmi_pct": 6.032,
+        "mage_mgdl": 78.834
+      }
+    },
+    {
+      "id": "2052",
+      "cohort": "t2dm",
+      "regimen": "mdi",
+      "n_periods": 1,
+      "features": {
+        "age_yr": 54.0,
+        "sex": 2.0,
+        "height_m": 1.77,
+        "weight_kg": 72.5,
+        "bmi": 23.141498292317,
+        "hba1c_mmol_mol": 92.35799999999999,
+        "duration_yr": 2.0,
+        "hba1c_pct_ngsp": 10.6
+      },
+      "metrics": {
+        "mean_mgdl": 156.123,
+        "sd_mgdl": 54.66,
+        "cv_pct": 35.011,
+        "tir_pct": 66.133,
+        "tbr1_pct": 2.802,
+        "tbr2_pct": 0.24,
+        "tar1_pct": 31.065,
+        "tar2_pct": 6.405,
+        "gmi_pct": 7.044,
+        "mage_mgdl": 149.687
+      }
+    },
+    {
+      "id": "2053",
+      "cohort": "t2dm",
+      "regimen": "mdi",
+      "n_periods": 1,
+      "features": {
+        "age_yr": 47.0,
+        "sex": 2.0,
+        "height_m": 1.76,
+        "weight_kg": 75.0,
+        "bmi": 24.2122933884297,
+        "hba1c_mmol_mol": 72.68400000000001,
+        "duration_yr": 10.0,
+        "hba1c_pct_ngsp": 8.8
+      },
+      "metrics": {
+        "mean_mgdl": 174.867,
+        "sd_mgdl": 58.74,
+        "cv_pct": 33.591,
+        "tir_pct": 59.247,
+        "tbr1_pct": 0.327,
+        "tbr2_pct": 0.0,
+        "tar1_pct": 40.426,
+        "tar2_pct": 12.193,
+        "gmi_pct": 7.493,
+        "mage_mgdl": 138.086
+      }
+    },
+    {
+      "id": "2054",
+      "cohort": "t2dm",
+      "regimen": "mdi",
+      "n_periods": 1,
+      "features": {
+        "age_yr": 37.0,
+        "sex": 1.0,
+        "height_m": 1.65,
+        "weight_kg": 79.3,
+        "bmi": 29.1276400367309,
+        "hba1c_mmol_mol": 48.63799999999999,
+        "duration_yr": 0.0833333333333333,
+        "hba1c_pct_ngsp": 6.6
+      },
+      "metrics": {
+        "mean_mgdl": 94.313,
+        "sd_mgdl": 18.871,
+        "cv_pct": 20.009,
+        "tir_pct": 98.857,
+        "tbr1_pct": 0.0,
+        "tbr2_pct": 0.0,
+        "tar1_pct": 1.143,
+        "tar2_pct": 0.0,
+        "gmi_pct": 5.566,
+        "mage_mgdl": 56.43
+      }
+    },
+    {
+      "id": "2055",
+      "cohort": "t2dm",
+      "regimen": "mdi",
+      "n_periods": 2,
+      "features": {
+        "age_yr": 65.0,
+        "sex": 1.0,
+        "height_m": 1.58,
+        "weight_kg": 55.6,
+        "bmi": 22.272071783368,
+        "hba1c_mmol_mol": 51.37049999999999,
+        "duration_yr": 6.5,
+        "hba1c_pct_ngsp": 6.85
+      },
+      "metrics": {
+        "mean_mgdl": 139.527,
+        "sd_mgdl": 26.058,
+        "cv_pct": 18.679,
+        "tir_pct": 91.143,
+        "tbr1_pct": 0.0,
+        "tbr2_pct": 0.0,
+        "tar1_pct": 8.857,
+        "tar2_pct": 0.0,
+        "gmi_pct": 6.647,
+        "mage_mgdl": 63.44
+      }
+    },
+    {
+      "id": "2056",
+      "cohort": "t2dm",
+      "regimen": "mdi",
+      "n_periods": 1,
+      "features": {
+        "age_yr": 44.0,
+        "sex": 1.0,
+        "height_m": 1.6,
+        "weight_kg": 75.0,
+        "bmi": 29.296875,
+        "hba1c_mmol_mol": 40.98700000000001,
+        "duration_yr": 1.0,
+        "hba1c_pct_ngsp": 5.9
+      },
+      "metrics": {
+        "mean_mgdl": 83.076,
+        "sd_mgdl": 20.756,
+        "cv_pct": 24.984,
+        "tir_pct": 84.48,
+        "tbr1_pct": 15.168,
+        "tbr2_pct": 4.938,
+        "tar1_pct": 0.353,
+        "tar2_pct": 0.0,
+        "gmi_pct": 5.297,
+        "mage_mgdl": 62.88
+      }
+    },
+    {
+      "id": "2057",
+      "cohort": "t2dm",
+      "regimen": "mdi",
+      "n_periods": 1,
+      "features": {
+        "age_yr": 79.0,
+        "sex": 1.0,
+        "height_m": 1.6,
+        "weight_kg": 60.0,
+        "bmi": 23.4375,
+        "hba1c_mmol_mol": 53.00999999999999,
+        "duration_yr": 30.0,
+        "hba1c_pct_ngsp": 7.0
+      },
+      "metrics": {
+        "mean_mgdl": 137.782,
+        "sd_mgdl": 47.488,
+        "cv_pct": 34.466,
+        "tir_pct": 80.898,
+        "tbr1_pct": 1.796,
+        "tbr2_pct": 0.327,
+        "tar1_pct": 17.306,
+        "tar2_pct": 2.939,
+        "gmi_pct": 6.606,
+        "mage_mgdl": 126.3
+      }
+    },
+    {
+      "id": "2058",
+      "cohort": "t2dm",
+      "regimen": "mdi",
+      "n_periods": 1,
+      "features": {
+        "age_yr": 48.0,
+        "sex": 1.0,
+        "height_m": 1.58,
+        "weight_kg": 53.0,
+        "bmi": 21.2305720237141,
+        "hba1c_mmol_mol": 44.266000000000005,
+        "duration_yr": 0.666666666666666,
+        "hba1c_pct_ngsp": 6.2
+      },
+      "metrics": {
+        "mean_mgdl": 115.071,
+        "sd_mgdl": 22.346,
+        "cv_pct": 19.419,
+        "tir_pct": 97.816,
+        "tbr1_pct": 0.624,
+        "tbr2_pct": 0.156,
+        "tar1_pct": 1.56,
+        "tar2_pct": 0.0,
+        "gmi_pct": 6.062,
+        "mage_mgdl": 62.899
+      }
+    },
+    {
+      "id": "2059",
+      "cohort": "t2dm",
+      "regimen": "mdi",
+      "n_periods": 1,
+      "features": {
+        "age_yr": 84.0,
+        "sex": 2.0,
+        "height_m": 1.72,
+        "weight_kg": 78.0,
+        "bmi": 26.3656030286641,
+        "hba1c_mmol_mol": 53.00999999999999,
+        "duration_yr": 40.0,
+        "hba1c_pct_ngsp": 7.0
+      },
+      "metrics": {
+        "mean_mgdl": 142.259,
+        "sd_mgdl": 37.494,
+        "cv_pct": 26.357,
+        "tir_pct": 81.782,
+        "tbr1_pct": 0.477,
+        "tbr2_pct": 0.0,
+        "tar1_pct": 17.741,
+        "tar2_pct": 0.0,
+        "gmi_pct": 6.713,
+        "mage_mgdl": 83.274
+      }
+    },
+    {
+      "id": "2060",
+      "cohort": "t2dm",
+      "regimen": "mdi",
+      "n_periods": 1,
+      "features": {
+        "age_yr": 92.0,
+        "sex": 2.0,
+        "height_m": 1.7,
+        "weight_kg": 80.0,
+        "bmi": 27.681660899653977,
+        "hba1c_mmol_mol": 67.21900000000001,
+        "duration_yr": 5.0,
+        "hba1c_pct_ngsp": 8.3
+      },
+      "metrics": {
+        "mean_mgdl": 108.821,
+        "sd_mgdl": 27.767,
+        "cv_pct": 25.516,
+        "tir_pct": 94.224,
+        "tbr1_pct": 4.951,
+        "tbr2_pct": 2.101,
+        "tar1_pct": 0.825,
+        "tar2_pct": 0.0,
+        "gmi_pct": 5.913,
+        "mage_mgdl": 76.705
+      }
+    },
+    {
+      "id": "2061",
+      "cohort": "t2dm",
+      "regimen": "mdi",
+      "n_periods": 1,
+      "features": {
+        "age_yr": 69.0,
+        "sex": 2.0,
+        "height_m": 1.77,
+        "weight_kg": 73.0,
+        "bmi": 23.301094832264,
+        "hba1c_mmol_mol": 49.730999999999995,
+        "duration_yr": 15.0,
+        "hba1c_pct_ngsp": 6.7
+      },
+      "metrics": {
+        "mean_mgdl": 124.533,
+        "sd_mgdl": 29.615,
+        "cv_pct": 23.781,
+        "tir_pct": 93.362,
+        "tbr1_pct": 2.355,
+        "tbr2_pct": 0.214,
+        "tar1_pct": 4.283,
+        "tar2_pct": 0.0,
+        "gmi_pct": 6.289,
+        "mage_mgdl": 90.027
+      }
+    },
+    {
+      "id": "2062",
+      "cohort": "t2dm",
+      "regimen": "mdi",
+      "n_periods": 1,
+      "features": {
+        "age_yr": 65.0,
+        "sex": 1.0,
+        "height_m": 1.59,
+        "weight_kg": 55.0,
+        "bmi": 21.7554685336814,
+        "hba1c_mmol_mol": 51.917,
+        "duration_yr": 5.0,
+        "hba1c_pct_ngsp": 6.9
+      },
+      "metrics": {
+        "mean_mgdl": 116.782,
+        "sd_mgdl": 33.481,
+        "cv_pct": 28.67,
+        "tir_pct": 92.282,
+        "tbr1_pct": 1.328,
+        "tbr2_pct": 0.0,
+        "tar1_pct": 6.39,
+        "tar2_pct": 0.166,
+        "gmi_pct": 6.103,
+        "mage_mgdl": 95.786
+      }
+    },
+    {
+      "id": "2063",
+      "cohort": "t2dm",
+      "regimen": "mdi",
+      "n_periods": 1,
+      "features": {
+        "age_yr": 63.0,
+        "sex": 2.0,
+        "height_m": 1.67,
+        "weight_kg": 67.0,
+        "bmi": 24.0238086700849,
+        "hba1c_mmol_mol": 43.17299999999999,
+        "duration_yr": 1.0,
+        "hba1c_pct_ngsp": 6.1
+      },
+      "metrics": {
+        "mean_mgdl": 120.66,
+        "sd_mgdl": 32.192,
+        "cv_pct": 26.68,
+        "tir_pct": 93.704,
+        "tbr1_pct": 0.491,
+        "tbr2_pct": 0.0,
+        "tar1_pct": 5.805,
+        "tar2_pct": 0.0,
+        "gmi_pct": 6.196,
+        "mage_mgdl": 85.5
+      }
+    },
+    {
+      "id": "2064",
+      "cohort": "t2dm",
+      "regimen": "mdi",
+      "n_periods": 1,
+      "features": {
+        "age_yr": 67.0,
+        "sex": 2.0,
+        "height_m": 1.7,
+        "weight_kg": 71.0,
+        "bmi": 24.5674740484429,
+        "duration_yr": 15.0
+      },
+      "metrics": {
+        "mean_mgdl": 139.15,
+        "sd_mgdl": 35.78,
+        "cv_pct": 25.713,
+        "tir_pct": 86.148,
+        "tbr1_pct": 0.328,
+        "tbr2_pct": 0.0,
+        "tar1_pct": 13.525,
+        "tar2_pct": 0.984,
+        "gmi_pct": 6.638,
+        "mage_mgdl": 102.137
+      }
+    },
+    {
+      "id": "2065",
+      "cohort": "t2dm",
+      "regimen": "mdi",
+      "n_periods": 1,
+      "features": {
+        "age_yr": 77.0,
+        "sex": 1.0,
+        "height_m": 1.5,
+        "weight_kg": 56.0,
+        "bmi": 24.8888888888888,
+        "hba1c_mmol_mol": 66.12599999999999,
+        "duration_yr": 24.0,
+        "hba1c_pct_ngsp": 8.2
+      },
+      "metrics": {
+        "mean_mgdl": 161.549,
+        "sd_mgdl": 66.349,
+        "cv_pct": 41.07,
+        "tir_pct": 65.171,
+        "tbr1_pct": 0.59,
+        "tbr2_pct": 0.0,
+        "tar1_pct": 34.238,
+        "tar2_pct": 10.153,
+        "gmi_pct": 7.174,
+        "mage_mgdl": 169.8
+      }
+    },
+    {
+      "id": "2066",
+      "cohort": "t2dm",
+      "regimen": "mdi",
+      "n_periods": 1,
+      "features": {
+        "age_yr": 72.0,
+        "sex": 2.0,
+        "height_m": 1.7,
+        "weight_kg": 68.0,
+        "bmi": 23.5294117647058,
+        "duration_yr": 10.0
+      },
+      "metrics": {
+        "mean_mgdl": 101.161,
+        "sd_mgdl": 28.946,
+        "cv_pct": 28.614,
+        "tir_pct": 86.311,
+        "tbr1_pct": 13.361,
+        "tbr2_pct": 1.557,
+        "tar1_pct": 0.328,
+        "tar2_pct": 0.0,
+        "gmi_pct": 5.73,
+        "mage_mgdl": 68.449
+      }
+    },
+    {
+      "id": "2067",
+      "cohort": "t2dm",
+      "regimen": "mdi",
+      "n_periods": 1,
+      "features": {
+        "age_yr": 68.0,
+        "sex": 2.0,
+        "height_m": 1.73,
+        "weight_kg": 66.0,
+        "bmi": 22.0521901834341,
+        "duration_yr": 2.5
+      },
+      "metrics": {
+        "mean_mgdl": 106.735,
+        "sd_mgdl": 24.626,
+        "cv_pct": 23.072,
+        "tir_pct": 98.039,
+        "tbr1_pct": 0.572,
+        "tbr2_pct": 0.0,
+        "tar1_pct": 1.389,
+        "tar2_pct": 0.0,
+        "gmi_pct": 5.863,
+        "mage_mgdl": 69.8
+      }
+    },
+    {
+      "id": "2068",
+      "cohort": "t2dm",
+      "regimen": "mdi",
+      "n_periods": 1,
+      "features": {
+        "age_yr": 63.0,
+        "sex": 1.0,
+        "height_m": 1.65,
+        "weight_kg": 72.0,
+        "bmi": 26.4462809917355,
+        "hba1c_mmol_mol": 45.358999999999995,
+        "duration_yr": 8.0,
+        "hba1c_pct_ngsp": 6.3
+      },
+      "metrics": {
+        "mean_mgdl": 131.47,
+        "sd_mgdl": 33.745,
+        "cv_pct": 25.667,
+        "tir_pct": 90.823,
+        "tbr1_pct": 0.396,
+        "tbr2_pct": 0.0,
+        "tar1_pct": 8.782,
+        "tar2_pct": 0.475,
+        "gmi_pct": 6.455,
+        "mage_mgdl": 84.291
+      }
+    },
+    {
+      "id": "2069",
+      "cohort": "t2dm",
+      "regimen": "mdi",
+      "n_periods": 3,
+      "features": {
+        "age_yr": 85.0,
+        "sex": 1.0,
+        "height_m": 1.5,
+        "weight_kg": 50.0,
+        "bmi": 22.2222222222222,
+        "hba1c_mmol_mol": 62.84700000000001,
+        "duration_yr": 16.0,
+        "hba1c_pct_ngsp": 7.9
+      },
+      "metrics": {
+        "mean_mgdl": 190.351,
+        "sd_mgdl": 47.511,
+        "cv_pct": 25.582,
+        "tir_pct": 41.554,
+        "tbr1_pct": 1.051,
+        "tbr2_pct": 0.404,
+        "tar1_pct": 57.395,
+        "tar2_pct": 13.58,
+        "gmi_pct": 7.863,
+        "mage_mgdl": 125.66
+      }
+    },
+    {
+      "id": "2070",
+      "cohort": "t2dm",
+      "regimen": "mdi",
+      "n_periods": 1,
+      "features": {
+        "age_yr": 62.0,
+        "sex": 2.0,
+        "height_m": 1.76,
+        "weight_kg": 65.0,
+        "bmi": 20.9839876033057,
+        "hba1c_mmol_mol": 55.196,
+        "duration_yr": 6.0,
+        "hba1c_pct_ngsp": 7.2
+      },
+      "metrics": {
+        "mean_mgdl": 134.86,
+        "sd_mgdl": 29.319,
+        "cv_pct": 21.74,
+        "tir_pct": 92.195,
+        "tbr1_pct": 0.081,
+        "tbr2_pct": 0.0,
+        "tar1_pct": 7.724,
+        "tar2_pct": 0.244,
+        "gmi_pct": 6.536,
+        "mage_mgdl": 81.711
+      }
+    },
+    {
+      "id": "2071",
+      "cohort": "t2dm",
+      "regimen": "mdi",
+      "n_periods": 1,
+      "features": {
+        "age_yr": 63.0,
+        "sex": 2.0,
+        "height_m": 1.7,
+        "weight_kg": 77.5,
+        "bmi": 26.8166089965397,
+        "hba1c_mmol_mol": 55.196,
+        "duration_yr": 15.0,
+        "hba1c_pct_ngsp": 7.2
+      },
+      "metrics": {
+        "mean_mgdl": 146.292,
+        "sd_mgdl": 33.242,
+        "cv_pct": 22.723,
+        "tir_pct": 85.913,
+        "tbr1_pct": 0.0,
+        "tbr2_pct": 0.0,
+        "tar1_pct": 14.087,
+        "tar2_pct": 1.084,
+        "gmi_pct": 6.809,
+        "mage_mgdl": 88.113
+      }
+    },
+    {
+      "id": "2072",
+      "cohort": "t2dm",
+      "regimen": "mdi",
+      "n_periods": 1,
+      "features": {
+        "age_yr": 59.0,
+        "sex": 2.0,
+        "height_m": 1.65,
+        "weight_kg": 70.0,
+        "bmi": 25.7116620752984,
+        "hba1c_mmol_mol": 65.03299999999999,
+        "duration_yr": 10.0,
+        "hba1c_pct_ngsp": 8.1
+      },
+      "metrics": {
+        "mean_mgdl": 118.722,
+        "sd_mgdl": 35.573,
+        "cv_pct": 29.963,
+        "tir_pct": 90.984,
+        "tbr1_pct": 1.803,
+        "tbr2_pct": 0.0,
+        "tar1_pct": 7.213,
+        "tar2_pct": 0.41,
+        "gmi_pct": 6.15,
+        "mage_mgdl": 101.969
+      }
+    },
+    {
+      "id": "2073",
+      "cohort": "t2dm",
+      "regimen": "mdi",
+      "n_periods": 1,
+      "features": {
+        "age_yr": 97.0,
+        "sex": 2.0,
+        "height_m": 1.76,
+        "weight_kg": 68.0,
+        "bmi": 21.9524793388429,
+        "hba1c_mmol_mol": 125.148,
+        "duration_yr": 0.0416666666666666,
+        "hba1c_pct_ngsp": 13.6
+      },
+      "metrics": {
+        "mean_mgdl": 165.065,
+        "sd_mgdl": 53.593,
+        "cv_pct": 32.468,
+        "tir_pct": 59.149,
+        "tbr1_pct": 0.373,
+        "tbr2_pct": 0.0,
+        "tar1_pct": 40.478,
+        "tar2_pct": 5.377,
+        "gmi_pct": 7.258,
+        "mage_mgdl": 122.321
+      }
+    },
+    {
+      "id": "2074",
+      "cohort": "t2dm",
+      "regimen": "mdi",
+      "n_periods": 2,
+      "features": {
+        "age_yr": 31.0,
+        "sex": 2.0,
+        "height_m": 1.8,
+        "weight_kg": 85.0,
+        "bmi": 26.2345679012345,
+        "hba1c_mmol_mol": 102.195,
+        "duration_yr": 0.58,
+        "hba1c_pct_ngsp": 11.5
+      },
+      "metrics": {
+        "mean_mgdl": 113.18,
+        "sd_mgdl": 30.175,
+        "cv_pct": 26.208,
+        "tir_pct": 93.484,
+        "tbr1_pct": 0.387,
+        "tbr2_pct": 0.0,
+        "tar1_pct": 6.13,
+        "tar2_pct": 0.175,
+        "gmi_pct": 6.017,
+        "mage_mgdl": 71.482
+      }
+    },
+    {
+      "id": "2075",
+      "cohort": "t2dm",
+      "regimen": "mdi",
+      "n_periods": 1,
+      "features": {
+        "age_yr": 50.0,
+        "sex": 1.0,
+        "height_m": 1.61,
+        "weight_kg": 72.5,
+        "bmi": 27.9695999382739,
+        "hba1c_mmol_mol": 42.08,
+        "duration_yr": 4.0,
+        "hba1c_pct_ngsp": 6.0
+      },
+      "metrics": {
+        "mean_mgdl": 90.971,
+        "sd_mgdl": 30.359,
+        "cv_pct": 33.372,
+        "tir_pct": 76.652,
+        "tbr1_pct": 23.134,
+        "tbr2_pct": 16.098,
+        "tar1_pct": 0.213,
+        "tar2_pct": 0.0,
+        "gmi_pct": 5.486,
+        "mage_mgdl": 62.435
+      }
+    },
+    {
+      "id": "2076",
+      "cohort": "t2dm",
+      "regimen": "mdi",
+      "n_periods": 1,
+      "features": {
+        "age_yr": 52.0,
+        "sex": 2.0,
+        "height_m": 1.7,
+        "weight_kg": 70.0,
+        "bmi": 24.2214532871972,
+        "hba1c_mmol_mol": 81.428,
+        "duration_yr": 9.0,
+        "hba1c_pct_ngsp": 9.6
+      },
+      "metrics": {
+        "mean_mgdl": 157.673,
+        "sd_mgdl": 59.468,
+        "cv_pct": 37.716,
+        "tir_pct": 68.637,
+        "tbr1_pct": 0.0,
+        "tbr2_pct": 0.0,
+        "tar1_pct": 31.363,
+        "tar2_pct": 7.718,
+        "gmi_pct": 7.082,
+        "mage_mgdl": 119.558
+      }
+    },
+    {
+      "id": "2077",
+      "cohort": "t2dm",
+      "regimen": "mdi",
+      "n_periods": 1,
+      "features": {
+        "age_yr": 38.0,
+        "sex": 2.0,
+        "height_m": 1.73,
+        "weight_kg": 78.5,
+        "bmi": 26.228741354539075,
+        "hba1c_mmol_mol": 43.17299999999999,
+        "duration_yr": 0.67,
+        "hba1c_pct_ngsp": 6.1
+      },
+      "metrics": {
+        "mean_mgdl": 68.798,
+        "sd_mgdl": 31.678,
+        "cv_pct": 46.045,
+        "tir_pct": 32.551,
+        "tbr1_pct": 67.253,
+        "tbr2_pct": 45.455,
+        "tar1_pct": 0.196,
+        "tar2_pct": 0.0,
+        "gmi_pct": 4.956,
+        "mage_mgdl": 85.333
+      }
+    },
+    {
+      "id": "2078",
+      "cohort": "t2dm",
+      "regimen": "mdi",
+      "n_periods": 2,
+      "features": {
+        "age_yr": 58.0,
+        "sex": 2.0,
+        "height_m": 1.7,
+        "weight_kg": 66.0,
+        "bmi": 22.8373702422145,
+        "hba1c_mmol_mol": 50.824,
+        "duration_yr": 10.0,
+        "hba1c_pct_ngsp": 6.8
+      },
+      "metrics": {
+        "mean_mgdl": 119.095,
+        "sd_mgdl": 29.351,
+        "cv_pct": 24.487,
+        "tir_pct": 94.022,
+        "tbr1_pct": 0.038,
+        "tbr2_pct": 0.0,
+        "tar1_pct": 5.94,
+        "tar2_pct": 0.037,
+        "gmi_pct": 6.159,
+        "mage_mgdl": 73.837
+      }
+    },
+    {
+      "id": "2079",
+      "cohort": "t2dm",
+      "regimen": "mdi",
+      "n_periods": 1,
+      "features": {
+        "age_yr": 72.0,
+        "sex": 2.0,
+        "height_m": 1.78,
+        "weight_kg": 70.0,
+        "bmi": 22.093170054286,
+        "hba1c_mmol_mol": 80.335,
+        "duration_yr": 0.67,
+        "hba1c_pct_ngsp": 9.5
+      },
+      "metrics": {
+        "mean_mgdl": 117.266,
+        "sd_mgdl": 40.821,
+        "cv_pct": 34.811,
+        "tir_pct": 82.971,
+        "tbr1_pct": 8.552,
+        "tbr2_pct": 2.701,
+        "tar1_pct": 8.477,
+        "tar2_pct": 0.45,
+        "gmi_pct": 6.115,
+        "mage_mgdl": 113.937
+      }
+    },
+    {
+      "id": "2080",
+      "cohort": "t2dm",
+      "regimen": "mdi",
+      "n_periods": 1,
+      "features": {
+        "age_yr": 51.0,
+        "sex": 1.0,
+        "height_m": 1.62,
+        "weight_kg": 64.0,
+        "bmi": 24.3865264441396,
+        "duration_yr": 5.0
+      },
+      "metrics": {
+        "mean_mgdl": 104.554,
+        "sd_mgdl": 36.499,
+        "cv_pct": 34.909,
+        "tir_pct": 88.939,
+        "tbr1_pct": 5.719,
+        "tbr2_pct": 0.301,
+        "tar1_pct": 5.342,
+        "tar2_pct": 0.301,
+        "gmi_pct": 5.811,
+        "mage_mgdl": 111.99
+      }
+    },
+    {
+      "id": "2081",
+      "cohort": "t2dm",
+      "regimen": "mdi",
+      "n_periods": 1,
+      "features": {
+        "age_yr": 57.0,
+        "sex": 2.0,
+        "height_m": 1.78,
+        "weight_kg": 78.0,
+        "bmi": 24.6181037747759,
+        "duration_yr": 20.0
+      },
+      "metrics": {
+        "mean_mgdl": 141.295,
+        "sd_mgdl": 34.385,
+        "cv_pct": 24.336,
+        "tir_pct": 86.568,
+        "tbr1_pct": 0.164,
+        "tbr2_pct": 0.0,
+        "tar1_pct": 13.268,
+        "tar2_pct": 0.901,
+        "gmi_pct": 6.69,
+        "mage_mgdl": 87.867
+      }
+    },
+    {
+      "id": "2082",
+      "cohort": "t2dm",
+      "regimen": "mdi",
+      "n_periods": 1,
+      "features": {
+        "age_yr": 51.0,
+        "sex": 1.0,
+        "height_m": 1.6,
+        "weight_kg": 70.0,
+        "bmi": 27.34375,
+        "hba1c_mmol_mol": 113.125,
+        "duration_yr": 0.0833333333333333,
+        "hba1c_pct_ngsp": 12.5
+      },
+      "metrics": {
+        "mean_mgdl": 139.456,
+        "sd_mgdl": 36.543,
+        "cv_pct": 26.204,
+        "tir_pct": 88.061,
+        "tbr1_pct": 0.0,
+        "tbr2_pct": 0.0,
+        "tar1_pct": 11.939,
+        "tar2_pct": 1.624,
+        "gmi_pct": 6.646,
+        "mage_mgdl": 93.755
+      }
+    },
+    {
+      "id": "2083",
+      "cohort": "t2dm",
+      "regimen": "mdi",
+      "n_periods": 1,
+      "features": {
+        "age_yr": 68.0,
+        "sex": 2.0,
+        "height_m": 1.75,
+        "weight_kg": 76.0,
+        "bmi": 24.816326530612244,
+        "hba1c_mmol_mol": 43.17299999999999,
+        "duration_yr": 7.0,
+        "hba1c_pct_ngsp": 6.1
+      },
+      "metrics": {
+        "mean_mgdl": 117.836,
+        "sd_mgdl": 30.141,
+        "cv_pct": 25.579,
+        "tir_pct": 94.365,
+        "tbr1_pct": 2.104,
+        "tbr2_pct": 0.376,
+        "tar1_pct": 3.531,
+        "tar2_pct": 0.0,
+        "gmi_pct": 6.129,
+        "mage_mgdl": 77.769
+      }
+    },
+    {
+      "id": "2084",
+      "cohort": "t2dm",
+      "regimen": "mdi",
+      "n_periods": 1,
+      "features": {
+        "age_yr": 61.0,
+        "sex": 1.0,
+        "height_m": 1.62,
+        "weight_kg": 61.0,
+        "bmi": 23.2434080170705,
+        "hba1c_mmol_mol": 49.730999999999995,
+        "duration_yr": 5.0,
+        "hba1c_pct_ngsp": 6.7
+      },
+      "metrics": {
+        "mean_mgdl": 104.555,
+        "sd_mgdl": 36.085,
+        "cv_pct": 34.513,
+        "tir_pct": 83.861,
+        "tbr1_pct": 11.463,
+        "tbr2_pct": 3.922,
+        "tar1_pct": 4.676,
+        "tar2_pct": 0.302,
+        "gmi_pct": 5.811,
+        "mage_mgdl": 101.888
+      }
+    },
+    {
+      "id": "2085",
+      "cohort": "t2dm",
+      "regimen": "mdi",
+      "n_periods": 1,
+      "features": {
+        "age_yr": 37.0,
+        "sex": 1.0,
+        "height_m": 1.585,
+        "weight_kg": 54.7,
+        "bmi": 21.773527450765755,
+        "hba1c_mmol_mol": 23.498999999999995,
+        "duration_yr": 0.1,
+        "hba1c_pct_ngsp": 4.3
+      },
+      "metrics": {
+        "mean_mgdl": 88.58,
+        "sd_mgdl": 16.717,
+        "cv_pct": 18.872,
+        "tir_pct": 93.876,
+        "tbr1_pct": 6.124,
+        "tbr2_pct": 0.747,
+        "tar1_pct": 0.0,
+        "tar2_pct": 0.0,
+        "gmi_pct": 5.429,
+        "mage_mgdl": 44.862
+      }
+    },
+    {
+      "id": "2086",
+      "cohort": "t2dm",
+      "regimen": "mdi",
+      "n_periods": 1,
+      "features": {
+        "age_yr": 57.0,
+        "sex": 2.0,
+        "height_m": 1.71,
+        "weight_kg": 64.5,
+        "bmi": 22.05806914948189,
+        "hba1c_mmol_mol": 69.405,
+        "duration_yr": 10.0,
+        "hba1c_pct_ngsp": 8.5
+      },
+      "metrics": {
+        "mean_mgdl": 157.618,
+        "sd_mgdl": 58.137,
+        "cv_pct": 36.884,
+        "tir_pct": 67.638,
+        "tbr1_pct": 1.271,
+        "tbr2_pct": 0.0,
+        "tar1_pct": 31.091,
+        "tar2_pct": 9.791,
+        "gmi_pct": 7.08,
+        "mage_mgdl": 144.725
+      }
+    },
+    {
+      "id": "2087",
+      "cohort": "t2dm",
+      "regimen": "mdi",
+      "n_periods": 1,
+      "features": {
+        "age_yr": 67.0,
+        "sex": 1.0,
+        "height_m": 1.62,
+        "weight_kg": 54.0,
+        "bmi": 20.576131687242796,
+        "hba1c_mmol_mol": 59.568,
+        "duration_yr": 0.41,
+        "hba1c_pct_ngsp": 7.6
+      },
+      "metrics": {
+        "mean_mgdl": 102.092,
+        "sd_mgdl": 22.588,
+        "cv_pct": 22.126,
+        "tir_pct": 97.984,
+        "tbr1_pct": 1.494,
+        "tbr2_pct": 0.0,
+        "tar1_pct": 0.523,
+        "tar2_pct": 0.0,
+        "gmi_pct": 5.752,
+        "mage_mgdl": 53.763
+      }
+    },
+    {
+      "id": "2088",
+      "cohort": "t2dm",
+      "regimen": "mdi",
+      "n_periods": 1,
+      "features": {
+        "age_yr": 64.0,
+        "sex": 1.0,
+        "height_m": 1.6,
+        "weight_kg": 60.0,
+        "bmi": 23.4375,
+        "duration_yr": 7.0
+      },
+      "metrics": {
+        "mean_mgdl": 155.231,
+        "sd_mgdl": 34.011,
+        "cv_pct": 21.91,
+        "tir_pct": 81.231,
+        "tbr1_pct": 0.0,
+        "tbr2_pct": 0.0,
+        "tar1_pct": 18.769,
+        "tar2_pct": 1.652,
+        "gmi_pct": 7.023,
+        "mage_mgdl": 81.886
+      }
+    },
+    {
+      "id": "2089",
+      "cohort": "t2dm",
+      "regimen": "mdi",
+      "n_periods": 1,
+      "features": {
+        "age_yr": 65.0,
+        "sex": 2.0,
+        "height_m": 1.7,
+        "weight_kg": 65.0,
+        "bmi": 22.491349480968857,
+        "hba1c_mmol_mol": 56.289,
+        "duration_yr": 21.0,
+        "hba1c_pct_ngsp": 7.3
+      },
+      "metrics": {
+        "mean_mgdl": 139.296,
+        "sd_mgdl": 47.645,
+        "cv_pct": 34.204,
+        "tir_pct": 81.709,
+        "tbr1_pct": 0.675,
+        "tbr2_pct": 0.15,
+        "tar1_pct": 17.616,
+        "tar2_pct": 3.973,
+        "gmi_pct": 6.642,
+        "mage_mgdl": 136.8
+      }
+    },
+    {
+      "id": "2090",
+      "cohort": "t2dm",
+      "regimen": "mdi",
+      "n_periods": 1,
+      "features": {
+        "age_yr": 72.0,
+        "sex": 2.0,
+        "height_m": 1.71,
+        "weight_kg": 64.0,
+        "bmi": 21.887076365377382,
+        "hba1c_mmol_mol": 97.823,
+        "duration_yr": 10.0,
+        "hba1c_pct_ngsp": 11.1
+      },
+      "metrics": {
+        "mean_mgdl": 201.18,
+        "sd_mgdl": 43.955,
+        "cv_pct": 21.849,
+        "tir_pct": 37.293,
+        "tbr1_pct": 0.0,
+        "tbr2_pct": 0.0,
+        "tar1_pct": 62.707,
+        "tar2_pct": 16.617,
+        "gmi_pct": 8.122,
+        "mage_mgdl": 114.74
+      }
+    },
+    {
+      "id": "2091",
+      "cohort": "t2dm",
+      "regimen": "mdi",
+      "n_periods": 1,
+      "features": {
+        "age_yr": 60.0,
+        "sex": 2.0,
+        "height_m": 1.71,
+        "weight_kg": 69.0,
+        "bmi": 23.597004206422486,
+        "duration_yr": 7.0
+      },
+      "metrics": {
+        "mean_mgdl": 132.692,
+        "sd_mgdl": 39.903,
+        "cv_pct": 30.072,
+        "tir_pct": 83.794,
+        "tbr1_pct": 1.568,
+        "tbr2_pct": 0.075,
+        "tar1_pct": 14.638,
+        "tar2_pct": 0.224,
+        "gmi_pct": 6.484,
+        "mage_mgdl": 101.618
+      }
+    },
+    {
+      "id": "2092",
+      "cohort": "t2dm",
+      "regimen": "mdi",
+      "n_periods": 1,
+      "features": {
+        "age_yr": 49.0,
+        "sex": 2.0,
+        "height_m": 1.79,
+        "weight_kg": 78.0,
+        "bmi": 24.343809494085704,
+        "hba1c_mmol_mol": 45.358999999999995,
+        "duration_yr": 0.5,
+        "hba1c_pct_ngsp": 6.3
+      },
+      "metrics": {
+        "mean_mgdl": 114.341,
+        "sd_mgdl": 33.71,
+        "cv_pct": 29.482,
+        "tir_pct": 94.524,
+        "tbr1_pct": 0.0,
+        "tbr2_pct": 0.0,
+        "tar1_pct": 5.476,
+        "tar2_pct": 0.45,
+        "gmi_pct": 6.045,
+        "mage_mgdl": 89.679
+      }
+    },
+    {
+      "id": "2093",
+      "cohort": "t2dm",
+      "regimen": "mdi",
+      "n_periods": 1,
+      "features": {
+        "age_yr": 65.0,
+        "sex": 1.0,
+        "height_m": 1.56,
+        "weight_kg": 51.5,
+        "bmi": 21.1620644312952,
+        "hba1c_mmol_mol": 53.00999999999999,
+        "duration_yr": 0.5,
+        "hba1c_pct_ngsp": 7.0
+      },
+      "metrics": {
+        "mean_mgdl": 103.182,
+        "sd_mgdl": 28.322,
+        "cv_pct": 27.448,
+        "tir_pct": 91.038,
+        "tbr1_pct": 7.394,
+        "tbr2_pct": 0.523,
+        "tar1_pct": 1.568,
+        "tar2_pct": 0.0,
+        "gmi_pct": 5.778,
+        "mage_mgdl": 69.116
+      }
+    },
+    {
+      "id": "2094",
+      "cohort": "t2dm",
+      "regimen": "mdi",
+      "n_periods": 1,
+      "features": {
+        "age_yr": 74.0,
+        "sex": 1.0,
+        "height_m": 1.415,
+        "weight_kg": 51.0,
+        "bmi": 25.47166277516263,
+        "hba1c_mmol_mol": 92.35799999999999,
+        "duration_yr": 15.0,
+        "hba1c_pct_ngsp": 10.6
+      },
+      "metrics": {
+        "mean_mgdl": 156.227,
+        "sd_mgdl": 61.377,
+        "cv_pct": 39.287,
+        "tir_pct": 64.2,
+        "tbr1_pct": 5.755,
+        "tbr2_pct": 0.598,
+        "tar1_pct": 30.045,
+        "tar2_pct": 7.623,
+        "gmi_pct": 7.047,
+        "mage_mgdl": 133.233
+      }
+    },
+    {
+      "id": "2095",
+      "cohort": "t2dm",
+      "regimen": "mdi",
+      "n_periods": 1,
+      "features": {
+        "age_yr": 66.0,
+        "sex": 2.0,
+        "height_m": 1.72,
+        "weight_kg": 62.0,
+        "bmi": 20.9572742022715,
+        "duration_yr": 7.0
+      },
+      "metrics": {
+        "mean_mgdl": 219.97,
+        "sd_mgdl": 71.32,
+        "cv_pct": 32.423,
+        "tir_pct": 31.226,
+        "tbr1_pct": 0.903,
+        "tbr2_pct": 0.075,
+        "tar1_pct": 67.871,
+        "tar2_pct": 36.117,
+        "gmi_pct": 8.572,
+        "mage_mgdl": 157.886
+      }
+    },
+    {
+      "id": "2096",
+      "cohort": "t2dm",
+      "regimen": "mdi",
+      "n_periods": 1,
+      "features": {
+        "age_yr": 60.0,
+        "sex": 1.0,
+        "height_m": 1.57,
+        "weight_kg": 65.0,
+        "bmi": 26.370238143535236,
+        "hba1c_mmol_mol": 58.474999999999994,
+        "duration_yr": 0.1,
+        "hba1c_pct_ngsp": 7.5
+      },
+      "metrics": {
+        "mean_mgdl": 146.879,
+        "sd_mgdl": 34.796,
+        "cv_pct": 23.69,
+        "tir_pct": 80.271,
+        "tbr1_pct": 0.151,
+        "tbr2_pct": 0.0,
+        "tar1_pct": 19.578,
+        "tar2_pct": 0.602,
+        "gmi_pct": 6.823,
+        "mage_mgdl": 96.12
+      }
+    },
+    {
+      "id": "2097",
+      "cohort": "t2dm",
+      "regimen": "mdi",
+      "n_periods": 1,
+      "features": {
+        "age_yr": 71.0,
+        "sex": 1.0,
+        "height_m": 1.7,
+        "weight_kg": 66.8,
+        "bmi": 23.114186851211073,
+        "hba1c_mmol_mol": 86.89299999999999,
+        "duration_yr": 20.0,
+        "hba1c_pct_ngsp": 10.1
+      },
+      "metrics": {
+        "mean_mgdl": 172.104,
+        "sd_mgdl": 42.092,
+        "cv_pct": 24.457,
+        "tir_pct": 59.536,
+        "tbr1_pct": 0.0,
+        "tbr2_pct": 0.0,
+        "tar1_pct": 40.464,
+        "tar2_pct": 3.067,
+        "gmi_pct": 7.427,
+        "mage_mgdl": 106.495
+      }
+    },
+    {
+      "id": "2098",
+      "cohort": "t2dm",
+      "regimen": "mdi",
+      "n_periods": 1,
+      "features": {
+        "age_yr": 64.0,
+        "sex": 1.0,
+        "height_m": 1.6,
+        "weight_kg": 67.0,
+        "bmi": 26.171875,
+        "hba1c_mmol_mol": 78.149,
+        "duration_yr": 0.1,
+        "hba1c_pct_ngsp": 9.3
+      },
+      "metrics": {
+        "mean_mgdl": 144.352,
+        "sd_mgdl": 29.752,
+        "cv_pct": 20.611,
+        "tir_pct": 88.302,
+        "tbr1_pct": 0.0,
+        "tbr2_pct": 0.0,
+        "tar1_pct": 11.698,
+        "tar2_pct": 0.377,
+        "gmi_pct": 6.763,
+        "mage_mgdl": 73.8
+      }
+    },
+    {
+      "id": "2099",
+      "cohort": "t2dm",
+      "regimen": "mdi",
+      "n_periods": 1,
+      "features": {
+        "age_yr": 44.0,
+        "sex": 1.0,
+        "height_m": 1.52,
+        "weight_kg": 67.0,
+        "bmi": 28.999307479224377,
+        "hba1c_mmol_mol": 55.196,
+        "duration_yr": 0.1,
+        "hba1c_pct_ngsp": 7.2
+      },
+      "metrics": {
+        "mean_mgdl": 101.453,
+        "sd_mgdl": 25.812,
+        "cv_pct": 25.443,
+        "tir_pct": 93.303,
+        "tbr1_pct": 4.816,
+        "tbr2_pct": 0.451,
+        "tar1_pct": 1.881,
+        "tar2_pct": 0.0,
+        "gmi_pct": 5.737,
+        "mage_mgdl": 78.736
+      }
+    }
+  ],
+  "sensor_priors": {
+    "device": "FreeStyle Libre H (Abbott)",
+    "sampling_interval_min": 15,
+    "n_subjects_pooled": 112,
+    "n_paired_cgm_cbg_total": 4018,
+    "n_subjects_with_calibration_fit": 85,
+    "noise_sigma_mgdl": {
+      "q5": 3.682133031519117,
+      "q25": 4.723489995028228,
+      "q50": 5.793331787348391,
+      "q75": 6.474912667530993,
+      "q95": 7.726390168886996,
+      "n": 112
+    },
+    "dropout_rate_pct": {
+      "q5": 0.0,
+      "q25": 0.0,
+      "q50": 0.0,
+      "q75": 0.0,
+      "q95": 0.0,
+      "n": 112
+    },
+    "calibration_drift": {
+      "model": "CGM = a * CBG + b (per-patient OLS, fingerstick CBG as reference)",
+      "a_gain": {
+        "q5": 0.41035620218671504,
+        "q25": 0.742409019494137,
+        "q50": 0.8464242424242427,
+        "q75": 0.9445525291828791,
+        "q95": 1.0163245820870346,
+        "n": 85
+      },
+      "b_offset_mgdl": {
+        "q5": -17.835403146981726,
+        "q25": -0.44372590883690266,
+        "q50": 9.062273936945166,
+        "q75": 21.84239145907466,
+        "q95": 57.13472218715365,
+        "n": 85
+      },
+      "note": "CBG fingerstick is itself ~10% MARD; this biases b but a is robust. Drift over sensor lifetime (Vettoretti's a1\u00b7t term) is not refit because Shanghai workbooks lack day-since-insert metadata; the static a/b is interpreted as the median Libre-H gain/offset across the 14-day wear period."
+    }
+  }
+}

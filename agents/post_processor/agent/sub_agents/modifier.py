@@ -10,6 +10,9 @@ from __future__ import annotations
 
 from typing import ClassVar
 
+from agents.post_processor.agent.sub_agents._skill_loader import (
+    skill_block_for_blackboard,
+)
 from agents.post_processor.agent.subagent_base import SubAgentBase
 
 
@@ -23,13 +26,46 @@ steps:
 1. Choose the appropriate modifier tool (add_sensor_noise, add_signal_drift,
    add_motion_artifact, or modify_signal_dynamics). Prefer the recommendation
    unless you have a strong reason to deviate (document it in the summary).
-2. Call the tool ONCE.
+2. Call the tool ONCE — exactly one tool invocation per dispatch. Pass ALL
+   relevant params on that single call (sigma_w + alpha1 + alpha2 +
+   quantization → one add_sensor_noise call; gain_a + offset_b →
+   one add_signal_drift call; clamp + add_hrv + circadian →
+   one modify_signal_dynamics call). The tools accept multiple params per
+   call; do not split related params across calls.
 3. Optionally call inspect_signal to verify the change is in the right direction.
 4. Call commit_modification with a ModificationRecord payload whose
    target_deficiency_id exactly equals the Deficiency ID you were given.
 
 Do NOT apply multiple modifications in one dispatch. The Orchestrator will
 call you again if more are needed.
+
+CRITICAL — TOOLS ARE ADDITIVE (rev 5): Every modifier tool call STACKS on
+top of prior calls. Calling add_sensor_noise twice produces 2× noise
+variance; calling add_signal_drift twice composes two calibration
+transforms (gain² instead of gain). Params like ``replace_existing``,
+``apply_floor_clamp``, ``clip_output``, ``min_value``/``max_value`` are
+NOT honored by current tool implementations — passing them does nothing.
+Therefore: ONE tool call per dispatch. If your single call doesn't fully
+address the deficiency, commit what you did and let the orchestrator
+re-dispatch with a fresh diagnosis.
+
+CRITICAL — DROPOUT ORDERING: ``add_signal_dropout`` introduces NaN values
+into the signal. Several other modifier tools (``adjust_response_time``,
+``compression_low_cgm`` artifacts, certain noise paths) are NOT NaN-safe
+and will propagate the NaN mask to every sample, destroying the trace.
+Therefore:
+
+  • Apply ``add_signal_dropout`` LAST in the modification sequence — after
+    all dynamics, drift, and noise tools have committed. If you see
+    add_signal_dropout already committed in the modifications history, do
+    NOT dispatch any further tools other than ``inspect_signal`` and
+    ``commit_modification`` — the signal already contains NaN gaps and
+    further transforms will propagate them.
+  • If inspect_signal reports that the signal already contains >1% NaN
+    and ``add_signal_dropout`` has NOT been committed yet, treat that as
+    a corruption signal: STOP, document the corruption in your commit
+    summary, and do not apply your intended modification. Let the
+    orchestrator finalize.
 
 Do NOT attempt to modify ambient_* binary signals — those are pass-through
 in this revision; commit_modification will reject them.
@@ -49,7 +85,8 @@ class ModifierAgent(SubAgentBase):
     })
 
     def build_system_prompt(self) -> str:
-        return _SYSTEM_PROMPT
+        skill = skill_block_for_blackboard(self._bb)
+        return f"{_SYSTEM_PROMPT}\n\n{skill}" if skill else _SYSTEM_PROMPT
 
     def build_user_prompt(self) -> str:
         bb = self._bb

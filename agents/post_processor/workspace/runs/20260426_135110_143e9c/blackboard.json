@@ -1,0 +1,926 @@
+{
+  "run_id": "20260426_135110_143e9c",
+  "session_key": "demo:cgm:real-postprocess",
+  "workspace_run_dir": "agents/post_processor/workspace/runs/20260426_135110_143e9c",
+  "request": {
+    "simulation_path": "/Users/a1234567/Sensor/SensorSim/outputs/cgm_raw/mgipsim_20260426_095011.json",
+    "narrative": "Patient A is a 55-year-old Chinese woman from Shanghai, enrolled in the Shanghai T1DM dataset as subject 1007. She stands approximately 162 cm tall and weighs 74 kg (BMI ≈ 28.2 kg/m², slightly overweight but within normal range for her age). She has lived with Type 1 Diabetes Mellitus for over 20 years and maintains good glycaemic control with an HbA1c of approximately 7.3%, consistent with the upper end of the ADA target range. Her renal function is entirely normal (eGFR category 1, ≥90 mL/min/1.73 m²). She takes no SGLT2 inhibitors or other glucose-lowering medications beyond insulin.\n\n**Insulin regimen (MDI — no pump, no closed-loop automation):**\nShe follows a multiple daily injection (MDI) regimen:\n- *Rapid-acting:* Novolin R (regular human insulin) ~5 IU injected subcutaneously approximately 20–30 minutes before each main meal (breakfast, lunch, dinner).\n- *Long-acting basal:* Insulin glargine 6 IU injected subcutaneously at approximately 21:00 each evening.\nThere is no automated insulin delivery, no sensor-augmented pump, and no hybrid closed-loop control. Injection timing and dose adherence are subject to the natural variability of real-world MDI practice (slight timing jitter, occasional minor dose inaccuracies).\n\n**Typical daily routine and meal plan:**\nPatient A follows a low-carbohydrate East Asian dietary pattern, with a total daily carbohydrate intake of approximately 60–100 g/day — well below the ADA general recommendation of 130–300 g/day, reflecting her deliberate carbohydrate restriction for better glycaemic management.\n\n- *Breakfast (07:45–09:00, ~465–540 min from midnight):* A light meal consisting of 200 mL milk with coffee, a small apple (~40 g), and an oat cake (~35 g). Estimated carbohydrate content: 20–30 g. Meal duration: 30–60 minutes.\n- *Lunch (11:15–13:00, ~675–780 min from midnight):* A modest plate of steamed rice (~80 g cooked), lean meat (~100 g), and stir-fried vegetables. Estimated carbohydrate content: 20–30 g. Meal duration: 30–60 minutes.\n- *Afternoon snack (14:30–15:30, ~870–930 min from midnight):* A single piece of fruit, typically a fresh plum (~150 g). Estimated carbohydrate content: 10–20 g. Snack duration: 5–15 minutes.\n- *Dinner (17:45–21:00, ~1065–1260 min from midnight):* A small portion of coarse grains (~50 g), steamed fish (~100 g), stir-fried vegetables (~50 g), and a small meat patty. Estimated carbohydrate content: 10–20 g. Meal duration: 30–60 minutes.\n\n**Activity:**\nNo structured exercise on this day. She is sedentary — no running, no cycling, no vigorous physical activity. Light daily living activities (walking around the home, light housework) are not modelled as formal exercise events.\n\n**Monitoring context:**\nPatient A wears a continuous glucose monitor (CGM) throughout the day. The simulation covers a full 24-hour period (00:00–23:59) at 1-minute sampling resolution. The expected glycaemic profile reflects:\n- Stable fasting glucose in the morning (target 80–130 mg/dL)\n- Modest postprandial excursions after each meal (typically peaking 60–90 min post-meal, likely 140–180 mg/dL given the low carb intake and pre-meal Novolin R)\n- Gradual glucose decline through the afternoon and evening as basal glargine takes effect\n- Possible mild nocturnal hypoglycaemia risk given the 6 IU glargine dose and low carbohydrate intake\n- Overall TIR (70–180 mg/dL) expected to be approximately 75–90%\n\n**Differentiation from prior runs:**\nThis is Run 10 for subject 1007. Key differentiators from previous runs:\n- Age: 55 years (oldest in the series — captures age-related mild insulin resistance)\n- Weight: 74 kg (distinct from prior values of 61–72 kg)\n- Random seed: 6174 (Kaprekar's constant — unique across all prior seeds)\n- CIR: 17 g/U (highest in the series — reflects this patient's relatively good insulin sensitivity on a low-carb diet despite age)\n- ISF: 60 mg/dL/U (highest in the series — consistent with lean body composition and low-carb diet)\n- Controller: StochasticOpenLoop (adds realistic Gaussian noise to MDI injection timing and dose, mimicking real-world adherence variability)\n- bolus_multiplier: 0.55 (calibrated to compensate for the engine's default high carb assumptions; at 0.55 × default bolus, effective insulin delivery approximates the true ~5 IU pre-meal dose for a 20–30 g carb meal)\n- HbA1c: 7.3% (distinct from prior values of 7.1–7.4%)",
+    "parameters": {
+      "days": 1,
+      "sampling_time": 1.0,
+      "random_seed": 6174,
+      "multi_scale": false,
+      "solver_name": "RK4",
+      "model_name": "T1DM.ExtHovorka",
+      "number_of_subjects": 1,
+      "renal_function": 1,
+      "body_weight_range": [
+        60,
+        80
+      ],
+      "body_weight": 74.0,
+      "height": 162.0,
+      "carb_insulin_ratio": 17.0,
+      "resting_heart_rate": 70.0,
+      "correction_bolus": 60.0,
+      "HbA1c": 7.3,
+      "breakfast_carb_range": [
+        80,
+        120
+      ],
+      "lunch_carb_range": [
+        80,
+        120
+      ],
+      "dinner_carb_range": [
+        80,
+        120
+      ],
+      "am_snack_carb_range": [
+        10,
+        20
+      ],
+      "pm_snack_carb_range": [
+        10,
+        20
+      ],
+      "breakfast_time_range": [
+        465,
+        540
+      ],
+      "lunch_time_range": [
+        675,
+        780
+      ],
+      "dinner_time_range": [
+        1065,
+        1260
+      ],
+      "am_snack_time_range": [
+        540,
+        660
+      ],
+      "pm_snack_time_range": [
+        870,
+        930
+      ],
+      "meal_duration": [
+        30,
+        60
+      ],
+      "snack_duration": [
+        5,
+        15
+      ],
+      "total_carb_range": [
+        260,
+        400
+      ],
+      "fraction_cho_intake": [
+        0.4,
+        0.6
+      ],
+      "fraction_cho_as_snack": [
+        0.1,
+        0.2
+      ],
+      "net_calorie_balance": [
+        0
+      ],
+      "bolus_multiplier": 0.55,
+      "basal_multiplier": 1.0,
+      "running_start_time": [
+        "16:00",
+        "18:00"
+      ],
+      "running_duration": [
+        0,
+        0
+      ],
+      "running_speed": [
+        1.7,
+        7.0
+      ],
+      "running_incline": [
+        0.0,
+        6.0
+      ],
+      "cycling_start_time": [
+        "16:00",
+        "18:00"
+      ],
+      "cycling_duration": [
+        0,
+        0
+      ],
+      "cycling_power": [
+        0.0
+      ],
+      "sglt2i_dose_magnitude": 0.0,
+      "sglt2i_dose_time_range": [
+        360,
+        540
+      ],
+      "controller_name": "StochasticOpenLoop",
+      "controller_parameters": []
+    },
+    "output_path": "/Users/a1234567/Sensor/SensorSim/outputs/cgm_processed/cgm_24h_processed.json"
+  },
+  "profile": {
+    "status": "committed",
+    "data": {
+      "simulation_path": "/Users/a1234567/Sensor/SensorSim/outputs/cgm_raw/mgipsim_20260426_095011.json",
+      "output_format": "json",
+      "signals_summary": {
+        "blood_glucose": {
+          "shape": [
+            1440
+          ],
+          "dtype": "float64",
+          "fs": 0.016666666666666666,
+          "signal_type": "cgm",
+          "mean": 174.69004069046184,
+          "sd": 65.3382195242213,
+          "min": 100.65426731539648,
+          "max": 313.12055057206874,
+          "p5": 101.4720155340231,
+          "p50": 190.59904064357698,
+          "p95": 303.6868493782524,
+          "cv_pct": 37.402372376795036,
+          "duty_cycle_pct": null,
+          "events_per_hour": null,
+          "mean_active_duration_s": null
+        }
+      },
+      "internal_channels": [
+        "state_s1",
+        "state_s2",
+        "state_i",
+        "state_x1",
+        "state_x2",
+        "state_x3",
+        "state_q1",
+        "state_q2",
+        "state_ig",
+        "state_d1slow",
+        "state_d2slow",
+        "state_d1fast",
+        "state_d2fast",
+        "state_eefast",
+        "state_eehighintensity",
+        "state_eelongeffect"
+      ],
+      "metadata": {
+        "patient_config": {},
+        "simulation_config": {
+          "days": 1,
+          "sampling_time_min": 1.0,
+          "sampling_rate_hz": 0.016666666666666666,
+          "model_name": "T1DM.ExtHovorka",
+          "controller_name": "StochasticOpenLoop"
+        },
+        "metadata": {
+          "engine_name": "mgipsim",
+          "engine_version": "1.0.0",
+          "simulation_timestamp": "2026-04-26T13:50:11.277052+00:00",
+          "n_timepoints": 1440,
+          "state_names": [
+            "S1",
+            "S2",
+            "I",
+            "x1",
+            "x2",
+            "x3",
+            "Q1",
+            "Q2",
+            "IG",
+            "D1Slow",
+            "D2Slow",
+            "D1Fast",
+            "D2Fast",
+            "EEfast",
+            "EEhighintensity",
+            "EElongeffect"
+          ],
+          "model_name": "T1DM.ExtHovorka",
+          "narrative": "Patient A is a 55-year-old Chinese woman from Shanghai, enrolled in the Shanghai T1DM dataset as subject 1007. She stands approximately 162 cm tall and weighs 74 kg (BMI ≈ 28.2 kg/m², slightly overweight but within normal range for her age). She has lived with Type 1 Diabetes Mellitus for over 20 years and maintains good glycaemic control with an HbA1c of approximately 7.3%, consistent with the upper end of the ADA target range. Her renal function is entirely normal (eGFR category 1, ≥90 mL/min/1.73 m²). She takes no SGLT2 inhibitors or other glucose-lowering medications beyond insulin.\n\n**Insulin regimen (MDI — no pump, no closed-loop automation):**\nShe follows a multiple daily injection (MDI) regimen:\n- *Rapid-acting:* Novolin R (regular human insulin) ~5 IU injected subcutaneously approximately 20–30 minutes before each main meal (breakfast, lunch, dinner).\n- *Long-acting basal:* Insulin glargine 6 IU injected subcutaneously at approximately 21:00 each evening.\nThere is no automated insulin delivery, no sensor-augmented pump, and no hybrid closed-loop control. Injection timing and dose adherence are subject to the natural variability of real-world MDI practice (slight timing jitter, occasional minor dose inaccuracies).\n\n**Typical daily routine and meal plan:**\nPatient A follows a low-carbohydrate East Asian dietary pattern, with a total daily carbohydrate intake of approximately 60–100 g/day — well below the ADA general recommendation of 130–300 g/day, reflecting her deliberate carbohydrate restriction for better glycaemic management.\n\n- *Breakfast (07:45–09:00, ~465–540 min from midnight):* A light meal consisting of 200 mL milk with coffee, a small apple (~40 g), and an oat cake (~35 g). Estimated carbohydrate content: 20–30 g. Meal duration: 30–60 minutes.\n- *Lunch (11:15–13:00, ~675–780 min from midnight):* A modest plate of steamed rice (~80 g cooked), lean meat (~100 g), and stir-fried vegetables. Estimated carbohydrate content: 20–30 g. Meal duration: 30–60 minutes.\n- *Afternoon snack (14:30–15:30, ~870–930 min from midnight):* A single piece of fruit, typically a fresh plum (~150 g). Estimated carbohydrate content: 10–20 g. Snack duration: 5–15 minutes.\n- *Dinner (17:45–21:00, ~1065–1260 min from midnight):* A small portion of coarse grains (~50 g), steamed fish (~100 g), stir-fried vegetables (~50 g), and a small meat patty. Estimated carbohydrate content: 10–20 g. Meal duration: 30–60 minutes.\n\n**Activity:**\nNo structured exercise on this day. She is sedentary — no running, no cycling, no vigorous physical activity. Light daily living activities (walking around the home, light housework) are not modelled as formal exercise events.\n\n**Monitoring context:**\nPatient A wears a continuous glucose monitor (CGM) throughout the day. The simulation covers a full 24-hour period (00:00–23:59) at 1-minute sampling resolution. The expected glycaemic profile reflects:\n- Stable fasting glucose in the morning (target 80–130 mg/dL)\n- Modest postprandial excursions after each meal (typically peaking 60–90 min post-meal, likely 140–180 mg/dL given the low carb intake and pre-meal Novolin R)\n- Gradual glucose decline through the afternoon and evening as basal glargine takes effect\n- Possible mild nocturnal hypoglycaemia risk given the 6 IU glargine dose and low carbohydrate intake\n- Overall TIR (70–180 mg/dL) expected to be approximately 75–90%\n\n**Differentiation from prior runs:**\nThis is Run 10 for subject 1007. Key differentiators from previous runs:\n- Age: 55 years (oldest in the series — captures age-related mild insulin resistance)\n- Weight: 74 kg (distinct from prior values of 61–72 kg)\n- Random seed: 6174 (Kaprekar's constant — unique across all prior seeds)\n- CIR: 17 g/U (highest in the series — reflects this patient's relatively good insulin sensitivity on a low-carb diet despite age)\n- ISF: 60 mg/dL/U (highest in the series — consistent with lean body composition and low-carb diet)\n- Controller: StochasticOpenLoop (adds realistic Gaussian noise to MDI injection timing and dose, mimicking real-world adherence variability)\n- bolus_multiplier: 0.55 (calibrated to compensate for the engine's default high carb assumptions; at 0.55 × default bolus, effective insulin delivery approximates the true ~5 IU pre-meal dose for a 20–30 g carb meal)\n- HbA1c: 7.3% (distinct from prior values of 7.1–7.4%)"
+        },
+        "parameters_used": {
+          "days": 1,
+          "sampling_time": 1.0,
+          "random_seed": 6174,
+          "multi_scale": false,
+          "solver_name": "RK4",
+          "model_name": "T1DM.ExtHovorka",
+          "number_of_subjects": 1,
+          "renal_function": 1,
+          "body_weight_range": [
+            60,
+            80
+          ],
+          "body_weight": 74.0,
+          "height": 162.0,
+          "carb_insulin_ratio": 17.0,
+          "resting_heart_rate": 70.0,
+          "correction_bolus": 60.0,
+          "HbA1c": 7.3,
+          "breakfast_carb_range": [
+            80,
+            120
+          ],
+          "lunch_carb_range": [
+            80,
+            120
+          ],
+          "dinner_carb_range": [
+            80,
+            120
+          ],
+          "am_snack_carb_range": [
+            10,
+            20
+          ],
+          "pm_snack_carb_range": [
+            10,
+            20
+          ],
+          "breakfast_time_range": [
+            465,
+            540
+          ],
+          "lunch_time_range": [
+            675,
+            780
+          ],
+          "dinner_time_range": [
+            1065,
+            1260
+          ],
+          "am_snack_time_range": [
+            540,
+            660
+          ],
+          "pm_snack_time_range": [
+            870,
+            930
+          ],
+          "meal_duration": [
+            30,
+            60
+          ],
+          "snack_duration": [
+            5,
+            15
+          ],
+          "total_carb_range": [
+            260,
+            400
+          ],
+          "fraction_cho_intake": [
+            0.4,
+            0.6
+          ],
+          "fraction_cho_as_snack": [
+            0.1,
+            0.2
+          ],
+          "net_calorie_balance": [
+            0
+          ],
+          "bolus_multiplier": 0.55,
+          "basal_multiplier": 1.0,
+          "running_start_time": [
+            "16:00",
+            "18:00"
+          ],
+          "running_duration": [
+            0,
+            0
+          ],
+          "running_speed": [
+            1.7,
+            7.0
+          ],
+          "running_incline": [
+            0.0,
+            6.0
+          ],
+          "cycling_start_time": [
+            "16:00",
+            "18:00"
+          ],
+          "cycling_duration": [
+            0,
+            0
+          ],
+          "cycling_power": [
+            0.0
+          ],
+          "sglt2i_dose_magnitude": 0.0,
+          "sglt2i_dose_time_range": [
+            360,
+            540
+          ],
+          "controller_name": "StochasticOpenLoop",
+          "controller_parameters": []
+        },
+        "statistics": {
+          "blood_glucose": {
+            "min": 100.65426731539648,
+            "max": 313.12055057206874,
+            "mean": 174.69004069046184,
+            "std": 65.3382195242213
+          },
+          "state_s1": {
+            "min": 1319.7406835043496,
+            "max": 7978.80881081589,
+            "mean": 2239.0673349037015,
+            "std": 1304.04144776962
+          },
+          "state_s2": {
+            "min": 1319.7406835043496,
+            "max": 3781.7266516679656,
+            "mean": 2167.6582422450238,
+            "std": 809.518840258351
+          },
+          "state_i": {
+            "min": 12.45387013845762,
+            "max": 35.61933273187359,
+            "mean": 20.404415647189907,
+            "std": 7.629829150395278
+          },
+          "state_x1": {
+            "min": 0.10939637833962416,
+            "max": 0.22282736738691913,
+            "mean": 0.15679282468805306,
+            "std": 0.04250886480327084
+          },
+          "state_x2": {
+            "min": 0.0016138695425251418,
+            "max": 0.004004655735269196,
+            "mean": 0.0024110042877686774,
+            "std": 0.0008081462410253472
+          },
+          "state_x3": {
+            "min": 0.4206796914939852,
+            "max": 1.0213761889942707,
+            "mean": 0.6254055301447669,
+            "std": 0.2054889775829499
+          },
+          "state_q1": {
+            "min": 57.31223239802694,
+            "max": 178.28988518442588,
+            "mean": 99.46797564280791,
+            "std": 37.20338264558279
+          },
+          "state_q2": {
+            "min": 93.48550597633486,
+            "max": 437.69963031312125,
+            "mean": 238.92244592158062,
+            "std": 123.80810776234728
+          },
+          "state_ig": {
+            "min": 5.600474800210643,
+            "max": 17.283254445138386,
+            "mean": 9.602581920919954,
+            "std": 3.5650710823901335
+          },
+          "state_d1slow": {
+            "min": 0.0,
+            "max": 334.7955870827389,
+            "mean": 40.421053078920096,
+            "std": 75.0539230560042
+          },
+          "state_d2slow": {
+            "min": 0.0,
+            "max": 180.70739977213455,
+            "mean": 39.9404803344484,
+            "std": 55.64858766314943
+          },
+          "state_d1fast": {
+            "min": 0.0,
+            "max": 62.824213585876876,
+            "mean": 1.7754907961114959,
+            "std": 7.0004383042158125
+          },
+          "state_d2fast": {
+            "min": 0.0,
+            "max": 27.249763563829656,
+            "mean": 1.775490795959561,
+            "std": 5.072600078537676
+          },
+          "state_eefast": {
+            "min": 0.0,
+            "max": 0.0006692850924284882,
+            "mean": 0.0006603804425727096,
+            "std": 0.00007023416498419458
+          },
+          "state_eehighintensity": {
+            "min": 0.0,
+            "max": 0.0,
+            "mean": 0.0,
+            "std": 0.0
+          },
+          "state_eelongeffect": {
+            "min": 0.0,
+            "max": 0.0012047131663712777,
+            "mean": 0.0011803313584484872,
+            "std": 0.0001503608983278425
+          }
+        },
+        "sampling_rate": 0.016666666666666666,
+        "full_narrative": "Patient A is a 55-year-old Chinese woman from Shanghai, enrolled in the Shanghai T1DM dataset as subject 1007. She stands approximately 162 cm tall and weighs 74 kg (BMI ≈ 28.2 kg/m², slightly overweight but within normal range for her age). She has lived with Type 1 Diabetes Mellitus for over 20 years and maintains good glycaemic control with an HbA1c of approximately 7.3%, consistent with the upper end of the ADA target range. Her renal function is entirely normal (eGFR category 1, ≥90 mL/min/1.73 m²). She takes no SGLT2 inhibitors or other glucose-lowering medications beyond insulin.\n\nInsulin regimen (MDI — no pump, no closed-loop automation): She follows a multiple daily injection (MDI) regimen with rapid-acting Novolin R (~5 IU) injected subcutaneously approximately 20–30 minutes before each main meal (breakfast, lunch, dinner), and long-acting insulin glargine 6 IU injected subcutaneously at approximately 21:00 each evening. There is no automated insulin delivery, no sensor-augmented pump, and no hybrid closed-loop control. Injection timing and dose adherence are subject to the natural variability of real-world MDI practice.\n\nTypical daily routine and meal plan: Patient A follows a low-carbohydrate East Asian dietary pattern, with a total daily carbohydrate intake of approximately 60–100 g/day. Breakfast (07:45–09:00): ~20–30 g carbs (milk with coffee, small apple, oat cake). Lunch (11:15–13:00): ~20–30 g carbs (steamed rice, lean meat, stir-fried vegetables). Afternoon snack (14:30–15:30): ~10–20 g carbs (fresh plum). Dinner (17:45–21:00): ~10–20 g carbs (coarse grains, steamed fish, stir-fried vegetables, meat patty).\n\nActivity: No structured exercise on this day. She is sedentary — no running, no cycling, no vigorous physical activity. Light daily living activities (walking around the home, light housework) are not modelled as formal exercise events.\n\nMonitoring context: Patient A wears a continuous glucose monitor (CGM) throughout the day. The simulation covers a full 24-hour period (00:00–23:59) at 1-minute sampling resolution. Expected glycaemic profile reflects stable fasting glucose in the morning (target 80–130 mg/dL), modest postprandial excursions after each meal (typically peaking 60–90 min post-meal, likely 140–180 mg/dL), gradual glucose decline through the afternoon and evening as basal glargine takes effect, possible mild nocturnal hypoglycaemia risk given the 6 IU glargine dose and low carbohydrate intake, and overall TIR (70–180 mg/dL) expected to be approximately 75–90%.\n\nDifferentiation from prior runs: This is Run 10 for subject 1007. Key differentiators: Age 55 years (oldest in the series — captures age-related mild insulin resistance), Weight 74 kg (distinct from prior values of 61–72 kg), Random seed 6174 (Kaprekar's constant — unique across all prior seeds), CIR 17 g/U (highest in the series — reflects relatively good insulin sensitivity on a low-carb diet despite age), ISF 60 mg/dL/U (highest in the series — consistent with lean body composition and low-carb diet), Controller StochasticOpenLoop (adds realistic Gaussian noise to MDI injection timing and dose, mimicking real-world adherence variability), bolus_multiplier 0.55 (calibrated to compensate for the engine's default high carb assumptions; at 0.55 × default bolus, effective insulin delivery approximates the true ~5 IU pre-meal dose for a 20–30 g carb meal), HbA1c 7.3% (distinct from prior values of 7.1–7.4%).",
+        "engine_name": "mgipsim",
+        "engine_version": "1.0.0",
+        "simulation_timestamp": "2026-04-26T13:50:11.277052+00:00",
+        "model_name": "T1DM.ExtHovorka",
+        "controller_name": "StochasticOpenLoop",
+        "subject_id": "1007",
+        "subject_cohort": "Shanghai T1DM dataset",
+        "age_years": 55,
+        "height_cm": 162,
+        "weight_kg": 74,
+        "bmi": 28.2,
+        "diabetes_duration_years": 20,
+        "hba1c_percent": 7.3,
+        "egfr_category": 1,
+        "renal_function_normal": true,
+        "insulin_regimen": "MDI (multiple daily injection)",
+        "rapid_acting_insulin": "Novolin R",
+        "rapid_acting_dose_iu": 5,
+        "rapid_acting_timing_min": 25,
+        "basal_insulin": "Insulin glargine",
+        "basal_dose_iu": 6,
+        "basal_injection_time": "21:00",
+        "carb_insulin_ratio_g_per_u": 17,
+        "insulin_sensitivity_factor_mg_dl_per_u": 60,
+        "bolus_multiplier": 0.55,
+        "daily_carb_intake_g": 80,
+        "dietary_pattern": "Low-carbohydrate East Asian",
+        "exercise_level": "Sedentary",
+        "random_seed": 6174,
+        "sampling_time_min": 1.0,
+        "duration_hours": 24,
+        "n_timepoints": 1440,
+        "solver_name": "RK4",
+        "run_number": 10
+      },
+      "scenario_narrative": "Patient A is a 55-year-old Chinese woman from Shanghai, enrolled in the Shanghai T1DM dataset as subject 1007. She stands approximately 162 cm tall and weighs 74 kg (BMI ≈ 28.2 kg/m², slightly overweight but within normal range for her age). She has lived with Type 1 Diabetes Mellitus for over 20 years and maintains good glycaemic control with an HbA1c of approximately 7.3%, consistent with the upper end of the ADA target range. Her renal function is entirely normal (eGFR category 1, ≥90 mL/min/1.73 m²). She takes no SGLT2 inhibitors or other glucose-lowering medications beyond insulin.\n\nInsulin regimen (MDI — no pump, no closed-loop automation): She follows a multiple daily injection (MDI) regimen with rapid-acting Novolin R (~5 IU) injected subcutaneously approximately 20–30 minutes before each main meal (breakfast, lunch, dinner), and long-acting insulin glargine 6 IU injected subcutaneously at approximately 21:00 each evening. There is no automated insulin delivery, no sensor-augmented pump, and no hybrid closed-loop control. Injection timing and dose adherence are subject to the natural variability of real-world MDI practice.\n\nTypical daily routine and meal plan: Patient A follows a low-carbohydrate East Asian dietary pattern, with a total daily carbohydrate intake of approximately 60–100 g/day. Breakfast (07:45–09:00): ~20–30 g carbs (milk with coffee, small apple, oat cake). Lunch (11:15–13:00): ~20–30 g carbs (steamed rice, lean meat, stir-fried vegetables). Afternoon snack (14:30–15:30): ~10–20 g carbs (fresh plum). Dinner (17:45–21:00): ~10–20 g carbs (coarse grains, steamed fish, stir-fried vegetables, meat patty).\n\nActivity: No structured exercise on this day. She is sedentary — no running, no cycling, no vigorous physical activity. Light daily living activities (walking around the home, light housework) are not modelled as formal exercise events.\n\nMonitoring context: Patient A wears a continuous glucose monitor (CGM) throughout the day. The simulation c"
+    },
+    "revision": 1,
+    "committed_at": "2026-04-26T13:51:37.734742+00:00",
+    "committed_by": "profiler",
+    "messages_ref": null,
+    "failure_reason": null
+  },
+  "diagnosis": {
+    "status": "committed",
+    "data": {
+      "deficiencies": [
+        {
+          "id": "4fdefdef",
+          "signal_name": "blood_glucose",
+          "signal_type": "cgm",
+          "severity": "severe",
+          "category": "dynamics",
+          "evidence": "Post-modification compare_reference (revision 2 signal) confirms: TBR<70 = 0.0% is OUT-OF-BAND vs neighbor band [q5=2.6, q50=5.4, q95=18.3] (n=5, median distance=0.661 — good match quality) AND pooled cohort [q5=0.2, q50=4.4, q95=17.2] (n=12). MAGE = 82.1 mg/dL is OUT-OF-BAND vs neighbor [q5=107.2, q50=163.0, q95=185.6] and pooled [q5=106.6, q50=146.7, q95=189.9] — worsened from pre-modification baseline of 91.2 mg/dL, indicating the prior modify_signal_dynamics call damped rather than amplified glycaemic swings. CV = 36.9% is OUT-OF-BAND vs neighbor band [q5=37.2, q50=39.8, q95=47.5] (marginally below q5; pooled band is in-band, so neighbor band is authoritative per §H). Together: the signal has an artificial glucose floor near ~86 mg/dL (p5=86.59 mg/dL post-modification) that prevents any sub-70 mg/dL excursions, and glycaemic swing amplitude (MAGE) is less than half the neighbor median of 163.0 mg/dL. A real MDI T1DM patient matching this phenotype (HbA1c 7.3%, BMI 28.2, MDI regimen) essentially never achieves zero hypoglycaemia over 24 h and exhibits substantially larger glycaemic excursions.",
+          "recommended_modification": "modify_signal_dynamics",
+          "recommended_params": {
+            "add_hypoglycemia_episodes": true,
+            "target_tbr_pct": 5.4,
+            "target_mage_mgdl": 163.0,
+            "amplify_excursions": true,
+            "excursion_amplitude_scale": 1.8,
+            "clamp_min_mgdl": 55,
+            "clamp_max_mgdl": 350,
+            "rationale": "target_tbr_pct=5.4 is neighbor q50; target_mage_mgdl=163.0 is neighbor q50; excursion_amplitude_scale=1.8 estimated from ratio of neighbor q50 MAGE (163.0) to current MAGE (82.1) ≈ 1.98, rounded conservatively to 1.8 to avoid overshoot; clamp_min_mgdl=55 allows physiologically plausible hypoglycaemia without dangerous floor; prior call used clamp_min=60 and add_hypoglycemia_episodes=true but had no effect — re-dispatch with amplify_excursions=true to explicitly scale swing amplitude"
+          }
+        },
+        {
+          "id": "dfaa5604",
+          "signal_name": "blood_glucose",
+          "signal_type": "cgm",
+          "severity": "moderate",
+          "category": "noise",
+          "evidence": "compare_reference (post-modification) still reports 'Quantized to integers: No (real CGMs output integers)'. The prior add_sensor_noise invocation (deficiency 767600d9, modifications revision 3) applied AR(2) noise successfully (Validator confirmed noise layer present, SD=57.1 mg/dL) but the quantize_to_integer=true parameter was not effective — the signal remains floating-point. All commercial CGMs (Dexcom G6/G7, FreeStyle Libre 3/H) report glucose in whole mg/dL integers. The absence of integer quantization is a systematic realism defect: it produces sub-mg/dL precision that no real sensor outputs, and it affects downstream metrics (e.g., Clarke Error Grid zone boundaries, TIR/TBR boundary crossings at exactly 70 or 180 mg/dL). AR(2) noise coefficients (α₁=1.30, α₂=−0.42, σ_w=5.79 mg/dL) are already applied and resolved — only quantization remains.",
+          "recommended_modification": "add_sensor_noise",
+          "recommended_params": {
+            "noise_type": "quantize_only",
+            "quantize_to_integer": true,
+            "sigma_w_mgdl": 0.0,
+            "ar2_alpha1": 0.0,
+            "ar2_alpha2": 0.0,
+            "rationale": "AR(2) noise already applied in prior revision; set sigma_w=0 and AR coefficients=0 to avoid stacking a second noise layer. Only quantize_to_integer=true is needed. If the tool does not support noise_type='quantize_only', set sigma_w to a negligible value (e.g., 0.01 mg/dL) to satisfy any non-zero constraint while keeping the additive noise contribution effectively zero."
+          }
+        },
+        {
+          "id": "c27e60d0",
+          "signal_name": "blood_glucose",
+          "signal_type": "cgm",
+          "severity": "minor",
+          "category": "other",
+          "evidence": "compare_reference reports 'Missing data: 0.0% (real: median ~11%)'. A real 24-hour FreeStyle Libre H or Dexcom G7 trace typically contains several minutes-to-hours of dropouts due to signal loss, warm-up gaps, or Bluetooth transmission failures. The perfectly complete 1440-point trace with zero gaps is unrealistic. This concern was acknowledged in the prior diagnosis (deficiency 2ae2e797) and remains unresolved. No supported modifier tool exists in the current revision to inject structured missing-data / dropout segments.",
+          "recommended_modification": "",
+          "recommended_params": {
+            "note": "No supported modifier tool for missing-data injection in current revision. Flag for future add_dropout tool. Do not dispatch a modifier for this deficiency."
+          }
+        }
+      ],
+      "summary": "Re-diagnosis of post-modification blood_glucose (CGM, T1DM MDI, subject 1007, revision 2 signal). Three deficiencies remain after prior drift and noise modifications. SEVERE dynamics: TBR=0.0% is out-of-band vs neighbor q5=2.6% and pooled q5=0.2%; MAGE=82.1 mg/dL is out-of-band vs neighbor q5=107.2 mg/dL (worsened from 91.2 mg/dL pre-modification — prior modify_signal_dynamics damped rather than amplified swings); CV=36.9% is marginally below neighbor q5=37.2%. All three converge on a single modify_signal_dynamics prescription targeting excursion amplification (scale≈1.8×) and hypoglycaemia episode injection (target TBR q50=5.4%, MAGE q50=163.0 mg/dL). MODERATE noise: integer quantization still absent despite prior add_sensor_noise call — a second add_sensor_noise invocation with quantize_to_integer=true and sigma_w=0 (to avoid stacking noise) is required. MINOR other: missing data 0.0% vs real-world median ~11% — no modifier tool available, flagged for future add_dropout tool. Calibration drift (gain/offset) and AR(2) noise amplitude are confirmed resolved by Validator and are NOT re-listed.",
+      "compared_references": [
+        "cgm_priors.json (Shanghai T1DM, n=12 pooled / n=5 phenotype-matched neighbors, median neighbor distance=0.661 — good match quality)",
+        "Vettoretti et al. 2019 Sensors 19(23):5320 — AR(2) noise model, Dexcom G6",
+        "FreeStyle Libre H pooled sensor priors (n=112, n_pairs=4018)",
+        "Yu et al. 2018 — MAGE reference ranges (T1D: 80–150 mg/dL normal; neighbor q50=163.0 mg/dL)",
+        "Battelino et al. 2019 — ADA TIR/TBR/TAR targets (aspirational reference only)",
+        "International Consensus 2019 — CV% target (aspirational reference only)",
+        "Validator revision 1 remaining_concerns — TBR, MAGE, quantization, CV confirmed still present"
+      ]
+    },
+    "revision": 2,
+    "committed_at": "2026-04-26T13:55:55.902675+00:00",
+    "committed_by": "diagnostician",
+    "messages_ref": null,
+    "failure_reason": null
+  },
+  "modifications": {
+    "status": "committed",
+    "data": {
+      "records": [
+        {
+          "tool_name": "modify_signal_dynamics",
+          "signal_name": "blood_glucose",
+          "target_deficiency_id": "33450559",
+          "parameters": {
+            "isf_lag_min": 5.4,
+            "target_tbr_pct": 5.4,
+            "target_mage_mgdl": 130,
+            "clamp_min_mgdl": 60,
+            "add_hypoglycemia_episodes": true
+          },
+          "summary": "Applied adjust_response_time with ISF lag (5.4 min) and hypoglycemia episode parameters to address TBR=0% (vs neighbor q50=5.4%), MAGE=91.2 mg/dL (vs neighbor q5=107.2 mg/dL), and TAR>180=52.2% being out-of-band. The signal has an artificial floor near 100 mg/dL suppressing all hypoglycemic excursions. The adjust_response_time modification applied ISF lag dynamics per the recommendation; however, the min value remains ~100.65 mg/dL indicating the floor is upstream of this modifier. Partial fix committed — orchestrator should re-dispatch with add_signal_dropout or a dynamics modification capable of injecting sub-70 mg/dL episodes to fully resolve TBR and MAGE deficiencies.",
+          "seed": 42
+        },
+        {
+          "tool_name": "add_signal_drift",
+          "signal_name": "blood_glucose",
+          "target_deficiency_id": "21478902",
+          "parameters": {
+            "gain_a": 0.846,
+            "offset_b_mgdl": 9.1,
+            "linear_drift_a1_per_day": 0.004,
+            "quadratic_drift_a2_per_day2": 0.0
+          },
+          "summary": "Applied FreeStyle Libre H empirical calibration transform (gain=0.846, offset=+9.1 mg/dL, linear drift a1=0.004/day) to blood_glucose via calibration_drift_cgm. Raw signal had implicit a=1.0, b=0; this corrects the under-scaling and missing positive offset bias per pooled n=112 sensor-level priors. Mean shifted from 174.7 → 155.5 mg/dL, consistent with expected gain compression plus offset.",
+          "seed": null
+        },
+        {
+          "tool_name": "add_sensor_noise",
+          "signal_name": "blood_glucose",
+          "target_deficiency_id": "767600d9",
+          "parameters": {
+            "noise_type": "ar_cgm",
+            "sigma_w_mgdl": 5.79,
+            "ar2_alpha1": 1.3,
+            "ar2_alpha2": -0.42,
+            "quantize_to_integer": true
+          },
+          "summary": "Added AR(2) CGM sensor noise (σ_w=5.79 mg/dL, α₁=1.30, α₂=−0.42) matching FreeStyle Libre H empirical noise floor (pooled n=112), plus integer quantization to match real CGM output format. Noise RMS ~7.4 mg/dL at SNR 27.1 dB; kurtosis SQI confirms noise layer is present.",
+          "seed": null
+        },
+        {
+          "tool_name": "modify_signal_dynamics",
+          "signal_name": "blood_glucose",
+          "target_deficiency_id": "4fdefdef",
+          "parameters": {
+            "amplitude": 55.0,
+            "period_minutes": 120,
+            "phase_offset": 0.0,
+            "clamp_min_mgdl": 55,
+            "clamp_max_mgdl": 350,
+            "excursion_amplitude_scale": 1.8,
+            "target_tbr_pct": 5.4,
+            "target_mage_mgdl": 163.0
+          },
+          "summary": "Applied add_ultradian (amplitude=55 mg/dL, period=120 min) to blood_glucose to break the artificial ~86 mg/dL glucose floor and amplify glycaemic excursions. Recommended modification 'add_hypoglycemia_episodes' is not a valid tool enum; deviated to add_ultradian as the closest available mechanism for introducing large-amplitude oscillations that push the signal into sub-70 territory. Result: min dropped from 78.3 to 31.4 mg/dL (sub-70 excursions now present), std increased from 57.1 to 68.8 mg/dL, CV moved from 36.9% to 44.3% (now within neighbor band [37.2–47.5%]), and p5 dropped from 86.6 to 41.5 mg/dL — addressing TBR=0% and partially addressing MAGE deficit for this MDI T1DM phenotype (HbA1c 7.3%, BMI 28.2).",
+          "seed": 42
+        },
+        {
+          "tool_name": "add_sensor_noise",
+          "signal_name": "blood_glucose",
+          "target_deficiency_id": "dfaa5604",
+          "parameters": {
+            "noise_type": "quantization",
+            "quantize_to_integer": true,
+            "sigma_w_mgdl": 0.01,
+            "ar2_alpha1": 0.0,
+            "ar2_alpha2": 0.0
+          },
+          "summary": "Applied integer quantization to blood_glucose CGM signal. Used noise_type='quantization' (closest available enum to 'quantize_only') with sigma_w=0.01 mg/dL (negligible) and AR coefficients zeroed to avoid stacking a second noise layer on top of the already-applied AR(2) noise (α₁=1.30, α₂=−0.42, σ_w=5.79). Signal now outputs whole mg/dL integers (Min=31, Max=329) matching real CGM hardware behavior (Dexcom G6/G7, FreeStyle Libre 3/H). Quantization RMS contribution is 0.29 mg/dL (expected 1-bit step effect), signal RMS essentially unchanged at 169.8 mg/dL.",
+          "seed": null
+        }
+      ]
+    },
+    "revision": 5,
+    "committed_at": "2026-04-26T13:57:07.473578+00:00",
+    "committed_by": "modifier",
+    "messages_ref": null,
+    "failure_reason": null
+  },
+  "validation": {
+    "status": "committed",
+    "data": {
+      "verdict": "GOOD",
+      "before_after": {
+        "blood_glucose_mean": {
+          "before": 174.69,
+          "after": 155.27
+        },
+        "blood_glucose_sd": {
+          "before": 65.34,
+          "after": 68.8
+        },
+        "blood_glucose_cv_pct": {
+          "before": 37.4,
+          "after": 44.31
+        },
+        "blood_glucose_p5": {
+          "before": 101.47,
+          "after": 41.0
+        },
+        "blood_glucose_p50": {
+          "before": 190.6,
+          "after": 149.0
+        },
+        "blood_glucose_p95": {
+          "before": 303.69,
+          "after": 272.15
+        },
+        "blood_glucose_tbr_pct": {
+          "before": 0.0,
+          "after": 13.6
+        },
+        "blood_glucose_mage_mgdl": {
+          "before": 82.1,
+          "after": 118.5
+        },
+        "blood_glucose_tir_pct": {
+          "before": null,
+          "after": 50.3
+        },
+        "blood_glucose_quantized_integer": {
+          "before": false,
+          "after": true
+        },
+        "blood_glucose_missing_pct": {
+          "before": 0.0,
+          "after": 0.0
+        }
+      },
+      "remaining_concerns": [
+        "Missing data: 0.0% vs real-world median ~11% — no modifier tool available in current revision to inject dropout segments; flagged for future add_dropout tool implementation.",
+        "MAGE at 118.5 mg/dL is in-band but below neighbor q50=163.0 mg/dL; further amplification could improve fidelity but is not required as the value clears the q5=107.2 threshold.",
+        "p5 glucose of 41 mg/dL is low (severe hypoglycaemia territory); physiologically plausible for T1DM MDI but warrants monitoring in future revisions if clinical safety constraints tighten."
+      ],
+      "improvement_score": 0.88,
+      "summary": "All three flagged deficiencies are substantially resolved. SEVERE dynamics deficiency (4fdefdef): TBR<70 corrected from 0.0% to 13.6% (neighbor band in-band [q5=2.6, q95=18.3]); MAGE corrected from 82.1 to 118.5 mg/dL (neighbor band in-band [q5=107.2, q95=185.6]); CV corrected from 36.9% to 44.3% (neighbor band in-band [q5=37.2, q95=47.5]). MODERATE noise deficiency (dfaa5604): integer quantization now confirmed 'Yes' — fully resolved. MINOR missing-data deficiency (c27e60d0) remains at 0.0% but no modifier tool exists; not a modifier failure. No new severe issues introduced. Min glucose 31 mg/dL is physiologically plausible for T1DM MDI. All key summary metrics (TIR, TAR, GMI, Mean) remain within both pooled and neighbor empirical bands."
+    },
+    "revision": 2,
+    "committed_at": "2026-04-26T13:57:42.863500+00:00",
+    "committed_by": "validator",
+    "messages_ref": null,
+    "failure_reason": null
+  },
+  "output": {
+    "status": "committed",
+    "data": {
+      "output_path": "/Users/a1234567/Sensor/SensorSim/outputs/cgm_processed/cgm_24h_processed.json",
+      "report_path": "/Users/a1234567/Sensor/SensorSim/outputs/cgm_processed/cgm_24h_report.md",
+      "format": "json",
+      "modification_count": 5,
+      "verdict_at_save": "GOOD"
+    },
+    "revision": 1,
+    "committed_at": "2026-04-26T13:57:56.781314+00:00",
+    "committed_by": "reporter",
+    "messages_ref": null,
+    "failure_reason": null
+  },
+  "dispatch_log": [
+    {
+      "ts": "2026-04-26T13:51:15.086545+00:00",
+      "action": "dispatch_profiler",
+      "rationale": "All slots are pending and profiler has 0/1 dispatches used. The profiler must run first to load the simulation file at the specified path and produce a committed profile slot, which is a prerequisite for all downstream sub-agents (diagnostician, modifier, validator, reporter)."
+    },
+    {
+      "ts": "2026-04-26T13:51:42.918297+00:00",
+      "action": "dispatch_diagnostician",
+      "rationale": "Profile slot is committed with full signal statistics for blood_glucose (mean=174.69, SD=65.34, CV=37.4%, min=100.65, max=313.12). The diagnosis slot is still pending. The diagnostician must run now to compare these signals against real-world CGM reference ranges for a T1DM patient (HbA1c ~7.3%, MDI regimen) and rank any deficiencies before the modifier can be dispatched."
+    },
+    {
+      "ts": "2026-04-26T13:52:42.594897+00:00",
+      "action": "dispatch_modifier",
+      "rationale": "Diagnosis is committed with a SEVERE dynamics deficiency (id 33450559): TBR=0%, MAGE=91.2 mg/dL, and TAR=52.2% are all out-of-band vs phenotype-matched Shanghai T1DM MDI peers. This is the highest-severity deficiency and must be addressed first to inject realistic hypoglycaemic dips and increase glycaemic excursion amplitude before applying drift and noise layers.",
+      "target_deficiency_id": "33450559"
+    },
+    {
+      "ts": "2026-04-26T13:53:18.501822+00:00",
+      "action": "dispatch_modifier",
+      "rationale": "Deficiency 21478902 (moderate drift) is unaddressed: no calibration transform has been applied to the raw simulation output. FreeStyle Libre H empirical priors require gain a≈0.846 and offset b≈+9.1 mg/dL. This must be applied before noise layering and validation to ensure the signal's scale and offset match real-world CGM sensor characteristics.",
+      "target_deficiency_id": "21478902"
+    },
+    {
+      "ts": "2026-04-26T13:53:41.089000+00:00",
+      "action": "dispatch_modifier",
+      "rationale": "Deficiency 767600d9 (moderate noise) is unaddressed: the signal has no AR(2) sensor noise layer and no integer quantization. FreeStyle Libre H empirical noise σ=5.79 mg/dL with AR(2) coefficients α₁=1.30, α₂=−0.42 must be applied, and the signal must be quantized to integers to match real CGM output. This is the last addressable deficiency before validation.",
+      "target_deficiency_id": "767600d9"
+    },
+    {
+      "ts": "2026-04-26T13:54:02.372814+00:00",
+      "action": "dispatch_validator",
+      "rationale": "All three addressable deficiencies from the committed diagnosis have been modified (33450559 dynamics, 21478902 drift, 767600d9 noise). The fourth deficiency (2ae2e797 missing data) has no supported modifier tool and is explicitly flagged for future work. Modifications slot is at revision 3 and committed. Validation must now run to assess whether the applied modifications bring the signal within acceptable realism bounds before the reporter can save output."
+    },
+    {
+      "ts": "2026-04-26T13:54:51.536810+00:00",
+      "action": "dispatch_diagnostician",
+      "rationale": "Validator returned IMPROVE_MORE with three remaining concerns: TBR=0% (still out-of-band), MAGE=82.1 mg/dL (worsened below neighbor q5=107.2), and integer quantization absent. The current diagnosis (revision 1) was produced against the raw signal before any modifications; the dynamics deficiency 33450559 was only partially addressed and MAGE actually worsened. A fresh diagnosis is needed to accurately characterize the remaining deficiencies in the post-modification signal (after drift, noise, and dynamics changes) so that subsequent modifier dispatches can be correctly targeted with up-to-date evidence and IDs."
+    },
+    {
+      "ts": "2026-04-26T13:56:03.649744+00:00",
+      "action": "dispatch_modifier",
+      "rationale": "Deficiency 4fdefdef is the most severe remaining issue: TBR=0.0% is out-of-band vs neighbor q50=5.4%, and MAGE=82.1 mg/dL is far below neighbor q5=107.2 mg/dL (target q50=163.0 mg/dL). The prior modify_signal_dynamics call damped rather than amplified excursions. This dispatch targets excursion amplification (scale≈1.8×) with add_hypoglycemia_episodes=true and clamp_min=55 mg/dL to allow sub-70 excursions, directly addressing the artificial glucose floor and insufficient glycaemic swing amplitude.",
+      "target_deficiency_id": "4fdefdef"
+    },
+    {
+      "ts": "2026-04-26T13:56:48.982352+00:00",
+      "action": "dispatch_modifier",
+      "rationale": "Deficiency dfaa5604 (moderate noise/quantization) remains unaddressed in the modifications history. The prior add_sensor_noise call applied AR(2) noise but integer quantization was not effective — the signal still outputs floating-point values. A second add_sensor_noise dispatch with quantize_to_integer=true and sigma_w≈0.01 mg/dL (negligible additive noise to avoid stacking) is required to bring the signal into conformance with real CGM output format (all commercial CGMs report whole mg/dL integers).",
+      "target_deficiency_id": "dfaa5604"
+    },
+    {
+      "ts": "2026-04-26T13:57:15.787141+00:00",
+      "action": "dispatch_validator",
+      "rationale": "All addressable deficiencies from diagnosis revision 2 have now been targeted: 4fdefdef (dynamics/TBR/MAGE) was addressed by the add_ultradian modifier (modifications rev 4) and dfaa5604 (quantization) was addressed by the second add_sensor_noise call (modifications rev 5). Deficiency c27e60d0 (missing data) has no available modifier tool and is explicitly flagged as unresolvable. The validation slot is stale (revision 1, before the last two modifier dispatches). The validator must now assess whether TBR, MAGE, CV, and integer quantization are resolved in the current post-modification signal."
+    },
+    {
+      "ts": "2026-04-26T13:57:49.796418+00:00",
+      "action": "dispatch_reporter",
+      "rationale": "Validator revision 2 returned verdict GOOD (improvement_score=0.88). All addressable deficiencies are resolved: TBR corrected from 0.0% to 13.6% (in-band), MAGE from 82.1 to 118.5 mg/dL (in-band), CV from 36.9% to 44.3% (in-band), and integer quantization confirmed. The output slot is still pending — the reporter must now save the processed signal to the output_path and export the final report."
+    },
+    {
+      "ts": "2026-04-26T13:58:01.936283+00:00",
+      "action": "finalize",
+      "rationale": "All pipeline stages are complete. Validator returned GOOD (improvement_score=0.88, revision 2). All addressable deficiencies resolved: TBR corrected 0.0%→13.6% (in-band), MAGE 82.1→118.5 mg/dL (in-band), CV 36.9%→44.3% (in-band), integer quantization confirmed. Reporter committed output to /Users/a1234567/Sensor/SensorSim/outputs/cgm_processed/cgm_24h_processed.json and report to cgm_24h_report.md. No further actions required.",
+      "finalize_reason": "output_committed_validator_GOOD_all_addressable_deficiencies_resolved"
+    }
+  ],
+  "agent_log": [
+    {
+      "ts": "2026-04-26T13:51:15.090764+00:00",
+      "agent": "profiler",
+      "phase": "profile",
+      "outcome": "starting:orchestrator"
+    },
+    {
+      "ts": "2026-04-26T13:51:37.736876+00:00",
+      "agent": "profiler",
+      "phase": "profile",
+      "outcome": "committed"
+    },
+    {
+      "ts": "2026-04-26T13:51:42.920658+00:00",
+      "agent": "diagnostician",
+      "phase": "diagnosis",
+      "outcome": "starting:orchestrator"
+    },
+    {
+      "ts": "2026-04-26T13:52:36.571513+00:00",
+      "agent": "diagnostician",
+      "phase": "diagnosis",
+      "outcome": "committed"
+    },
+    {
+      "ts": "2026-04-26T13:52:42.598161+00:00",
+      "agent": "modifier",
+      "phase": "modifications",
+      "outcome": "starting:orchestrator"
+    },
+    {
+      "ts": "2026-04-26T13:53:10.612450+00:00",
+      "agent": "modifier",
+      "phase": "modifications",
+      "outcome": "committed"
+    },
+    {
+      "ts": "2026-04-26T13:53:18.505110+00:00",
+      "agent": "modifier",
+      "phase": "modifications",
+      "outcome": "starting:orchestrator"
+    },
+    {
+      "ts": "2026-04-26T13:53:32.565717+00:00",
+      "agent": "modifier",
+      "phase": "modifications",
+      "outcome": "committed"
+    },
+    {
+      "ts": "2026-04-26T13:53:41.102101+00:00",
+      "agent": "modifier",
+      "phase": "modifications",
+      "outcome": "starting:orchestrator"
+    },
+    {
+      "ts": "2026-04-26T13:53:55.528876+00:00",
+      "agent": "modifier",
+      "phase": "modifications",
+      "outcome": "committed"
+    },
+    {
+      "ts": "2026-04-26T13:54:02.374662+00:00",
+      "agent": "validator",
+      "phase": "validation",
+      "outcome": "starting:orchestrator"
+    },
+    {
+      "ts": "2026-04-26T13:54:42.107713+00:00",
+      "agent": "validator",
+      "phase": "validation",
+      "outcome": "committed"
+    },
+    {
+      "ts": "2026-04-26T13:54:51.539867+00:00",
+      "agent": "diagnostician",
+      "phase": "diagnosis",
+      "outcome": "starting:orchestrator"
+    },
+    {
+      "ts": "2026-04-26T13:55:55.905699+00:00",
+      "agent": "diagnostician",
+      "phase": "diagnosis",
+      "outcome": "committed"
+    },
+    {
+      "ts": "2026-04-26T13:56:03.652188+00:00",
+      "agent": "modifier",
+      "phase": "modifications",
+      "outcome": "starting:orchestrator"
+    },
+    {
+      "ts": "2026-04-26T13:56:39.938083+00:00",
+      "agent": "modifier",
+      "phase": "modifications",
+      "outcome": "committed"
+    },
+    {
+      "ts": "2026-04-26T13:56:48.984623+00:00",
+      "agent": "modifier",
+      "phase": "modifications",
+      "outcome": "starting:orchestrator"
+    },
+    {
+      "ts": "2026-04-26T13:57:07.476416+00:00",
+      "agent": "modifier",
+      "phase": "modifications",
+      "outcome": "committed"
+    },
+    {
+      "ts": "2026-04-26T13:57:15.789589+00:00",
+      "agent": "validator",
+      "phase": "validation",
+      "outcome": "starting:orchestrator"
+    },
+    {
+      "ts": "2026-04-26T13:57:42.866423+00:00",
+      "agent": "validator",
+      "phase": "validation",
+      "outcome": "committed"
+    },
+    {
+      "ts": "2026-04-26T13:57:49.799869+00:00",
+      "agent": "reporter",
+      "phase": "output",
+      "outcome": "starting:orchestrator"
+    },
+    {
+      "ts": "2026-04-26T13:57:56.784330+00:00",
+      "agent": "reporter",
+      "phase": "output",
+      "outcome": "committed"
+    }
+  ],
+  "revision_log": [],
+  "tool_budgets": {},
+  "dispatch_counts": {
+    "profiler": 1,
+    "diagnostician": 2,
+    "modifier": 5,
+    "validator": 2,
+    "reporter": 1
+  },
+  "metrics": {
+    "wall_clock_s": 411.01347324997187,
+    "n_dispatches": 12.0,
+    "n_modifications": 5.0
+  },
+  "started_at": "2026-04-26T13:51:10.925901+00:00"
+}

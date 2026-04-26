@@ -228,7 +228,7 @@ async def run_pipeline() -> int:
     user_query = (
         "Please simulate a realistic 24-hour CGM trace for Patient A from the Shanghai "
         "T1DM dataset (subject 1007). Before choosing parameters, inspect "
-        "`/u/siruili3ucla/SensorSim/engines/mgipsim/PARAMETERS.json` and pick the "
+        "`/Users/a1234567/Sensor/SensorSim/engines/mgipsim/PARAMETERS.json` and pick the "
         "combination that best reproduces this patient's physiology and daily routine.\n\n"
         "Patient A is an adult with Type 1 diabetes, body weight roughly 60-80 kg and "
         "normal renal function. She manages her glucose with multiple daily subcutaneous "

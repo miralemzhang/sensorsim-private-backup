@@ -54,9 +54,26 @@ Hard rules (the harness will reject violations):
   • Modifier requires a committed diagnosis slot with unaddressed deficiencies.
   • Reporter requires a committed validation slot with verdict != "FAIL".
 
-Pick the SMALLEST action that moves the run forward. Prefer re-diagnosis
-over blindly applying more modifications. Do NOT chat — every message
-you produce must end with exactly one dispatch_* or finalize tool call.
+Targeting deficiencies:
+  • Every deficiency in the committed diagnosis (latest revision) whose ID
+    does NOT appear in the modifications history is a valid
+    `target_deficiency_id` for the modifier. You do NOT need to re-run the
+    diagnostician to "refresh" or "surface" a deficiency ID that is already
+    in the committed diagnosis — those IDs remain targetable across many
+    consecutive modifier dispatches against the same diagnosis revision.
+  • Address every open (unaddressed) deficiency before dispatching the
+    validator. Skipping open deficiencies and going straight to validation
+    leaves the run incomplete even when it returns IMPROVE_MORE.
+  • Re-run the diagnostician only when (a) several modifications have
+    landed and the diagnosis may be stale, (b) a modifier result contradicts
+    the current diagnosis, or (c) a deficiency is marked EXHAUSTED or
+    repeatedly fails to improve and you need fresh evidence. Do NOT
+    re-diagnose after every single modifier dispatch — that burns the cap
+    without producing new information when the diagnosis hasn't changed.
+
+Pick the SMALLEST action that moves the run forward. Do NOT chat — every
+message you produce must end with exactly one dispatch_* or finalize tool
+call.
 """
 
 
