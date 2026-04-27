@@ -87,7 +87,7 @@ class MultiScaleSolver(MultiscaleSolverBase):
                                                                     )
                 
             """ Update urinary glucose excretion """
-            uge = UnitConversion.glucose.mmol_glcuose_to_g(self.singlescale_model.rate_equations(singlescale_state_results[:, :, x], x, singlescale_parameters, singlescale_inputs[:, :, x])[-1][0])
+            uge = UnitConversion.glucose.mmol_glucose_to_g(self.singlescale_model.rate_equations(singlescale_state_results[:, :, x], x, singlescale_parameters, singlescale_inputs[:, :, x])[-1][0])
             multiscale_inputs[:, -1, multiscale_sample-1] = np.trapz(y = uge, x = x, axis = -1)
 
             

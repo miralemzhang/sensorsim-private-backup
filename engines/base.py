@@ -162,6 +162,11 @@ class BaseEngine(ABC):
             elif "default" in spec and spec["default"] is not None:
                 validated[key] = spec["default"]
             elif spec.get("priority") == "always_set":
+                # `ignored_when` overrides `always_set`: when the gate condition
+                # is satisfied (e.g. preset-patient path setting patient_names),
+                # the sampler legitimately omits this param and it is not required.
+                if self._ignored_when_satisfied(spec, params):
+                    continue
                 raise ValueError(
                     f"Required parameter '{key}' missing. "
                     f"Description: {spec['description']}"
@@ -173,6 +178,39 @@ class BaseEngine(ABC):
             warnings.warn(f"Unknown parameters for {self.name}: {unknown}")
 
         return validated
+
+    @staticmethod
+    def _ignored_when_satisfied(spec: dict[str, Any], params: dict[str, Any]) -> bool:
+        """Return True if any `ignored_when` gate on `spec` is satisfied.
+
+        Sentinel handling matches the schema convention used in PARAMETERS.json
+        and the dependency-graph builder in agents/simulator/sampling/constraints.py:
+
+            "not_null"  -> gate value is meaningfully set (not None / not empty list/str/dict)
+            "null"      -> gate value is unset (None or empty list/str/dict)
+            other       -> literal equality
+
+        Multiple keys in `ignored_when` are OR'd: any one satisfied → param is ignored.
+        """
+        iw = spec.get("ignored_when") or {}
+        for gate_key, sentinel in iw.items():
+            gate_val = params.get(gate_key)
+            if sentinel == "not_null":
+                is_set = gate_val is not None and not (
+                    isinstance(gate_val, (list, tuple, dict, str)) and len(gate_val) == 0
+                )
+                if is_set:
+                    return True
+            elif sentinel == "null":
+                is_unset = gate_val is None or (
+                    isinstance(gate_val, (list, tuple, dict, str)) and len(gate_val) == 0
+                )
+                if is_unset:
+                    return True
+            else:
+                if gate_val == sentinel:
+                    return True
+        return False
 
     @staticmethod
     def _coerce_bool(value):

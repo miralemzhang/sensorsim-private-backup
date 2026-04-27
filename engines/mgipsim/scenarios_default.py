@@ -87,7 +87,6 @@ scenario["patient"]['number_of_subjects'] = 20
 
 scenario["patient"]["demographic_info"] = {}
 scenario["patient"]["demographic_info"]["renal_function_category"] = 1
-scenario["patient"]["demographic_info"]["body_weight_range"] = [60, 80]
 
 scenario["patient"]["model"] = {}
 scenario["patient"]["model"]["name"] = "T1DM.ExtHovorka"

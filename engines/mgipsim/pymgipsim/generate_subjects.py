@@ -53,7 +53,12 @@ def generate_virtual_subjects_main(scenario_instance: scenario, args: argparse.N
     if not args.no_print:
         print(f">>>>> Generating Virtual Cohort")
 
-    results_folder_path = get_most_recent_folder_in_directory(results_path)
+    # Prefer the caller-supplied path; fall back to the mtime-based lookup only
+    # when no path is provided. The original unconditional override broke
+    # isolation under concurrent invocations (two threads racing on
+    # SimulationResults/ would each see the OTHER's folder as "most recent").
+    if not results_folder_path:
+        results_folder_path = get_most_recent_folder_in_directory(results_path)
 
     scenario_instance.patient.model.name = args.model_name
     scenario_instance.patient.files = args.patient_names

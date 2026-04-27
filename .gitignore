@@ -30,6 +30,7 @@ simulated_result/
 
 # Agent runtime state (per-run sessions, generated param history, post-processor memory)
 agents/*/workspace/sessions/
+agents/*/workspace/runs/
 agents/simulator/workspace/param_history/
 agents/post_processor/workspace/memory/
 

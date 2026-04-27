@@ -185,6 +185,7 @@ def _build_action(action_dict: dict):
     from .pulse_conditions_actions import (
         HemorrhageCompartment, HemorrhageType, HeartRhythm,
         Side, BrainInjuryType,
+        SubstanceAdminRoute, IntubationType, PneumothoraxType,
     )
     _ENUM_FIELDS = {
         "compartment": HemorrhageCompartment,
@@ -192,6 +193,9 @@ def _build_action(action_dict: dict):
         "rhythm": HeartRhythm,
         "side": Side,
         "injury_type": BrainInjuryType,
+        "admin_route": SubstanceAdminRoute,
+        "intubation_type": IntubationType,
+        "pneumothorax_type": PneumothoraxType,
     }
     for field, enum_cls in _ENUM_FIELDS.items():
         if field in kwargs and isinstance(kwargs[field], str):
