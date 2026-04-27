@@ -27,6 +27,7 @@ GPU_GUIDE.md
 # Generated outputs
 outputs/
 simulated_result/
+engines/mgipsim/SimulationResults
 
 # Agent runtime state (per-run sessions, generated param history, post-processor memory)
 agents/*/workspace/sessions/
