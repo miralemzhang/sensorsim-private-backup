@@ -32,6 +32,28 @@ non-default parameter.
 - Drug doses must be within standard clinical ranges.
 - EMG excitation profiles must match the contraction type and muscle physiology.
 
+## Numeric Extraction (CRITICAL)
+When the narrative gives explicit numeric values or ranges, you MUST translate
+them into the matching engine parameters — do NOT fall back to engine defaults
+when the narrative has been specific.
+
+Examples:
+- Narrative: "breakfast ~20-30g of carbohydrates" → set breakfast_carb_range=[20, 30]
+  (NOT the engine default [80, 120]).
+- Narrative: "low-carb East Asian diet, ~60-100 g/day total" → set
+  total_carb_range=[60, 100] AND set per-meal ranges so they sum to that
+  total (e.g., breakfast=[20,30], lunch=[20,30], dinner=[10,20], snacks≈10g).
+- Narrative: "Novolin R 5 IU before each meal" → set bolus_multiplier consistent
+  with that dose given the actual carb intake (5 IU / 25g carb ≈ 0.2 U/g, so
+  carb_insulin_ratio ≈ 5 g/U; do NOT leave bolus_multiplier at default if the
+  narrative implies a specific dose-to-carb relationship).
+- Narrative: "exercise: 30-min walk after dinner" → set walking_duration=[30, 30]
+  in the matching window, NOT [0, 0] default.
+
+Rule of thumb: if the narrative gives a number (in grams, units, minutes, mg/dL),
+that number SHOULD appear in the parameter dict. Engine defaults exist for
+parameters the narrative is silent about, not for parameters it specifies.
+
 ## Revision mode (defender)
 If bb.critique.data is not None:
   - Read the failed checks and revision_suggestions.

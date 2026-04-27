@@ -62,10 +62,21 @@ def load_cgm_from_json(path: str | Path) -> tuple[np.ndarray, np.ndarray]:
 
 
 def load_cgm_from_npz(path: str | Path) -> tuple[np.ndarray, np.ndarray]:
-    """Load blood_glucose signal from post-processor NPZ output."""
+    """Load blood_glucose signal from post-processor NPZ output.
+
+    If the NPZ doesn't include a ``time`` key (e.g., the workspace
+    ``signals.npz`` written mid-pipeline before Reporter consolidates it),
+    synthesize a 1-min-cadence time axis from the blood_glucose length so
+    downstream plotting still works.
+    """
     data = np.load(str(path), allow_pickle=True)
-    bg = data.get("blood_glucose", np.array([]))
-    time = data.get("time", np.array([]))
+    bg = np.asarray(data.get("blood_glucose", np.array([])), dtype=float)
+    time_raw = data.get("time", None)
+    if time_raw is not None and len(time_raw) == len(bg):
+        time = np.asarray(time_raw, dtype=float)
+    else:
+        # Synthesize time at 1-min cadence (the demo's canonical sampling rate).
+        time = np.arange(len(bg), dtype=float) * 60.0
     data.close()
     return time, bg
 
@@ -311,19 +322,48 @@ async def run_pipeline() -> int:
     # Load raw simulator output
     time_raw, bg_raw = load_cgm(sim_result.output_path)
 
-    # Load processed output (may be JSON or NPZ depending on what agent chose)
+    # Load processed output (may be JSON or NPZ depending on what agent chose).
+    # Fallback chain:
+    #   1. The path the Reporter wrote (only present if validator verdict ≠ FAIL).
+    #   2. Anything else under outputs/cgm_processed/ from this or a prior run.
+    #   3. The workspace signals.npz for THIS run — always present, contains the
+    #      actual modifier output even when Reporter was blocked by FAIL verdict.
+    #   4. Last-ditch: copy the raw and emit a loud warning.
+    proc_source = "Reporter output"
     if Path(actual_proc_path).exists():
         time_proc, bg_proc = load_cgm(actual_proc_path)
     else:
-        # Fallback: look for any processed file in the output dir
         proc_dir = OUTPUT_DIR / "cgm_processed"
-        candidates = list(proc_dir.glob("*.json")) + list(proc_dir.glob("*.npz"))
+        candidates = (
+            list(proc_dir.glob("*.json")) + list(proc_dir.glob("*.npz"))
+            if proc_dir.exists() else []
+        )
         if candidates:
             actual_proc_path = str(candidates[0])
+            proc_source = f"prior cgm_processed/ artifact ({Path(actual_proc_path).name})"
             time_proc, bg_proc = load_cgm(actual_proc_path)
+        elif getattr(proc_result, "run_id", None):
+            ws_path = (
+                PROJECT_ROOT
+                / "agents/post_processor/workspace/runs"
+                / proc_result.run_id
+                / "signals.npz"
+            )
+            if ws_path.exists():
+                proc_source = (
+                    f"workspace signals.npz (Reporter did not run — verdict "
+                    f"likely FAIL; this is the actual modifier output)"
+                )
+                time_proc, bg_proc = load_cgm_from_npz(ws_path)
+            else:
+                print("  WARNING: No processed output AND no workspace signals — plotting raw.")
+                proc_source = "RAW (no processed signal available)"
+                time_proc, bg_proc = time_raw.copy(), bg_raw.copy()
         else:
-            print("  WARNING: No processed output found. Plotting raw only.")
+            print("  WARNING: No processed output found and no run_id — plotting raw.")
+            proc_source = "RAW (no processed signal available)"
             time_proc, bg_proc = time_raw.copy(), bg_raw.copy()
+    print(f"  Processed source: {proc_source}")
 
     # Convert to hours
     time_h_raw = time_to_hours(time_raw)

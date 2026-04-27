@@ -23,6 +23,69 @@ from agents.post_processor.agent.tools.base import Tool
 # Bug history: before this gate, the LLM was free to call e.g. ``add_hrv`` on a
 # blood_glucose trace, which interpreted glucose values as bpm and stacked
 # unphysical noise (mean_hr² scaling factor → ~14000× the intended amplitude).
+# Hard physiological bounds enforced after every modifier tool call. Tool
+# stacking (e.g., AR(2) noise on top of a near-floor glucose, calibration
+# drift composed twice) can drive values into impossible regions; the clamp
+# below makes that physically impossible regardless of LLM choices.
+# Tuple is (min, max, max_change_per_minute) — the third value is used by
+# physiological_warnings() to flag impossibly fast signals (not auto-fixed).
+_PHYSIOLOGICAL_BOUNDS: dict[str, tuple[float, float, float]] = {
+    "cgm":            (35.0, 400.0, 15.0),  # mg/dL; meals can drive ~5-15 mg/dL/min
+    "heart_rate":     (30.0, 220.0, 10.0),  # bpm
+    "blood_pressure": (40.0, 260.0, 20.0),  # mmHg
+    "spo2":           (70.0, 100.0,  5.0),  # %
+    "respiration":    ( 4.0,  60.0,  5.0),  # breaths/min
+    "temperature":    (32.0,  42.0,  0.5),  # °C
+}
+
+
+def _physiologically_clip(arr: np.ndarray, signal_type: str) -> np.ndarray:
+    """Hard-clip an array to the physiological bounds for *signal_type*.
+
+    Preserves NaN. Returns the input unchanged if no bounds are configured
+    for this signal_type. Applied at the end of every modifier tool to
+    prevent stacked transformations from producing impossible values.
+    """
+    bounds = _PHYSIOLOGICAL_BOUNDS.get(signal_type)
+    if bounds is None:
+        return arr
+    lo, hi, _ = bounds
+    out = arr.astype(float, copy=True)
+    finite = np.isfinite(out)
+    out[finite] = np.clip(out[finite], lo, hi)
+    return out
+
+
+def physiological_warnings(arr: np.ndarray, signal_type: str, fs: float) -> list[str]:
+    """Soft warnings about implausible signal behavior (not auto-fixed)."""
+    bounds = _PHYSIOLOGICAL_BOUNDS.get(signal_type)
+    if bounds is None or not (fs and fs > 0):
+        return []
+    lo, hi, max_dx_per_min = bounds
+    out: list[str] = []
+    finite = arr[np.isfinite(arr)]
+    if finite.size == 0:
+        return out
+    if finite.max() >= hi - 1e-6:
+        out.append(f"signal hit ceiling {hi} (clipped) — modification may have over-driven values")
+    if finite.min() <= lo + 1e-6:
+        out.append(f"signal hit floor {lo} (clipped) — modification may have over-driven values")
+    # Rate of change check: convert max_dx_per_min into a per-sample threshold
+    samples_per_min = fs * 60.0
+    if samples_per_min > 0:
+        max_dx_per_sample = max_dx_per_min / samples_per_min
+        d1 = np.abs(np.diff(arr))
+        d1_finite = d1[np.isfinite(d1)]
+        if d1_finite.size > 0:
+            roc_violations = int(np.sum(d1_finite > max_dx_per_sample))
+            if roc_violations > 0:
+                out.append(
+                    f"{roc_violations} sample(s) exceed physiological max rate "
+                    f"{max_dx_per_min} {signal_type}-units/min — possible artifact"
+                )
+    return out
+
+
 _DYNAMICS_ALLOWED_TYPES: dict[str, set[str] | None] = {
     "add_hrv":                       {"heart_rate"},
     "add_brv":                       {"respiration"},
@@ -163,6 +226,7 @@ class AddSensorNoiseTool(Tool):
             return f"Error: Unknown noise type '{noise_type}'"
 
         modified = func(arr, snr_db, rng, fs, params)
+        modified = _physiologically_clip(modified, classify_signal(signal_name))
         self._store["signals"][signal_name] = modified
 
         new_rms = np.sqrt(np.mean(modified ** 2))
@@ -394,6 +458,7 @@ class AddSignalDriftTool(Tool):
 
         original_mean = arr.mean()
         modified = func(arr, fs, rng, params, self._store)
+        modified = _physiologically_clip(modified, classify_signal(signal_name))
         self._store["signals"][signal_name] = modified
 
         summary = f"Added {drift_type} to '{signal_name}'"
@@ -568,6 +633,7 @@ class AddMotionArtifactTool(Tool):
             return f"Error: Unknown artifact type '{artifact_type}'"
 
         modified = func(arr, fs, rng, severity, frequency, self._store)
+        modified = _physiologically_clip(modified, classify_signal(signal_name))
         self._store["signals"][signal_name] = modified
 
         summary = f"Added {artifact_type} (severity={severity:.1f}) to '{signal_name}'"
@@ -829,6 +895,7 @@ class ModifySignalDynamicsTool(Tool):
 
         original_std = arr.std()
         modified = func(arr, fs, rng, params, self._store)
+        modified = _physiologically_clip(modified, classify_signal(signal_name))
         self._store["signals"][signal_name] = modified
 
         summary = f"Applied {modification} to '{signal_name}'"

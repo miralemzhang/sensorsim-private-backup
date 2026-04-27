@@ -101,6 +101,20 @@ class GenerateParamsTool(Tool):
         except Exception as e:
             return f"Error validating params for '{engine_name}': {e}"
 
+        # Narrative-vs-params consistency check (mgipsim only). Catches the
+        # common failure mode where the LLM writes a low-carb narrative but
+        # leaves engine carb_range defaults unchanged. The check needs the
+        # narrative text from generate_narrative which lands at
+        # self._sim_data["narrative"].
+        if engine_name == "mgipsim":
+            from agents.simulator.agent.tools.commit_params import (
+                _carb_consistency_error,
+            )
+            narrative_text = self._sim_data.get("narrative", "") or ""
+            err = _carb_consistency_error(validated, narrative_text)
+            if err:
+                return f"Validation error: {err}\n\nPlease fix the params and call generate_params again."
+
         # Store in shared data
         self._sim_data.setdefault("param_sets", []).append({
             "engine_name": engine_name,

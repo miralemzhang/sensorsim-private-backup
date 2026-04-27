@@ -71,6 +71,31 @@ Targeting deficiencies:
     re-diagnose after every single modifier dispatch — that burns the cap
     without producing new information when the diagnosis hasn't changed.
 
+STOP MODIFYING when ANY of these conditions holds — dispatch_validator
+(or dispatch_reporter / finalize) instead of dispatch_modifier:
+
+  • Diminishing returns: the last 2 modifier dispatches each addressed
+    a deficiency but the validator's most recent before_after shows the
+    targeted metric did not move toward its band median (or moved away
+    from it). Continuing to dispatch modifier in this state usually makes
+    the signal worse — better to validate, accept the partial result,
+    and finalize.
+  • Tool over-stacking: the same tool (e.g., add_sensor_noise with the
+    same noise_type) has been dispatched 2+ times for the same signal.
+    Modifier tools are ADDITIVE — each call STACKS its effect. A third
+    AR(2) call gives 3× the intended noise variance, not "more accurate
+    noise." If a single call didn't fix the deficiency, more calls
+    won't fix it either.
+  • Mostly in-band: ≥ 75% of the headline metrics from the latest
+    compare_reference output are within their cohort or neighbor band
+    [q5, q95]. The signal is realistic enough — finalize the partial
+    improvement instead of overshooting.
+  • Validator already reported FAIL after a recent modifier dispatch.
+    Do not dispatch more modifiers hoping to "rescue" the signal — the
+    pre-modifier checkpoint is the best state we have. Dispatch
+    validator one more time only if you genuinely changed something
+    structural; otherwise finalize.
+
 Pick the SMALLEST action that moves the run forward. Do NOT chat — every
 message you produce must end with exactly one dispatch_* or finalize tool
 call.
@@ -171,6 +196,7 @@ class OrchestratorAgent(SubAgentBase):
                 break
 
         self._save_tagged_turns(messages)
+        self._write_dispatch_log(messages)
 
     # Override _save_tagged_turns to use phase="routing" (no slot).
     def _save_tagged_turns(self, messages: list[dict]) -> None:

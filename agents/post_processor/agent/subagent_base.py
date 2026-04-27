@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 from abc import ABC, abstractmethod
 from datetime import datetime, timezone
 from typing import Any, ClassVar, TYPE_CHECKING
@@ -124,6 +125,7 @@ class SubAgentBase(ABC):
                 break
 
         self._save_tagged_turns(messages)
+        self._write_dispatch_log(messages)
 
         final = getattr(self._bb, self.slot)
         if final.revision == pre_revision and final.status != "failed":
@@ -143,6 +145,36 @@ class SubAgentBase(ABC):
             {"role": "system", "content": self.build_system_prompt()},
             {"role": "user", "content": self.build_user_prompt()},
         ]
+
+    def _write_dispatch_log(self, messages: list[dict]) -> None:
+        """Write this dispatch's messages to a per-run, per-agent JSONL file.
+
+        Each file at ``{run_dir}/logs/{agent}_NNN.jsonl`` contains the full
+        message history (system + user + assistant + tool calls) for one
+        dispatch. Easier to grep and tail than the global session log when
+        debugging a specific sub-agent's reasoning.
+        """
+        workspace = getattr(self._bb, "workspace_run_dir", None)
+        if not workspace:
+            return
+        try:
+            log_dir = os.path.join(str(workspace), "logs")
+            os.makedirs(log_dir, exist_ok=True)
+            existing = [f for f in os.listdir(log_dir) if f.startswith(f"{self.name}_")]
+            seq = len(existing) + 1
+            out_path = os.path.join(log_dir, f"{self.name}_{seq:03d}.jsonl")
+            with open(out_path, "w", encoding="utf-8") as f:
+                for msg in messages:
+                    try:
+                        line = json.dumps(msg, default=str, ensure_ascii=False)
+                    except Exception:
+                        line = json.dumps(
+                            json.loads(json.dumps(msg, default=str)),
+                            ensure_ascii=False,
+                        )
+                    f.write(line + "\n")
+        except Exception as exc:
+            logger.warning("Failed to write dispatch log for %s: %s", self.name, exc)
 
     def _save_tagged_turns(self, messages: list[dict]) -> None:
         """Append this dispatch's messages to the shared session, tagged."""

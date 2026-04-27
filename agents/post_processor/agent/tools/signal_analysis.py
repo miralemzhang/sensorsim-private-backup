@@ -16,6 +16,7 @@ from agents.post_processor.agent.slot_schemas import (
     CONTINUOUS_SIGNAL_TYPES,
 )
 from agents.post_processor.agent.tools.base import Tool
+from agents.post_processor.agent.tools.signal_modifier import physiological_warnings
 from agents.post_processor.skills.cgm_realism.metrics import mage as cgm_mage
 
 if TYPE_CHECKING:
@@ -911,6 +912,15 @@ class CompareReferenceTool(Tool):
         # raw dropout rate against the sampling grid.
         nan_pct = float((arr.size - n_finite) / arr.size * 100) if arr.size > 0 else 0.0
         lines.append(f"  Missing data: {nan_pct:.1f}% (real CGM dropout: median ~11%, Aberer 2024)")
+
+        # Physiological-bound warnings: signal hit floor/ceiling clamps or
+        # rate-of-change exceeds physiological maximum (~15 mg/dL/min for cgm).
+        fs_local = self._get_sampling_rate()
+        warnings = physiological_warnings(arr, "cgm", fs_local)
+        if warnings:
+            lines.append("  PHYSIOLOGICAL WARNINGS:")
+            for w in warnings:
+                lines.append(f"    ⚠ {w}")
 
         # Empirical priors — quantile bands from the matching real cohort
         priors = _load_cgm_priors()
