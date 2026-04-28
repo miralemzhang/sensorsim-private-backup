@@ -53,6 +53,8 @@ def run_sample(deps: AgentDeps, bb: BatchBlackboard, *, seed: int | None = None)
     # Engine-specific post-processing.
     if bb.engine_name == "neuromotion" and poses_durations_pool:
         _apply_poses_durations_pool(sampled, poses_durations_pool, seed=seed)
+    elif bb.engine_name == "pulse":
+        _enforce_pulse_bmi_band(sampled, schema, rng=random.Random(seed))
 
     # Run engine.validate_params to mark obvious junk as invalid up front.
     try:
@@ -176,6 +178,41 @@ def _sanitize_pulse_bank(bank: dict, schema) -> None:
                 param_name, len(kept), len(entries) - len(kept), dropped_samples,
             )
         bank[param_name] = kept
+
+
+def _enforce_pulse_bmi_band(
+    candidates: list[dict],
+    schema,
+    *,
+    rng: random.Random,
+) -> None:
+    """For ``use_custom_patient=True`` candidates, redraw ``weight_kg``
+    conditional on ``height_cm`` so BMI lands in [16, 30] ∩ schema range.
+
+    Pulse's adult patient validator hard-rejects BMI outside [16, 30].
+    Independent uniform sampling of (height, weight) over their schema ranges
+    leaves ~70% of pairs outside the band, wasting candidates. Joint
+    construction makes the band hit by construction. If the band intersects
+    weight_kg's schema range to an empty interval (extreme heights),
+    leave weight_kg untouched — the existing _validate_pulse_patient_bmi
+    safety net then flags the candidate as ``invalid``.
+    """
+    BMI_LO, BMI_HI = 16.0, 30.0
+    w_spec = schema.parameters.get("weight_kg")
+    w_lo_schema, w_hi_schema = (
+        w_spec.range if w_spec and w_spec.range else (40.0, 110.0)
+    )
+    for params in candidates:
+        if not params.get("use_custom_patient"):
+            continue
+        h = params.get("height_cm")
+        if not isinstance(h, (int, float)) or h <= 0:
+            continue
+        h_m2 = (h / 100.0) ** 2
+        w_lo = max(w_lo_schema, BMI_LO * h_m2)
+        w_hi = min(w_hi_schema, BMI_HI * h_m2)
+        if w_lo <= w_hi:
+            params["weight_kg"] = rng.uniform(w_lo, w_hi)
 
 
 def _validate_pulse_patient_bmi(params: dict) -> str | None:

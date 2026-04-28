@@ -18,6 +18,7 @@ from agents.post_processor.agent.tools.registry import ToolRegistry
 
 from agents.simulator.deps import AgentDeps
 from agents.simulator.sub_agents.base import CommitTool, SubAgentBase
+from agents.simulator.tools.engine_tools import format_engine_schema
 from agents.simulator.tools.memory_tools import ReadMemoryTool
 
 
@@ -42,6 +43,9 @@ Workflow
 
 Rules
 -----
+- The ENGINE SCHEMA block in the user prompt is AUTHORITATIVE for option
+  lists, ranges, and item_schema. REJECT candidates that clearly violate
+  it (unsupported verbs / condition types / out-of-range values).
 - Return EXACTLY as many verdicts as candidates given (same indices).
 - Keep reasons short and specific ("HbA1c 4.8% inconsistent with T1D",
   "duration 5s too short to observe the requested arrhythmia").
@@ -120,10 +124,13 @@ class FilterAgent(SubAgentBase):
             indent=2,
             default=str,
         )
+        schema_block = format_engine_schema(self._engine_name)
         return (
             f"Engine: {self._engine_name}\n"
             f"User scenario query: {self._user_query!r}\n"
             f"Chunk size: {len(self._chunk)}\n\n"
+            f"ENGINE SCHEMA (authoritative — REJECT clear violations):\n"
+            f"{schema_block}\n\n"
             f"Candidates to screen:\n{candidates_block}\n\n"
             f"Start by calling `read_memory`. Then `commit_verdicts`."
         )

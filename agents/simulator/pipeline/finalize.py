@@ -72,6 +72,10 @@ def _pre_flight_engine_check(engine_name: str, params: dict) -> str | None:
                 reason = _validate_pulse_item(entry, allowed, per_type_fields, shared_fields)
                 if reason is not None:
                     return f"{pname}[{i}]: {reason}"
+        from agents.simulator.pipeline.sample import _validate_pulse_patient_bmi
+        bmi_msg = _validate_pulse_patient_bmi(params)
+        if bmi_msg is not None:
+            return bmi_msg
     return None
 
 

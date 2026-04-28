@@ -26,7 +26,7 @@ from agents.post_processor.agent.tools.registry import ToolRegistry
 
 from agents.simulator.deps import AgentDeps
 from agents.simulator.sub_agents.base import CommitTool, SubAgentBase
-from agents.simulator.tools.engine_tools import ReadEngineParametersTool
+from agents.simulator.tools.engine_tools import format_engine_schema
 from agents.simulator.tools.memory_tools import ReadMemoryTool
 
 
@@ -218,8 +218,9 @@ coherence makes mechanical random sampling impractical.
 
 Workflow
 --------
-1. Call `read_engine_parameters` ONCE with the engine name. Study the
-   item_schema / per_type_fields carefully.
+1. Treat the ENGINE SCHEMA block in the user prompt as authoritative.
+   Study the item_schema / per_type_fields carefully — every value you
+   emit must satisfy those constraints.
 2. Call `read_memory` ONCE to see the domain knowledge collected by the
    primer (severity mappings, safe combinations, etc.).
 3. Produce a pool of ``bank_pool_size`` entries per target parameter.
@@ -302,13 +303,15 @@ class BankSynthAgent(SubAgentBase):
         targets_block = "\n".join(target_lines) if target_lines else (
             "(no complex params for this engine — commit an empty param_bank)"
         )
+        schema_block = format_engine_schema(self._engine_name)
         return (
             f"Engine: {self._engine_name}\n"
             f"User scenario query: {self._user_query!r}\n"
             f"Bank pool size per target: {self._bank_pool_size}\n\n"
+            f"ENGINE SCHEMA (authoritative — every emitted value must satisfy these constraints):\n"
+            f"{schema_block}\n\n"
             f"Target parameters for this engine:\n{targets_block}\n\n"
-            f"Start by calling `read_engine_parameters` with "
-            f"engine_name={self._engine_name!r}."
+            f"Next: call `read_memory`, then `commit_param_bank`."
         )
 
     # ── Tools ──────────────────────────────────────────────────────
@@ -316,7 +319,6 @@ class BankSynthAgent(SubAgentBase):
     def build_tools(self):
         workspace = Path(self._deps.workspace)
         registry = ToolRegistry()
-        registry.register(ReadEngineParametersTool())
         registry.register(ReadMemoryTool(workspace=workspace, engine_name=self._engine_name))
 
         commit = CommitTool(

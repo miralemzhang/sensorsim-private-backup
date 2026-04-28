@@ -47,13 +47,22 @@ class ReadEngineParametersTool(Tool):
         }
 
     async def execute(self, engine_name: str, **_: Any) -> str:
-        try:
-            from engines import EngineRegistry
-            schema = EngineRegistry.get_parameters_schema(engine_name)
-        except Exception as exc:
-            return f"Error reading parameters for '{engine_name}': {exc}"
+        return format_engine_schema(engine_name)
 
-        return _format_schema(engine_name, schema)
+
+def format_engine_schema(engine_name: str) -> str:
+    """Load and pretty-print an engine's PARAMETERS.json for LLM consumption.
+
+    Used both by :class:`ReadEngineParametersTool` and by sub-agents that
+    pre-inject the schema into their user prompt.
+    """
+    try:
+        from engines import EngineRegistry
+        schema = EngineRegistry.get_parameters_schema(engine_name)
+    except Exception as exc:
+        return f"Error reading parameters for '{engine_name}': {exc}"
+
+    return _format_schema(engine_name, schema)
 
 
 def _format_schema(engine_name: str, schema: dict[str, Any]) -> str:

@@ -19,6 +19,7 @@ from agents.post_processor.config.schema import WebConfig, WebSearchConfig
 
 from agents.simulator.deps import AgentDeps
 from agents.simulator.sub_agents.base import CommitTool, SubAgentBase
+from agents.simulator.tools.engine_tools import format_engine_schema
 from agents.simulator.tools.memory_tools import AppendMemoryTool, ReadMemoryTool
 
 
@@ -48,11 +49,14 @@ Scope — what memory IS NOT for
 ------------------------------
 DO NOT research engine syntax, supported verbs, or API shape. Those are
 authoritative in the engine's PARAMETERS.json (agent_hint / options /
-item_schema), which the downstream agents read directly. Web pages about
-the upstream projects (e.g. VirtualHome's own docs, Pulse Physiology
-Engine's own docs) describe a DIFFERENT API than our wrapper exposes —
-importing that info into memory POISONS downstream agents. Stay at the
-domain level (physiology, clinical norms), not the engine-API level.
+item_schema), which is shown inline as the ENGINE SCHEMA block in your
+user prompt. It is included so you can see which facts are *already*
+engine-authoritative and DO NOT need to be re-encoded — do NOT append
+duplicate API facts to memory. Web pages about the upstream projects
+(e.g. VirtualHome's own docs, Pulse Physiology Engine's own docs)
+describe a DIFFERENT API than our wrapper exposes — importing that info
+into memory POISONS downstream agents. Stay at the domain level
+(physiology, clinical norms), not the engine-API level.
 
 Workflow
 --------
@@ -119,9 +123,15 @@ class PrimerAgent(SubAgentBase):
         return _SYSTEM_PROMPT
 
     def build_user_prompt(self) -> str:
+        schema_block = format_engine_schema(self._engine_name)
         return (
             f"Engine: {self._engine_name}\n"
             f"User scenario query: {self._user_query!r}\n\n"
+            f"ENGINE SCHEMA (already engine-authoritative — DO NOT duplicate "
+            f"these API facts into MEMORY.md; use only as a coverage map of "
+            f"what is already known so you can focus memory on physiology / "
+            f"clinical norms):\n"
+            f"{schema_block}\n\n"
             f"Start by calling `read_memory`."
         )
 

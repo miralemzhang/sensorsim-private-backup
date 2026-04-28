@@ -20,7 +20,7 @@ from agents.post_processor.agent.tools.registry import ToolRegistry
 
 from agents.simulator.deps import AgentDeps
 from agents.simulator.sub_agents.base import CommitTool, SubAgentBase
-from agents.simulator.tools.engine_tools import ReadEngineParametersTool
+from agents.simulator.tools.engine_tools import format_engine_schema
 from agents.simulator.tools.memory_tools import ReadMemoryTool
 
 
@@ -33,10 +33,10 @@ simulation-ready, needs revision, or should be dropped.
 
 Workflow
 --------
-1. Call `read_memory` ONCE (memory may be empty — that's OK).
-2. Call `read_engine_parameters` ONCE if you need to verify which verbs /
-   options / ranges the engine supports. The schema's ``agent_hint`` and
-   ``options`` lists are AUTHORITATIVE — never suggest values outside them.
+1. Read the ENGINE SCHEMA block in the user prompt — it is always inline
+   and AUTHORITATIVE for verbs / options / ranges / item_schema. Never
+   suggest values outside its ``agent_hint`` / ``options`` lists.
+2. Call `read_memory` ONCE (memory may be empty — that's OK).
 3. Judge the candidate. Produce a verdict and, if REVISE, concrete
    suggestions the reviser can act on (e.g. "heart_rate_bpm 105 is high
    for a resting baseline in this narrative — lower to 65-75").
@@ -114,10 +114,13 @@ class CriticAgent(SubAgentBase):
         return _SYSTEM_PROMPT
 
     def build_user_prompt(self) -> str:
+        schema_block = format_engine_schema(self._engine_name)
         return (
             f"Engine: {self._engine_name}\n"
             f"User scenario query: {self._user_query!r}\n"
             f"Revision round: {self._round}\n\n"
+            f"ENGINE SCHEMA (authoritative — verdicts must respect these constraints):\n"
+            f"{schema_block}\n\n"
             f"Candidate parameters:\n{json.dumps(self._params, indent=2, default=str)}\n\n"
             f"Start by calling `read_memory`. Then `commit_critique`."
         )
@@ -126,7 +129,6 @@ class CriticAgent(SubAgentBase):
         workspace = Path(self._deps.workspace)
         registry = ToolRegistry()
         registry.register(ReadMemoryTool(workspace=workspace, engine_name=self._engine_name))
-        registry.register(ReadEngineParametersTool())
 
         commit = CommitTool(
             name="commit_critique",

@@ -680,7 +680,17 @@ class SubstanceBolus(BaseAction):
             SubstanceAdminRoute.INTRAMUSCULAR: eSubstance_Administration.Intramuscular,
             SubstanceAdminRoute.SUBCUTANEOUS: eSubstance_Administration.Subcutaneous,
         }
-        action.set_admin_route(route_map[self.admin_route])
+        chosen = route_map[self.admin_route]
+        # Pulse SDK bug: eSubstance_Administration.Intravenous is declared
+        # `Intravenous = 0,` (trailing comma), so its .value is the tuple (0,)
+        # and the protobuf serializer at pulse/cdm/io/patient_actions.py:455
+        # crashes. Substitute a shim exposing .value = 0 (int).
+        if self.admin_route == SubstanceAdminRoute.INTRAVENOUS:
+            class _IntravenousRouteShim:
+                value = 0
+                name = "Intravenous"
+            chosen = _IntravenousRouteShim()
+        action.set_admin_route(chosen)
         if self.comment:
             action.set_comment(self.comment)
         return action
