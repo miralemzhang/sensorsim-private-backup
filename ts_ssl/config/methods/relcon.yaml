@@ -6,6 +6,10 @@ method:
     # constructed in the downstream adapter.
     within_group_candidates: 8
     tau: 0.1
+    # RelCon's pretraining loss normalizes backbone embeddings before computing
+    # similarity, so downstream encode() should expose the same normalized
+    # representation by default.
+    encode_normalize: true
 
 model:
   name: resnet1d

@@ -55,8 +55,8 @@ if [[ ! -x "$PYTHON_BIN" ]]; then
   echo "ERROR: PYTHON_BIN is not executable: $PYTHON_BIN" >&2
   exit 1
 fi
-if [[ ! -d "$SPLIT_DIR" ]]; then
-  echo "ERROR: split dir not found: $SPLIT_DIR" >&2
+if [[ ! -d "$SPLIT_DIR" && ! -f "$SPLIT_DIR" ]]; then
+  echo "ERROR: split path not found: $SPLIT_DIR" >&2
   exit 1
 fi
 

@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Dict, List, Tuple
 import gc
+import math
 from datetime import datetime
 
 import torch
@@ -32,6 +33,33 @@ import matplotlib.pyplot as plt
 import matplotlib
 matplotlib.use('Agg')  # Non-interactive backend
 import time
+
+
+def _make_warmup_cosine_scheduler(
+    optimizer: torch.optim.Optimizer,
+    *,
+    enabled: bool,
+    total_steps: int,
+    warmup_steps: int = 0,
+    min_lr_ratio: float = 0.0,
+):
+    """Return an optional per-step warmup+cosine LR scheduler."""
+    if not enabled:
+        return None
+    total_steps = max(1, int(total_steps))
+    warmup_steps = max(0, min(int(warmup_steps), total_steps - 1))
+    min_lr_ratio = float(min(max(min_lr_ratio, 0.0), 1.0))
+
+    def lr_lambda(step: int) -> float:
+        if warmup_steps > 0 and step < warmup_steps:
+            return float(step + 1) / float(warmup_steps)
+        decay_steps = max(1, total_steps - warmup_steps)
+        progress = float(step - warmup_steps) / float(decay_steps)
+        progress = min(1.0, max(0.0, progress))
+        cosine = 0.5 * (1.0 + math.cos(math.pi * progress))
+        return min_lr_ratio + (1.0 - min_lr_ratio) * cosine
+
+    return torch.optim.lr_scheduler.LambdaLR(optimizer, lr_lambda)
 
 def _load_motion_module(py_path: str):
     py_path = str(py_path)
@@ -473,6 +501,8 @@ def _fit_full_finetune(
     class_balanced_loss: bool = True,
     class_weight_scheme: str = "inv_freq",
     train_labels: torch.Tensor | None = None,
+    ssl_wearables_batchnorm: Dict[str, Any] | None = None,
+    scheduler_cfg: Dict[str, Any] | None = None,
 ) -> Tuple[nn.Module, List[float], List[float], Dict[str, Any]]:
     """Finetune backbone + linear classifier on raw windows."""
     torch.manual_seed(seed)
@@ -482,6 +512,58 @@ def _fit_full_finetune(
     module.train()
     for p in module.parameters():
         p.requires_grad = True
+
+    ssl_wearables_batchnorm = ssl_wearables_batchnorm or {}
+    ssl_wearables_bn_mode = str(ssl_wearables_batchnorm.get("mode", "default")).lower()
+    ssl_wearables_bn_freeze_after_epochs = int(
+        ssl_wearables_batchnorm.get("freeze_after_epochs", 0) or 0
+    )
+    ssl_wearables_bn_momentum = ssl_wearables_batchnorm.get("momentum", None)
+    if ssl_wearables_bn_momentum is not None:
+        ssl_wearables_bn_momentum = float(ssl_wearables_bn_momentum)
+
+    def _iter_batchnorm_modules():
+        for m in module.modules():
+            if isinstance(m, nn.modules.batchnorm._BatchNorm):
+                yield m
+
+    def _freeze_ssl_wearables_batchnorm() -> int:
+        n = 0
+        for m in _iter_batchnorm_modules():
+            m.eval()
+            n += 1
+        return n
+
+    def _set_ssl_wearables_batchnorm_momentum(momentum: float) -> int:
+        n = 0
+        for m in _iter_batchnorm_modules():
+            m.momentum = momentum
+            n += 1
+        return n
+
+    if ssl_wearables_bn_mode not in {"default", "freeze", "freeze_after", "momentum"}:
+        raise ValueError(
+            "ssl_wearables BatchNorm mode must be one of "
+            f"default|freeze|freeze_after|momentum, got {ssl_wearables_bn_mode!r}"
+        )
+
+    if ssl_wearables_bn_mode == "freeze":
+        n_bn = _freeze_ssl_wearables_batchnorm()
+        print(f"    ssl_wearables BatchNorm policy: freeze all BN layers ({n_bn})")
+    elif ssl_wearables_bn_mode == "freeze_after":
+        n_bn = sum(1 for _ in _iter_batchnorm_modules())
+        print(
+            "    ssl_wearables BatchNorm policy: "
+            f"train BN for {ssl_wearables_bn_freeze_after_epochs} epoch(s), then freeze ({n_bn})"
+        )
+    elif ssl_wearables_bn_mode == "momentum":
+        if ssl_wearables_bn_momentum is None:
+            raise ValueError("ssl_wearables BatchNorm momentum mode requires momentum=<float>")
+        n_bn = _set_ssl_wearables_batchnorm_momentum(ssl_wearables_bn_momentum)
+        print(
+            "    ssl_wearables BatchNorm policy: "
+            f"momentum={ssl_wearables_bn_momentum:g} for {n_bn} BN layers"
+        )
 
     def _build_encode_head(backbone: Any, head: nn.Module, device: torch.device) -> nn.Module:
         class _EncodeHead(nn.Module):
@@ -509,6 +591,31 @@ def _fit_full_finetune(
     head = nn.Linear(emb_dim, num_classes).to(device)
     params = list(module.parameters()) + list(head.parameters())
     opt = torch.optim.AdamW(params, lr=lr, weight_decay=weight_decay)
+    scheduler_cfg = scheduler_cfg or {}
+    n_batches_per_epoch = max(1, len(train_dl))
+    sched_warmup_epochs = int(scheduler_cfg.get("warmup_epochs", 0) or 0)
+    # Cosine horizon controls when the cosine decay reaches min_lr_ratio. If
+    # unset (<=0), fall back to total epochs. Setting this to a realistic
+    # finetuning budget (e.g. ES min_epochs + patience) prevents the previous
+    # behavior where cosine barely decayed before early-stopping fired.
+    sched_cosine_epochs = int(scheduler_cfg.get("cosine_epochs", 0) or 0)
+    if sched_cosine_epochs <= 0:
+        sched_cosine_epochs = int(epochs)
+    sched_total_steps = (sched_warmup_epochs + sched_cosine_epochs) * n_batches_per_epoch
+    scheduler = _make_warmup_cosine_scheduler(
+        opt,
+        enabled=bool(scheduler_cfg.get("enabled", False)),
+        total_steps=sched_total_steps,
+        warmup_steps=sched_warmup_epochs * n_batches_per_epoch,
+        min_lr_ratio=float(scheduler_cfg.get("min_lr_ratio", 0.0)),
+    )
+    if scheduler is not None:
+        print(
+            "    LR scheduler enabled for full_finetune: warmup_cosine "
+            f"warmup_epochs={sched_warmup_epochs} "
+            f"cosine_epochs={sched_cosine_epochs} "
+            f"min_lr_ratio={float(scheduler_cfg.get('min_lr_ratio', 0.0)):g}"
+        )
 
     cls_weights = None
     if class_balanced_loss:
@@ -571,6 +678,11 @@ def _fit_full_finetune(
     for epoch in range(int(epochs)):
         epoch_t0 = time.perf_counter()
         module.train()
+        if ssl_wearables_bn_mode == "freeze" or (
+            ssl_wearables_bn_mode == "freeze_after"
+            and epoch >= ssl_wearables_bn_freeze_after_epochs
+        ):
+            _freeze_ssl_wearables_batchnorm()
         head.train()
         losses = []
 
@@ -588,11 +700,15 @@ def _fit_full_finetune(
                     torch.nn.utils.clip_grad_norm_(params, float(max_grad_norm))
                 scaler.step(opt)
                 scaler.update()
+                if scheduler is not None:
+                    scheduler.step()
             else:
                 loss.backward()
                 if max_grad_norm is not None:
                     torch.nn.utils.clip_grad_norm_(params, float(max_grad_norm))
                 opt.step()
+                if scheduler is not None:
+                    scheduler.step()
             losses.append(loss.item())
             del x, y, logits, loss
 
@@ -677,7 +793,16 @@ def _fit_full_finetune(
             "warmup_epochs": int(es_warmup),
             "min_epochs": int(es_min_epochs),
         },
+        "scheduler": {
+            "enabled": scheduler is not None,
+            "type": "warmup_cosine" if scheduler is not None else None,
+            "warmup_epochs": sched_warmup_epochs,
+            "cosine_epochs": sched_cosine_epochs if scheduler is not None else None,
+            "min_lr_ratio": float(scheduler_cfg.get("min_lr_ratio", 0.0)),
+        },
     }
+    if ssl_wearables_batchnorm:
+        fit_info["ssl_wearables_batchnorm"] = dict(ssl_wearables_batchnorm)
 
     return head, train_hist, val_hist, fit_info
 
@@ -1011,13 +1136,26 @@ def _save_results_table(results: Dict[str, Any], save_dir: Path, csv_name: str =
 
 def _should_strict_load_backbone(cfg: Dict[str, Any]) -> bool:
     method = str((cfg.get("method", {}) or {}).get("name", "")).lower()
-    return method in {"dino", "simclr", "patchtst"}
+    return method in {"dino", "simclr", "patchtst", "ssl_wearables"}
 
 
-def _load_backbone_from_path(backbone, ckpt_path, *, strict: bool = False):
+def _load_backbone_from_path(backbone, ckpt_path, *, strict: bool = False, method: str = ""):
     ckpt = torch.load(ckpt_path, map_location="cpu", weights_only=True)
     state = ckpt.get("state_dict", ckpt)
-    backbone.load_state_dict(state, strict=strict)
+    missing, unexpected = backbone.load_state_dict(state, strict=strict)
+    if str(method).lower() == "relcon":
+        essential_missing = [k for k in missing if not k.endswith("num_batches_tracked")]
+        non_motif_unexpected = [k for k in unexpected if not k.startswith("motifdist.")]
+        if essential_missing or non_motif_unexpected:
+            raise RuntimeError(
+                "RelCon checkpoint does not match the downstream backbone adapter: "
+                f"missing={essential_missing[:20]} unexpected={non_motif_unexpected[:20]}"
+            )
+        if unexpected:
+            print(
+                f"[RelCon] Ignored {len(unexpected)} pretraining-only MotifDist checkpoint keys.",
+                flush=True,
+            )
     return backbone
 
 def _save_metadata(metadata: Dict[str, Any], save_dir: Path):
@@ -1225,6 +1363,21 @@ def run_motion_linear_probe(cfg: Dict[str, Any], module: Any, ckpt_path: str, ou
     ft_lr = float(ft.get("lr") or lr)
     ft_weight_decay = float(ft.get("weight_decay") or wd)
     ft_max_grad_norm = ft.get("max_grad_norm", 1.0)
+    method_name = str((cfg.get("method", {}) or {}).get("name", "")).lower()
+    ft_scheduler = dict((ft.get("scheduler", {}) or {}) if isinstance(ft, dict) else {})
+
+    # SSL-Wearables is a BN-heavy CNN and may need model-specific handling during
+    # FF. Keep these knobs deliberately scoped away from the unified FF settings
+    # so other methods cannot pick them up accidentally.
+    ssl_wearables_batchnorm: Dict[str, Any] | None = None
+    if method_name == "ssl_wearables":
+        ssl_wearables_cfg = (ecfg.get("ssl_wearables", {}) or {})
+        ssl_wearables_ft_cfg = (ssl_wearables_cfg.get("finetune", {}) or {})
+        ssl_wearables_batchnorm = dict(ssl_wearables_ft_cfg.get("batchnorm", {}) or {})
+        # Backward-compatible bridge for existing diagnosis commands. This still
+        # only applies to ssl_wearables and should not be used for new runs.
+        if bool(ft.get("freeze_batchnorm", False)) and not ssl_wearables_batchnorm:
+            ssl_wearables_batchnorm = {"mode": "freeze"}
 
     # Class-balanced cross-entropy. Default ON for both LP and FF so all
     # downstream datasets are trained with the same loss formulation. FF
@@ -1326,6 +1479,7 @@ def run_motion_linear_probe(cfg: Dict[str, Any], module: Any, ckpt_path: str, ou
             "learning_rate": ft_lr,
             "weight_decay": ft_weight_decay,
             "max_grad_norm": ft_max_grad_norm,
+            "scheduler": ft_scheduler,
         },
         "dataset_limits": {
             "max_files_per_dataset": ecfg.get("max_files_per_dataset", None),
@@ -1336,6 +1490,8 @@ def run_motion_linear_probe(cfg: Dict[str, Any], module: Any, ckpt_path: str, ou
             ),
         }
     }
+    if ssl_wearables_batchnorm:
+        metadata["finetune_config"]["ssl_wearables_batchnorm"] = ssl_wearables_batchnorm
 
     if split_path_or_dir is not None:
         metadata["split_config"] = {
@@ -1394,6 +1550,7 @@ def run_motion_linear_probe(cfg: Dict[str, Any], module: Any, ckpt_path: str, ou
                 module,
                 ckpt_path,
                 strict=_should_strict_load_backbone(cfg),
+                method=method_name,
             )
             module = module.to(device)
 
@@ -1404,6 +1561,30 @@ def run_motion_linear_probe(cfg: Dict[str, Any], module: Any, ckpt_path: str, ou
                 top_k_labels = ecfg.get("top_k_labels_recofit")
 
             requested_placement = ecfg.get("placement", None)
+            dataset_mode = str(ecfg.get("mode", "nonoverlap"))
+            dataset_overlap_stride = int(ecfg.get("overlap_stride_samples", 1))
+            if str(key) == "capture24_willetts" and split_path_or_dir is not None:
+                try:
+                    p = Path(split_path_or_dir)
+                    if p.is_file() and p.suffix.lower() == ".json":
+                        split_payload_hint = json.loads(p.read_text(encoding="utf-8"))
+                        split_dataset = str(split_payload_hint.get("dataset", key))
+                        if split_dataset == str(key):
+                            split_meta_hint = split_payload_hint.get("metadata", {}) or {}
+                            stride_hint = split_meta_hint.get(
+                                "stride_samples",
+                                split_payload_hint.get("stride_samples", None),
+                            )
+                            if stride_hint is not None:
+                                stride_hint = int(stride_hint)
+                                dataset_mode = "nonoverlap"
+                                dataset_overlap_stride = stride_hint
+                                print(
+                                    "  capture24_willetts frozen split overrides dataset indexing: "
+                                    f"mode={dataset_mode}, stride_samples={dataset_overlap_stride}"
+                                )
+                except Exception as e:
+                    print(f"  Warning: failed to inspect capture24_willetts split file metadata: {e}")
             # If placement is not explicitly set, but we're using frozen splits, we can still
             # enforce a per-dataset default placement *via the split indices*.
             if split_path_or_dir is not None and requested_placement is None:
@@ -1460,8 +1641,8 @@ def run_motion_linear_probe(cfg: Dict[str, Any], module: Any, ckpt_path: str, ou
                 placement=ds_placement,
                 label_column=ecfg.get("label_column", None),
                 top_k_labels=top_k_labels,
-                mode=ecfg.get("mode", "nonoverlap"),
-                overlap_stride_samples=ecfg.get("overlap_stride_samples", 1),
+                mode=dataset_mode,
+                overlap_stride_samples=dataset_overlap_stride,
                 preload=preload,
                 return_majority_label=bool(ecfg.get("return_majority_label", True)),
                 max_files_per_dataset=ecfg.get("max_files_per_dataset", None),
@@ -1546,7 +1727,7 @@ def run_motion_linear_probe(cfg: Dict[str, Any], module: Any, ckpt_path: str, ou
                 if isinstance(n_windows, int) and n_windows > 0:
                     # If split was generated for a much smaller indexing scheme, warn loudly.
                     if len(ds) >= 10 * int(n_windows):
-                        mode_now = str(ecfg.get("mode", "nonoverlap"))
+                        mode_now = str(dataset_mode)
                         print(
                             f"  ⚠ Split/dataset indexing mismatch? split n_windows={n_windows} but len(ds)={len(ds)} "
                             f"(eval_motion.mode={mode_now}). This often means a non-overlap split file is being applied "
@@ -1554,7 +1735,7 @@ def run_motion_linear_probe(cfg: Dict[str, Any], module: Any, ckpt_path: str, ou
                         )
 
                 stride_in_split = split_meta.get("stride_samples", None)
-                stride_now = ecfg.get("overlap_stride_samples", None)
+                stride_now = dataset_overlap_stride
                 if stride_in_split is not None and stride_now is not None:
                     try:
                         if int(stride_in_split) != int(stride_now):
@@ -1738,6 +1919,8 @@ def run_motion_linear_probe(cfg: Dict[str, Any], module: Any, ckpt_path: str, ou
                 class_balanced_loss=ft_class_balanced,
                 class_weight_scheme=ft_class_weight_scheme,
                 train_labels=train_labels_for_weights,
+                ssl_wearables_batchnorm=ssl_wearables_batchnorm,
+                scheduler_cfg=ft_scheduler,
             )
             del dtrain_ft, dval_ft
             for p in module.parameters():
@@ -1833,7 +2016,8 @@ def run_motion_linear_probe(cfg: Dict[str, Any], module: Any, ckpt_path: str, ou
                 placement=ecfg.get("placement", None),
                 label_column=ecfg.get("label_column", None),
                 top_k_labels=top_k_labels,
-                mode=ecfg.get("mode", "nonoverlap"),
+                mode=dataset_mode,
+                overlap_stride_samples=dataset_overlap_stride,
                 preload=preload,
                 return_majority_label=bool(ecfg.get("return_majority_label", True)),
                 max_files_per_dataset=ecfg.get("max_files_per_dataset", None),

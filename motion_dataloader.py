@@ -223,6 +223,19 @@ LABEL_ENCODERS = {
     'capture24': {
         '7030 sleeping': 0, 'home activity': 1, 'transportation': 2, 'leisure': 3, 'mixed-activity': 4, '': -1,
     },
+    'capture24_willetts': {
+        'sleep': 0,
+        'sitting': 1,
+        'standing': 2,
+        'walking': 3,
+        'vehicle': 4,
+        'bicycling': 5,
+        'sports': 6,
+        'manual-work': 7,
+        'household-chores': 8,
+        'mixed-activity': 9,
+        '': -1,
+    },
     'HHAR': {
         # Activity labels: stand, sit, stairsdown, stairsup, bike, walk
         '0': 0,   # stand
@@ -338,6 +351,7 @@ CORRUPTED_FILES = {
     'FoGTurning': [],
     'OdayFoG': [],
     'capture24': [],
+    'capture24_willetts': [],
     'har70plus': [],
     'harth': [],
     'HHAR': [],
@@ -359,6 +373,7 @@ UNWANTED_LABELS = {
     'FoGTurning': [],
     'OdayFoG': [],
     'capture24': [''],
+    'capture24_willetts': [''],
     'har70plus': [],  # keep all
     'harth': [],  # keep all
     'wisdm': [],  # keep all
@@ -491,6 +506,15 @@ DATASET_CONFIGS = {
         has_separate_labels=True,
         available_sensors=['accelerometer'],
         sensor_patterns={'accelerometer': []},  # No explicit sensor in filename
+        default_sensor='accelerometer',
+        placement_patterns=['wrist'],
+    ),
+    'capture24_willetts': DatasetConfig(
+        name='Capture24',
+        format_type='standard',
+        has_separate_labels=True,
+        available_sensors=['accelerometer'],
+        sensor_patterns={'accelerometer': []},  # Reuses Capture24 signal filenames.
         default_sensor='accelerometer',
         placement_patterns=['wrist'],
     ),
@@ -1076,18 +1100,28 @@ class MotionDataset(Dataset):
 
         # If labels are in a separate file, load just the label parquet.
         if sample.get('label_file') is not None:
-            label_df = pd.read_parquet(sample['label_file'])
+            # Fast path: only read the single column we need. For high-rate
+            # label files (capture24's annotation parquets are ~2M rows each)
+            # skipping the timestamp column is a significant IO+parse win.
+            label_path = sample['label_file']
+            preferred_cols = []
+            if self.label_column:
+                preferred_cols.append(self.label_column)
+            preferred_cols += ['label', 'activity', 'activityID', 'annotation']
 
             labels = None
-            if self.label_column and self.label_column in label_df.columns:
-                labels = label_df[self.label_column].values
-            elif 'label' in label_df.columns:
-                labels = label_df['label'].values
-            elif 'activity' in label_df.columns:
-                labels = label_df['activity'].values
-            elif 'activityID' in label_df.columns:
-                labels = label_df['activityID'].values
-            else:
+            label_df = None
+            for col in preferred_cols:
+                try:
+                    label_df = pd.read_parquet(label_path, columns=[col])
+                    labels = label_df[col].values
+                    break
+                except (KeyError, ValueError, OSError):
+                    continue
+
+            if labels is None:
+                # Fallback: read the whole file and pick the first non-time column
+                label_df = pd.read_parquet(label_path)
                 for col in label_df.columns:
                     if col not in ['timestamp', 'timestamp_s', 'timestamp_sec', 'time_s', 'subject_id']:
                         labels = label_df[col].values
@@ -1905,61 +1939,68 @@ class MotionDataset(Dataset):
     
     def _encode_labels(self, labels: np.ndarray) -> np.ndarray:
         """Encode labels to integers with FIXED type handling.
-        
+
         Returns:
             Array of integer labels where:
             - Valid labels: 0 to num_classes-1
             - Invalid labels (unwanted/not in top-k): -1
+
+        Implementation note: per-element python loops were a major bottleneck
+        for high-rate datasets like capture24 (one label per 50 ms => ~2M rows
+        per recording * 151 recordings). Since the number of *distinct* raw
+        labels per file is tiny (single digits for capture24, low-double for
+        most HAR datasets), we encode each unique value once and broadcast
+        through an inverse index. The legacy per-element path is retained as
+        a fallback for inputs whose dtype/values are not hashable by numpy.
         """
-        encoded = np.zeros(len(labels), dtype=np.int64)
-        
-        # Get unwanted labels (already as strings)
+        n = len(labels)
+        if n == 0:
+            return np.zeros(0, dtype=np.int64)
+
         unwanted = set(UNWANTED_LABELS.get(self.dataset_name, []))
-        
-        # Top K mode
+
         if self.top_k_labels is not None and hasattr(self, '_top_k_set'):
-            for i, label in enumerate(labels):
-                # CRITICAL: Normalize label to string
-                label_str = normalize_label_to_string(label)
-                
-                # Check unwanted first
-                if label_str in unwanted:
-                    encoded[i] = -1
-                # Then check if in top-K
-                elif label_str in self._top_k_set:
-                    encoded[i] = self.label_to_idx[label_str]
-                else:
-                    # Not in top-K and not unwanted -> still filter as -1
-                    encoded[i] = -1
-        
-        # Full encoding mode (with label encoder)
+            mode = 'topk'
         elif self.label_to_idx is not None:
-            for i, label in enumerate(labels):
-                label_str = normalize_label_to_string(label)
-                
-                # Check unwanted first
-                if label_str in unwanted:
-                    encoded[i] = -1
-                elif label_str in self.label_to_idx:
-                    encoded[i] = self.label_to_idx[label_str]
-                else:
-                    # Unknown label -> treat as unwanted
-                    encoded[i] = -1
-        
-        # Integer-labeled dataset without encoder
+            mode = 'encoder'
         else:
-            for i, label in enumerate(labels):
-                label_str = normalize_label_to_string(label)
-                
-                if label_str in unwanted:
-                    encoded[i] = -1
-                else:
-                    # Keep original integer value
-                    try:
-                        encoded[i] = int(float(label))
-                    except (ValueError, TypeError):
-                        encoded[i] = -1
-        
+            mode = 'passthrough_int'
+
+        def _encode_one(lab):
+            s = normalize_label_to_string(lab)
+            if mode == 'topk':
+                if s in unwanted or s not in self._top_k_set:
+                    return -1
+                return int(self.label_to_idx[s])
+            if mode == 'encoder':
+                if s in unwanted:
+                    return -1
+                idx = self.label_to_idx.get(s, None)
+                return -1 if idx is None else int(idx)
+            # passthrough_int
+            if s in unwanted:
+                return -1
+            try:
+                return int(float(lab))
+            except (ValueError, TypeError):
+                return -1
+
+        try:
+            uniques, inverse = np.unique(labels, return_inverse=True)
+            unique_encoded = np.fromiter(
+                (_encode_one(u) for u in uniques),
+                dtype=np.int64,
+                count=len(uniques),
+            )
+            return unique_encoded[inverse]
+        except TypeError:
+            pass
+
+        # Fallback: original per-element loop for unhashable / mixed object
+        # arrays that np.unique can't sort.
+        encoded = np.empty(n, dtype=np.int64)
+        for i, label in enumerate(labels):
+            encoded[i] = _encode_one(label)
         return encoded
     
     def __getitem__(self, idx: int) -> Tuple[torch.Tensor, torch.Tensor]:

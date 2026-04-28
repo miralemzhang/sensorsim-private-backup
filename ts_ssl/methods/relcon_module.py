@@ -4,6 +4,7 @@ from typing import Any, Dict
 
 import pytorch_lightning as pl
 import torch
+import torch.nn.functional as F
 
 from ts_ssl.models.backbones.relcon.resnet1d import ResNet1D
 
@@ -22,8 +23,10 @@ class RelConModule(pl.LightningModule):
         self.cfg = cfg
 
         dcfg = cfg.get("data", {}) or {}
+        mcfg = (cfg.get("method", {}) or {}).get("params", {}) or {}
         model_cfg = (cfg.get("model", {}) or {}).get("params", {}) or {}
         channels = int(dcfg.get("channels", dcfg.get("axes", 3)))
+        self.encode_normalize = bool(mcfg.get("encode_normalize", False))
 
         init_conv = dict(model_cfg.get("init_conv", {}))
         init_conv["in_channels"] = int(init_conv.get("in_channels", channels))
@@ -40,10 +43,13 @@ class RelConModule(pl.LightningModule):
         self.embed_dim = self.backbone.output_dim
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
-        return self.backbone(x.float())
+        return self.encode(x)
 
     def encode(self, x: torch.Tensor) -> torch.Tensor:
-        return self.backbone(x.float())
+        z = self.backbone(x.float())
+        if self.encode_normalize:
+            z = F.normalize(z, dim=1)
+        return z
 
     def training_step(self, batch, batch_idx):
         raise RuntimeError("The downstream RelCon adapter is eval-only; pretrain RelCon in the pretraining repo.")

@@ -3,7 +3,7 @@
 #SBATCH --output=/u/zongzhex/motion_benchmark_downstream/logs/%x_%j.out
 #SBATCH --time=2:00:00
 #SBATCH --partition=ghx4-interactive
-#SBATCH --account=bftf-dtai-gh
+#SBATCH --account=bfsv-dtai-gh
 #SBATCH --gres=gpu:1
 #SBATCH --nodes=1
 #SBATCH --ntasks=1
@@ -16,7 +16,7 @@
 # Single-GPU pipeline. Default precision is fp32 for comparable FF behavior.
 #
 # Required env vars (passed via `sbatch --export=...`):
-#   METHOD      simclr | dino | ar_transformer | ar_gru | patchtst
+#   METHOD      simclr | dino | ar_transformer | ar_gru | patchtst | relcon | ssl_wearables
 #   MODE        linear_probe | full_finetune
 #   CKPT_PATH   absolute path to last.ckpt to evaluate
 #
@@ -38,14 +38,32 @@
 #   LP_ES_PATIENCE          LP early-stop patience; if set enables LP ES
 #   LP_ES_WARMUP            LP early-stop warmup (default 0)
 #   LP_ES_MIN_EPOCHS        LP early-stop min epochs floor (default 0)
+#   FT_LR_SCHEDULER         Enable FF per-step warmup+cosine LR scheduler (default false)
+#   FT_LR_WARMUP_EPOCHS     FF scheduler warmup epochs when enabled (default 0).
+#                           Finetuning a pretrained backbone with AdamW does not
+#                           need warmup, and warmup actively hurts datasets whose
+#                           best val_loss is reached in the first few epochs.
+#   FT_LR_COSINE_EPOCHS     Cosine decay horizon in epochs when scheduler is on
+#                           (default = FT_ES_MIN_EPOCHS + FT_ES_PATIENCE = 70).
+#                           Setting this to the realistic finetuning budget keeps
+#                           the cosine actually decaying before early stopping
+#                           fires, instead of barely moving when total_steps was
+#                           computed from FT_EPOCHS=200.
+#   LR_MIN_RATIO            Final LR ratio for cosine decay (default 0.01)
 #   LP_CB_SCHEME            LP class-balanced CE scheme (default inv_sqrt;
 #                           options: inv_freq, inv_sqrt). inv_sqrt compresses
 #                           the weight range substantially (e.g. ~5.5x vs 19x
 #                           on a 95/5 binary) while keeping the directional fix.
 #   FT_CB_SCHEME            FF class-balanced CE scheme (default inv_sqrt)
 #   PRECISION               trainer.precision (default 32-true)
+#   OUT_ROOT                Output root (default <repo>/logs)
 #   PYTHON_BIN              Python executable (default: motion env python)
 #   EXTRA_ARGS              free-form Hydra overrides, space-separated
+#                           ssl_wearables-only BN examples:
+#                             eval_motion.ssl_wearables.finetune.batchnorm.mode=momentum
+#                             eval_motion.ssl_wearables.finetune.batchnorm.momentum=0.01
+#                             eval_motion.ssl_wearables.finetune.batchnorm.mode=freeze_after
+#                             eval_motion.ssl_wearables.finetune.batchnorm.freeze_after_epochs=5
 #
 # Example direct submission (prefer the wrapper scripts in this dir):
 #   sbatch --export=ALL,METHOD=simclr,MODE=full_finetune,\
@@ -55,7 +73,7 @@
 
 set -euo pipefail
 
-: "${METHOD:?METHOD env var (simclr|dino|ar_transformer|ar_gru|patchtst) is required}"
+: "${METHOD:?METHOD env var (simclr|dino|ar_transformer|ar_gru|patchtst|relcon|ssl_wearables) is required}"
 : "${MODE:?MODE env var (linear_probe|full_finetune) is required}"
 : "${CKPT_PATH:?CKPT_PATH env var is required}"
 
@@ -73,6 +91,7 @@ DATA_ROOT="${DATA_ROOT:-/work/hdd/besp/shared_data/motionFM_full_data,/work/hdd/
 DATASETS="${DATASETS:-[wisdm,FoGTurning,OdayFoG,daphnet_fog,HHAR,OpportunityUCIDataset,Recofit,wear_dataset,harth,har70plus,MHEALTHDATASET,PAMAP2_Dataset]}"
 PRECISION="${PRECISION:-32-true}"
 PYTHON_BIN="${PYTHON_BIN:-/u/zongzhex/.conda/envs/motion/bin/python}"
+OUT_ROOT="${OUT_ROOT:-$REPO_ROOT/logs}"
 
 LP_EPOCHS="${LP_EPOCHS:-200}"
 FT_EPOCHS="${FT_EPOCHS:-200}"
@@ -88,6 +107,10 @@ LP_ES_MIN_EPOCHS="${LP_ES_MIN_EPOCHS:-0}"
 
 LP_CB_SCHEME="${LP_CB_SCHEME:-inv_sqrt}"
 FT_CB_SCHEME="${FT_CB_SCHEME:-inv_sqrt}"
+FT_LR_SCHEDULER="${FT_LR_SCHEDULER:-false}"
+FT_LR_WARMUP_EPOCHS="${FT_LR_WARMUP_EPOCHS:-0}"
+FT_LR_COSINE_EPOCHS="${FT_LR_COSINE_EPOCHS:-$(( FT_ES_MIN_EPOCHS + FT_ES_PATIENCE ))}"
+LR_MIN_RATIO="${LR_MIN_RATIO:-0.01}"
 
 EXTRA_ARGS="${EXTRA_ARGS:-}"
 
@@ -106,8 +129,8 @@ if [[ ! -f "$CKPT_PATH" ]]; then
   echo "ERROR: missing checkpoint: $CKPT_PATH" >&2
   exit 1
 fi
-if [[ ! -d "$SPLIT_DIR" ]]; then
-  echo "ERROR: split dir not found: $SPLIT_DIR" >&2
+if [[ ! -d "$SPLIT_DIR" && ! -f "$SPLIT_DIR" ]]; then
+  echo "ERROR: split path not found: $SPLIT_DIR" >&2
   exit 1
 fi
 
@@ -119,7 +142,7 @@ cd "$REPO_ROOT"
 export PYTHONPATH="$REPO_ROOT:${PYTHONPATH:-}"
 export PATH="$(dirname "$PYTHON_BIN"):${PATH:-}"
 
-OUT_BASE="$REPO_ROOT/logs/motion_eval__${METHOD}__${MODE}__${SLURM_JOB_ID:-local}"
+OUT_BASE="$OUT_ROOT/motion_eval__${METHOD}__${MODE}__${SLURM_JOB_ID:-local}"
 mkdir -p "$OUT_BASE"
 echo "ckpt: $CKPT_PATH"      > "$OUT_BASE/run_meta.txt"
 echo "split: $SPLIT_DIR"    >> "$OUT_BASE/run_meta.txt"
@@ -183,6 +206,10 @@ elif [[ "$MODE" == "full_finetune" ]]; then
     eval_motion.finetune.batch_size="$FT_BATCH_SIZE"
     eval_motion.finetune.class_balanced_loss=true
     eval_motion.finetune.class_weight_scheme="$FT_CB_SCHEME"
+    eval_motion.finetune.scheduler.enabled="$FT_LR_SCHEDULER"
+    eval_motion.finetune.scheduler.warmup_epochs="$FT_LR_WARMUP_EPOCHS"
+    eval_motion.finetune.scheduler.cosine_epochs="$FT_LR_COSINE_EPOCHS"
+    eval_motion.finetune.scheduler.min_lr_ratio="$LR_MIN_RATIO"
     eval_motion.finetune.early_stopping.enabled=true
     eval_motion.finetune.early_stopping.patience="$FT_ES_PATIENCE"
     eval_motion.finetune.early_stopping.min_delta=0.0

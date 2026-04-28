@@ -33,6 +33,44 @@ def time_mask(
     return out
 
 
+def time_mask_ratio(
+    x: torch.Tensor,
+    ratio: float | tuple[float, float] | list[float],
+    p: float = 1.0,
+) -> torch.Tensor:
+    """
+    Contiguous time-window masking with a per-sample masked ratio.
+    If `ratio` is a two-value range, each sample draws its own ratio uniformly.
+    """
+    assert x.dim() == 3
+    B, C, T = x.shape
+    out = x.clone()
+
+    if isinstance(ratio, (tuple, list)):
+        if len(ratio) != 2:
+            raise ValueError("time_mask_ratio range must have exactly two values")
+        lo, hi = float(ratio[0]), float(ratio[1])
+    else:
+        lo = hi = float(ratio)
+
+    lo = max(0.0, min(1.0, lo))
+    hi = max(0.0, min(1.0, hi))
+    if hi < lo:
+        lo, hi = hi, lo
+
+    for b in range(B):
+        if torch.rand((), device=x.device) >= p:
+            continue
+        r = torch.empty((), device=x.device).uniform_(lo, hi).item() if hi > lo else lo
+        L = int(round(T * r))
+        if L <= 0:
+            continue
+        L = min(T, max(1, L))
+        s = int(torch.randint(0, max(1, T - L + 1), (1,), device=x.device))
+        out[b, :, s:s+L] = 0
+    return out
+
+
 @torch.no_grad()
 def scale(x: torch.Tensor, sigma: float = 0.1) -> torch.Tensor:
     """
@@ -226,6 +264,34 @@ def channel_dropout(
             idx = torch.randperm(C, device=x.device)[:min_keep]
             mask[b, idx, 0] = 1.0
     return x * mask
+
+
+@torch.no_grad()
+def channel_drop_count(
+    x: torch.Tensor,
+    drop_counts: int | tuple[int, ...] | list[int],
+    min_keep: int = 1,
+) -> torch.Tensor:
+    """Drop exactly K whole channels per sample, with K sampled from `drop_counts`."""
+    assert x.dim() == 3
+    B, C, T = x.shape
+    if isinstance(drop_counts, int):
+        choices = [drop_counts]
+    else:
+        choices = [int(v) for v in drop_counts]
+    if not choices:
+        return x
+
+    out = x.clone()
+    max_drop = max(0, C - min_keep)
+    for b in range(B):
+        choice_idx = int(torch.randint(0, len(choices), (1,), device=x.device))
+        k = max(0, min(max_drop, choices[choice_idx]))
+        if k == 0:
+            continue
+        idx = torch.randperm(C, device=x.device)[:k]
+        out[b, idx, :] = 0
+    return out
 # ===== ContraWR-style augmentations (time-domain; FFT helpers) =====
 import torch
 import torch.nn.functional as F
@@ -467,8 +533,9 @@ class SimCLRAugmentor:
         self,
         jitter_sigma: float = 0.02,
         scale_sigma: float = 0.1,
-        time_mask_ratio: float = 0.1,
+        time_mask_ratio: float | tuple[float, float] | list[float] = 0.1,
         channel_dropout_prob: float = 0.0,
+        channel_dropout_channels: int | tuple[int, ...] | list[int] | None = None,
         use_time_warp: bool = False,
         use_permute: bool = False,
     ):
@@ -476,6 +543,7 @@ class SimCLRAugmentor:
         self.scale_sigma = scale_sigma
         self.time_mask_ratio = time_mask_ratio
         self.channel_dropout_prob = channel_dropout_prob
+        self.channel_dropout_channels = channel_dropout_channels
         self.use_time_warp = use_time_warp
         self.use_permute = use_permute
     
@@ -506,14 +574,14 @@ class SimCLRAugmentor:
             x_aug = scale(x_aug, sigma=self.scale_sigma)
         
         # Apply time masking
-        if self.time_mask_ratio > 0:
-            B, C, T = x_aug.shape
-            max_len = max(1, int(T * self.time_mask_ratio))
-            x_aug = time_mask(x_aug, p=1.0, max_len=max_len)
+        if self.time_mask_ratio:
+            x_aug = time_mask_ratio(x_aug, ratio=self.time_mask_ratio, p=1.0)
         
         # Apply channel dropout
-        if self.channel_dropout_prob > 0:
-            x_aug = channel_dropout(x_aug, p=self.channel_dropout_prob)
+        if self.channel_dropout_channels is not None:
+            x_aug = channel_drop_count(x_aug, drop_counts=self.channel_dropout_channels)
+        elif self.channel_dropout_prob > 0:
+            x_aug = channel_dropout(x_aug, drop_prob=self.channel_dropout_prob)
         
         # Optional: time warping
         if self.use_time_warp:
@@ -534,8 +602,9 @@ def build_simclr_augmentor(config=None):
         config: Dictionary with augmentation parameters:
             - jitter_sigma: float (default: 0.02)
             - scale_sigma: float (default: 0.1)
-            - time_mask_ratio: float (default: 0.1)
+            - time_mask_ratio: float or [min, max] (default: 0.1)
             - channel_dropout_prob: float (default: 0.0)
+            - channel_dropout_channels: int or list of ints (optional)
             - use_time_warp: bool (default: False)
             - use_permute: bool (default: False)
     
@@ -554,6 +623,7 @@ def build_simclr_augmentor(config=None):
         scale_sigma=config.get('scale_sigma', 0.1),
         time_mask_ratio=config.get('time_mask_ratio', 0.1),
         channel_dropout_prob=config.get('channel_dropout_prob', 0.0),
+        channel_dropout_channels=config.get('channel_dropout_channels', None),
         use_time_warp=config.get('use_time_warp', False),
         use_permute=config.get('use_permute', False),
     )

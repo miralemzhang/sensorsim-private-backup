@@ -173,7 +173,7 @@ def infer_preset_name_from_paths(config_paths: list[str]) -> str | None:
 
 def _should_strict_load_module(cfg: Dict[str, Any]) -> bool:
     method = str((cfg.get("method", {}) or {}).get("name", "")).lower()
-    return method in {"dino", "simclr", "patchtst"}
+    return method in {"dino", "simclr", "patchtst", "ssl_wearables"}
 
 def apply_preset(cfg: Dict[str, Any]) -> Dict[str, Any]:
     """Apply a size preset (if present) in a method-aware way.

@@ -52,6 +52,8 @@ class DINOModule(pl.LightningModule):
         optim = cfg.get("optim", {})
         dcfg = cfg.get("data", {})
         enc_cfg = cfg.get("model", {}).get("params", {})
+        self.encode_source = str(params.get("encode_source", "student")).lower()
+        self.encode_output = str(params.get("encode_output", "backbone")).lower()
 
         channels = int(dcfg.get("channels", dcfg.get("axes", 3)))
         window_sec = int(dcfg.get("window_sec", 60))
@@ -127,7 +129,7 @@ class DINOModule(pl.LightningModule):
         return self.student_head(z)
 
     def encode(self, x: torch.Tensor) -> torch.Tensor:
-        """Return raw ViT student CLS token [B, D_backbone] for downstream eval.
+        """Return the DINO representation for downstream eval.
 
         IMPORTANT: We bypass `PSGModalityEncoderCLS.proj_head` (the inner
         LayerNorm-Linear-ReLU-Linear-LayerNorm MLP) and the DINO head. Both
@@ -137,7 +139,15 @@ class DINOModule(pl.LightningModule):
         embedding rather than the raw ViT CLS token, which substantially hurts
         full-finetune.
         """
-        return self.student.backbone(x)
+        encoder = self.teacher if self.encode_source == "teacher" else self.student
+        if self.encode_output == "backbone":
+            return encoder.backbone(x)
+        if self.encode_output == "projected":
+            return encoder(x)
+        raise ValueError(
+            "DINO encode_output must be 'backbone' or 'projected', "
+            f"got {self.encode_output!r}"
+        )
 
     def _dino_loss(self, student_out: torch.Tensor, teacher_out: torch.Tensor) -> torch.Tensor:
         # student_out/teacher_out: [B, out_dim]

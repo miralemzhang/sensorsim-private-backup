@@ -5,7 +5,7 @@ motion benchmark, in either **linear probe (LP)** or **full finetune (FF)**
 mode.
 
 The same code path handles every supported method (`simclr`, `dino`,
-`ar_transformer`, `ar_gru`, `patchtst`) — there is no per-model branching, no
+`ar_transformer`, `ar_gru`, `patchtst`, `relcon`) — there is no per-model branching, no
 per-dataset branching, no per-precision branching. If you find yourself adding
 a `if method == ...` here, you're probably wrong; fix the per-method
 `encode()` instead.
@@ -23,7 +23,7 @@ scripts/eval/submit_eval.sh ar_transformer full_finetune \
     /work/hdd/bgbj/motion_checkpoints/ar_transformer/last.ckpt v1 \
     FT_LR=2e-5 FT_WD=0.1
 
-# Everything (5 methods × 2 modes = 10 jobs) using canonical checkpoints
+# Everything (6 methods × 2 modes = 12 jobs) using canonical checkpoints
 scripts/eval/submit_all.sh v1
 ```
 
@@ -80,7 +80,7 @@ If a single FF job for a given method blows the 2 hr wall, switch to
 
 | Var | Example | Notes |
 |---|---|---|
-| `METHOD` | `ar_transformer` | One of `simclr`, `dino`, `ar_transformer`, `ar_gru`, `patchtst` |
+| `METHOD` | `ar_transformer` | One of `simclr`, `dino`, `ar_transformer`, `ar_gru`, `patchtst`, `relcon` |
 | `MODE` | `linear_probe` or `full_finetune` | |
 | `CKPT_PATH` | `/work/hdd/bgbj/motion_checkpoints/ar_transformer/last.ckpt` | Symlinks are fine |
 
@@ -135,9 +135,11 @@ shell rather than via `--export`, because SLURM splits `--export` on commas.)
 ## What the pipeline does, end-to-end
 
 1. **Backbone load.** `module = build_method(METHOD); module.load_state_dict(ckpt, strict=...)`.
-   `strict=True` for DINO, SimCLR, and PatchTST; controlled by
-   `_should_strict_load_backbone`. **If you swap in a new pretraining repo and
-   the keys don't match, fix the architecture, don't relax strictness.**
+   `strict=True` for DINO, SimCLR, PatchTST, and SSL-Wearables; controlled by
+   `_should_strict_load_backbone`. RelCon intentionally uses non-strict loading
+   because the downstream adapter keeps only the ResNet1D backbone and ignores
+   pretraining-only MotifDist keys. **If you swap in a new pretraining repo and
+   the backbone keys don't match, fix the architecture, don't relax strictness.**
 2. **Per-dataset loop** over `DATASETS`. For each dataset:
    * Load frozen split from `SPLIT_DIR/<dataset>/...` (overlap stride 20
      samples, i.e. 1 s at 20 Hz — same stride used by `splits_30s_stride1s`).
@@ -164,7 +166,8 @@ These are the things that have actually bitten us. Read before debugging.
    the **pre-head, pooled** representation. SimCLR returns the encoder output
    (no projection). DINO returns the student backbone output (no DINO head).
    PatchTST returns the pretrained PatchTST backbone output, mean-pooled over
-   patches, with no reconstruction head or masking. AR-Transformer / AR-GRU return their pooled patch embedding under their
+   patches, with no reconstruction head or masking. RelCon returns the pooled
+   ResNet1D backbone embedding, without MotifDist. AR-Transformer / AR-GRU return their pooled patch embedding under their
    `encode_mode` (default `mean_causal` for AR-Transformer, matching causal
    training). LP/FF both call `module.encode(x)` exclusively — `forward()` is
    only used during pretraining.

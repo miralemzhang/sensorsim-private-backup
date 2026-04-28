@@ -16,8 +16,8 @@ method:
     augment:
       jitter_sigma: 0.02
       scale_sigma: 0.1
-      time_mask_ratio: 0.1
-      channel_dropout_prob: 0.0
+      time_mask_ratio: [0.3, 0.6]
+      channel_dropout_channels: [0, 1]
       use_time_warp: false
       use_permute: false
 

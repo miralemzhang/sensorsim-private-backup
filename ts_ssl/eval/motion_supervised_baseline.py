@@ -999,7 +999,8 @@ def run_motion_supervised_baseline(cfg: Dict[str, Any], model_name: BaselineMode
             if isinstance(split_path_template, str) and "{dataset}" in split_path_template:
                 split_path = Path(split_path_template.format(dataset=key))
             elif isinstance(frozen_splits_dir, str) and frozen_splits_dir:
-                split_path = Path(frozen_splits_dir) / f"{key}_splits.json"
+                frozen_path = Path(frozen_splits_dir)
+                split_path = frozen_path if frozen_path.is_file() else frozen_path / f"{key}_splits.json"
             if split_path is None:
                 print("  ERROR resolving frozen split: use_frozen_splits=True but neither split_path_template nor frozen_splits_dir is set")
                 results[prefix][key] = {"acc": float("nan"), "n": 0, "error": "split_path_missing"}
@@ -1017,6 +1018,28 @@ def run_motion_supervised_baseline(cfg: Dict[str, Any], model_name: BaselineMode
         requested_placement = ecfg.get("placement", None)
         placement_for_split = None
         ds_placement = requested_placement
+        dataset_mode = str(ecfg.get("mode", "nonoverlap"))
+        dataset_overlap_stride = int(ecfg.get("overlap_stride_samples", 1))
+
+        if str(key) == "capture24_willetts" and split_path is not None and split_path.is_file():
+            try:
+                split_payload_hint = json.loads(split_path.read_text(encoding="utf-8"))
+                split_dataset = str(split_payload_hint.get("dataset", key))
+                if split_dataset == str(key):
+                    split_meta_hint = split_payload_hint.get("metadata", {}) or {}
+                    stride_hint = split_meta_hint.get(
+                        "stride_samples",
+                        split_payload_hint.get("stride_samples", None),
+                    )
+                    if stride_hint is not None:
+                        dataset_mode = "nonoverlap"
+                        dataset_overlap_stride = int(stride_hint)
+                        print(
+                            "  capture24_willetts frozen split overrides dataset indexing: "
+                            f"mode={dataset_mode}, stride_samples={dataset_overlap_stride}"
+                        )
+            except Exception as e:
+                print(f"  Warning: failed to inspect capture24_willetts split file metadata: {e}")
 
         # If placement is not explicitly set, but we're using frozen splits, we can still
         # enforce a per-dataset default placement *via the split indices* (legacy split dirs).
@@ -1067,8 +1090,8 @@ def run_motion_supervised_baseline(cfg: Dict[str, Any], model_name: BaselineMode
                 # Use MotionDataset defaults (matches frozen split generation);
                 # Recofit default is enforced to top-7 in motion_dataloader.py.
                 top_k_labels=ecfg.get("top_k_labels", None),
-                mode=ecfg.get("mode", "nonoverlap"),
-                overlap_stride_samples=int(ecfg.get("overlap_stride_samples", 1)),
+                mode=dataset_mode,
+                overlap_stride_samples=dataset_overlap_stride,
                 preload=preload,
                 return_majority_label=bool(ecfg.get("return_majority_label", True)),
                 max_unwanted_frac=float(ecfg.get("max_unwanted_frac", 0.5)),
