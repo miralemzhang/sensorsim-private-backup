@@ -40,6 +40,7 @@ async def run_prime_knowledge(
     # agents need something to read.
     mem = GlobalMemory(workspace=Path(deps.workspace), engine_name=bb.engine_name)
     bb.memory_snapshot = mem.read()
+    bb.memory_section_titles = list(mem.sections().keys())
     bb.stats["primer"] = {
         "committed": result.committed,
         "iterations_used": result.iterations_used,

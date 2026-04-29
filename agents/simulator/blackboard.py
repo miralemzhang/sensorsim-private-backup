@@ -80,6 +80,11 @@ class BatchBlackboard:
     # Stage 2 output (snapshot of MEMORY.md at batch start + any appended text)
     memory_snapshot: str = ""
 
+    # Stage 2 coverage map: H2 section titles present in memory after stage 2
+    # completes. Lets downstream stages do constraint-coverage checks without
+    # re-parsing memory_snapshot.
+    memory_section_titles: list[str] = field(default_factory=list)
+
     # Stage 3 output
     param_bank: dict[str, list[dict]] = field(default_factory=dict)
 
@@ -110,6 +115,7 @@ class BatchBlackboard:
             "channels": self.channels,
             "created_at": self.created_at,
             "memory_snapshot": self.memory_snapshot,
+            "memory_section_titles": self.memory_section_titles,
             "param_bank": self.param_bank,
             "candidates": [c.to_dict() for c in self.candidates],
             "stats": self.stats,

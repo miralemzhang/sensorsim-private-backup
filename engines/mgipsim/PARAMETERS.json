@@ -57,14 +57,6 @@
       "priority": "advanced",
       "semantic_role": "simulation_config"
     },
-    "multi_scale": {
-      "type": "bool",
-      "description": "Enable multi-scale simulation (includes body weight dynamics)",
-      "default": false,
-      "group": "simulation",
-      "priority": "advanced",
-      "semantic_role": "simulation_config"
-    },
     "solver_name": {
       "type": "string",
       "description": "ODE solver algorithm for the simulation",
@@ -399,52 +391,6 @@
       "priority": "advanced",
       "semantic_role": "meal_timing",
       "json_only": true
-    },
-    "total_carb_range": {
-      "type": "array[float]",
-      "description": "Total daily carbohydrate intake range [min, max] (multiscale only)",
-      "default": [260, 400],
-      "range": [50, 800],
-      "unit": "grams",
-      "group": "meals_multiscale",
-      "priority": "advanced",
-      "semantic_role": "dietary_input",
-      "json_only": true,
-      "depends_on": {"multi_scale": true},
-      "agent_hint": "'low carb diet' -> [50,100], 'moderate carb' -> [150,250], 'normal diet' -> [260,400], 'high carb' -> [400,600]."
-    },
-    "fraction_cho_intake": {
-      "type": "array[float]",
-      "description": "Fraction of daily calorie intake from carbohydrates [min, max] (multiscale only)",
-      "default": [0.4, 0.6],
-      "range": [0, 1],
-      "unit": "fraction",
-      "group": "meals_multiscale",
-      "priority": "advanced",
-      "semantic_role": "dietary_input",
-      "depends_on": {"multi_scale": true}
-    },
-    "fraction_cho_as_snack": {
-      "type": "array[float]",
-      "description": "Fraction of carbs consumed as snacks [min, max] (multiscale only)",
-      "default": [0.1, 0.2],
-      "range": [0, 1],
-      "unit": "fraction",
-      "group": "meals_multiscale",
-      "priority": "advanced",
-      "semantic_role": "dietary_input",
-      "depends_on": {"multi_scale": true}
-    },
-    "net_calorie_balance": {
-      "type": "array[float]",
-      "description": "Net daily calorie balance (multiscale only)",
-      "default": [0],
-      "range": [-2000, 2000],
-      "unit": "kcal/day",
-      "group": "meals_multiscale",
-      "priority": "advanced",
-      "semantic_role": "dietary_input",
-      "depends_on": {"multi_scale": true}
     },
     "bolus_multiplier": {
       "type": "float",
