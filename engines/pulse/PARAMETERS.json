@@ -16,7 +16,7 @@
       "type": "float",
       "description": "Total simulation duration",
       "default": 10.0,
-      "range": [1, 3600],
+      "range": [30, 3600],
       "unit": "seconds",
       "group": "simulation",
       "priority": "always_set",
@@ -27,22 +27,12 @@
       "type": "float",
       "description": "Output sampling rate",
       "default": 50.0,
-      "range": [1, 1000],
+      "range": [50, 50],
       "unit": "Hz",
       "group": "simulation",
       "priority": "advanced",
       "semantic_role": "signal_config",
       "agent_hint": "50Hz is sufficient for most physiological signals. Use higher (250-500Hz) only for detailed ECG morphology analysis."
-    },
-    "channels": {
-      "type": "array[string]",
-      "description": "Signal channels to record",
-      "default": ["ecg_lead3", "heart_rate", "systolic_bp", "diastolic_bp", "spo2", "respiration_rate", "tidal_volume", "core_temperature"],
-      "options": ["ecg_lead3", "heart_rate", "systolic_bp", "diastolic_bp", "spo2", "respiration_rate", "tidal_volume", "core_temperature"],
-      "group": "simulation",
-      "priority": "always_set",
-      "semantic_role": "signal_config",
-      "agent_hint": "Select channels relevant to the narrative. 'cardiac monitoring' -> ecg_lead3+heart_rate. 'full vitals' -> all 8. 'respiratory' -> respiration_rate+tidal_volume+spo2."
     },
     "state_file": {
       "type": "string",

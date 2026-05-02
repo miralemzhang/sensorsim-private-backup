@@ -416,11 +416,12 @@
     },
     "running_start_time": {
       "type": "array[string]",
-      "description": "Running activity start time range [earliest, latest] in HH:MM format",
+      "description": "Running activity start time range [earliest, latest] in HH:MM format. Ignored when running_duration is [0, 0] (no running activity scheduled).",
       "default": ["16:00", "18:00"],
       "group": "activity",
       "priority": "set_if_mentioned",
       "semantic_role": "activity_config",
+      "ignored_when": {"running_duration": [0, 0]},
       "agent_hint": "'morning run' -> ['06:00','08:00'], 'afternoon exercise' -> ['14:00','16:00'], 'evening jog' -> ['18:00','20:00']."
     },
     "running_duration": {
@@ -436,32 +437,35 @@
     },
     "running_speed": {
       "type": "array[float]",
-      "description": "Running speed range [min, max]",
+      "description": "Running speed range [min, max]. Ignored when running_duration is [0, 0] (no running activity scheduled).",
       "default": [1.7, 7.0],
       "range": [0, 15],
       "unit": "mph",
       "group": "activity",
       "priority": "set_if_mentioned",
       "semantic_role": "activity_config",
+      "ignored_when": {"running_duration": [0, 0]},
       "agent_hint": "'walking' -> [1.5,2.5], 'jogging' -> [3.0,5.0], 'running' -> [5.0,7.0], 'sprinting' -> [7.0,10.0]."
     },
     "running_incline": {
       "type": "array[float]",
-      "description": "Running incline range [min, max]",
+      "description": "Running incline range [min, max]. Ignored when running_duration is [0, 0] (no running activity scheduled).",
       "default": [0.0, 6.0],
       "range": [0, 15],
       "unit": "%",
       "group": "activity",
       "priority": "advanced",
-      "semantic_role": "activity_config"
+      "semantic_role": "activity_config",
+      "ignored_when": {"running_duration": [0, 0]}
     },
     "cycling_start_time": {
       "type": "array[string]",
-      "description": "Cycling activity start time range [earliest, latest] in HH:MM format",
+      "description": "Cycling activity start time range [earliest, latest] in HH:MM format. Ignored when cycling_duration is [0, 0] (no cycling activity scheduled).",
       "default": ["16:00", "18:00"],
       "group": "activity",
       "priority": "set_if_mentioned",
-      "semantic_role": "activity_config"
+      "semantic_role": "activity_config",
+      "ignored_when": {"cycling_duration": [0, 0]}
     },
     "cycling_duration": {
       "type": "array[float]",
@@ -475,13 +479,14 @@
     },
     "cycling_power": {
       "type": "array[float]",
-      "description": "Cycling power range [min, max]",
+      "description": "Cycling power range [min, max]. Ignored when cycling_duration is [0, 0] (no cycling activity scheduled).",
       "default": [0.0],
       "range": [0, 500],
       "unit": "watts",
       "group": "activity",
       "priority": "set_if_mentioned",
-      "semantic_role": "activity_config"
+      "semantic_role": "activity_config",
+      "ignored_when": {"cycling_duration": [0, 0]}
     },
     "sglt2i_dose_magnitude": {
       "type": "float",

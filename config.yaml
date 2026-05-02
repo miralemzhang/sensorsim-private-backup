@@ -62,7 +62,7 @@ agents:
       primer:     anthropic/claude-haiku-4-5-20251001
       bank_synth: anthropic/claude-haiku-4-5-20251001
       filter:     anthropic/claude-haiku-4-5-20251001
-      critic:     anthropic/claude-haiku-4-5-20251001
+      critic:     anthropic/claude-sonnet-4-6
       reviser:    anthropic/claude-haiku-4-5-20251001
       narrator:   anthropic/claude-haiku-4-5-20251001
 

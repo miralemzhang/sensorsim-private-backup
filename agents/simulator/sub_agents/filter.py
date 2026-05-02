@@ -57,7 +57,7 @@ Rules
   patient demographics come from the preset file and are NOT in the
   params dict. DO NOT reject such candidates for "missing" age / sex /
   weight — those are baked into the preset. Judge them on duration,
-  channels, scenario-level params, and the preset's implied demographics
+  scenario-level params, and the preset's implied demographics
   (inferred from the state_file name itself, e.g. Bradycardic / Joel /
   StandardMale).
 - Finish by calling `commit_verdicts`. Without that call the pipeline

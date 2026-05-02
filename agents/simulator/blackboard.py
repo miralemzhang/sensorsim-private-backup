@@ -71,7 +71,6 @@ class BatchBlackboard:
     engine_name: str
     user_query: str
     modality: str
-    channels: list[str] | None
     workspace: Path
     created_at: str = field(
         default_factory=lambda: datetime.now(timezone.utc).isoformat()
@@ -112,7 +111,6 @@ class BatchBlackboard:
             "engine_name": self.engine_name,
             "user_query": self.user_query,
             "modality": self.modality,
-            "channels": self.channels,
             "created_at": self.created_at,
             "memory_snapshot": self.memory_snapshot,
             "memory_section_titles": self.memory_section_titles,

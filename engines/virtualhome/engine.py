@@ -96,7 +96,11 @@ def _resample_to_grid(
     return time_grid, signals
 
 
-_SCRIPT_LINE_RE = re.compile(r"<([^>]+)>\s*\((\d+)\)")
+# Accepts both legacy '<class> (k)' and the bare 'class (k)' form that
+# LLM agents tend to emit. Always rewrites to the '<class> (resolved_id)'
+# form expected by upstream evolving_graph's parse_script_line, whose
+# patt_params regex requires the angle brackets.
+_SCRIPT_LINE_RE = re.compile(r"<?\s*([A-Za-z_]\w*)\s*>?\s*\(\s*(\d+)\s*\)")
 
 
 def _resolve_script_ids(script_lines: list[str], graph_dict: dict[str, Any]) -> list[str]:
@@ -193,13 +197,18 @@ class VirtualHomeEngine(BaseEngine):
         instrumented_rooms = set(params.get("instrumented_rooms") or [])
         instrumented_objects = set(params.get("instrumented_objects") or [])
 
-        # ---- Validate the script up-front for clearer agent feedback.
-        problems = validate_script(script_lines)
-        if problems:
-            raise ValueError("Script validation failed:\n  - " + "\n  - ".join(problems))
-
         # ---- Build initial graph, resolve <class>(k) -> <class>(node_id), execute.
         graph_dict = custom_graph if custom_graph is not None else get_scene(scene_name)
+
+        # ---- Validate the script up-front for clearer agent feedback. Pass
+        # the resolved graph's class_names so hallucinated objects (chair,
+        # bed, toilet, food, …) are flagged here rather than failing later
+        # inside VH's ScriptExecutor with a less actionable error.
+        from .script_grammar import class_names_from_graph
+        whitelist = class_names_from_graph(graph_dict)
+        problems = validate_script(script_lines, known_class_names=whitelist)
+        if problems:
+            raise ValueError("Script validation failed:\n  - " + "\n  - ".join(problems))
         resolved_lines = _resolve_script_ids(script_lines, graph_dict)
         graph = EnvironmentGraph(graph_dict)
         name_equivalence = vh_utils.load_name_equivalence()

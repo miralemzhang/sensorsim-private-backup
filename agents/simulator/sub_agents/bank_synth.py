@@ -64,45 +64,16 @@ BANK_TARGETS: dict[str, list[tuple[str, str]]] = {
             "fit within the scenario's duration_s bucket (see other bank "
             "entries) — events past the end are invalid.",
         ),
-        (
-            "duration_s",
-            "Scenario duration in seconds, query-sensitive. Each entry is a "
-            "single float. Short episode (arrhythmia, injection): 30-90. "
-            "Resting scan: 60-180. Exercise test (e.g. 6MWT): 300-420. "
-            "Bedside monitoring: 600-3600. Infer the bucket from the query; "
-            "if the query states a specific window like '90 seconds' or "
-            "'3 minutes', bias heavily toward that value (±20%).",
-        ),
-        (
-            "age",
-            "Patient age in years, query-sensitive. Each entry is a single "
-            "float. Map natural-language cues: 'young adult' → 20-30, "
-            "'middle-aged' → 40-55, 'elderly/senior' → 65-85, 'child' → 5-14. "
-            "If the query gives a specific age ('65-year-old'), use values "
-            "close to that (±3 years). Pulse's validated range is 18-65; "
-            "prefer values inside this range unless the query demands otherwise.",
-        ),
-        (
-            "sex",
-            "Patient sex, query-sensitive. Each entry is a single string "
-            "from {'Male', 'Female'}. If the query specifies 'male' / "
-            "'female' / 'man' / 'woman', keep the entire pool consistent. "
-            "Otherwise split roughly evenly.",
-        ),
-        (
-            "sampling_rate_hz",
-            "Output sampling rate in Hz. Each entry is a single float. Most "
-            "vitals scenarios use 50 Hz (default). Use 250-500 Hz only when "
-            "the query mentions detailed ECG morphology. Do NOT emit values "
-            "below 50 — they are too sparse for vital-sign signals.",
-        ),
     ],
     "virtualhome": [
         (
             "script",
-            "Household activity as a list of '[VERB] <object> (1)' lines. "
-            "Must follow the WALK-then-ACT pattern: always WALK to a target "
-            "object before any OPEN/GRAB/SWITCHON on it. See engine schema.",
+            "Household activity as a list of action lines. EACH LINE MUST "
+            "START WITH A LITERAL SQUARE-BRACKETED VERB token, e.g. "
+            "'[WALK] fridge (1)' or '[OPEN] fridge (1)'. A bare 'WALK fridge "
+            "(1)' (no brackets) is INVALID and will be rejected. Must follow "
+            "the WALK-then-ACT pattern: always [WALK] to a target object "
+            "before any [OPEN]/[GRAB]/[SWITCHON] on it. See engine schema.",
         ),
     ],
     "neuromotion": [
@@ -131,25 +102,63 @@ BANK_TARGETS: dict[str, list[tuple[str, str]]] = {
             "days",
             "Simulation duration in days. Each bank entry is a single integer "
             "matching the user's scenario scope. Examples: 'one typical day' → "
-            "use 1-2 mostly; 'a week of monitoring' → 5-7; 'monthly CGM trend' "
-            "→ 20-30. Pool of integers in [1, 365]. Bias toward the user's "
+            "use 1-2 mostly; 'a week of monitoring' → 5-7. Pool of integers in [1, 15]. Bias toward the user's "
             "stated timeframe.",
         ),
+        # ── Model / controller (sampler picks each key independently, so we
+        # bias the per-key distribution to minimize invalid (model, controller)
+        # pairs. Critic catches the residual mismatches at finalize.) ──
         (
-            "running_speed",
-            "Running speed profile as [min_m_s, max_m_s]. Each entry is a "
-            "2-float list. Walking 0.8-1.5 m/s; jogging 2-3.5 m/s; running "
-            "3.5-6 m/s; sprint 6-8 m/s. For 'light exercise' / 'morning walk' "
-            "use entries fully inside walking range (e.g. [0.9, 1.4]). For "
-            "'no exercise' use [0.0, 0.0].",
+            "model_name",
+            "T1DM model. Each bank entry is one of the EXACT strings "
+            "'T1DM.ExtHovorka' or 'T1DM.IVP'. Bias HEAVILY toward "
+            "'T1DM.ExtHovorka' (~13/15 entries) — it is the default, "
+            "supports all 4 controllers, and is the only model with preset "
+            "Patient_*.json files. Use 'T1DM.IVP' (~2/15) ONLY if the user "
+            "query mentions IV glucose tolerance tests or short parametric "
+            "simulations. CRITICAL coupling: T1DM.IVP supports only the "
+            "OpenLoop and SAPT controllers (HCL0/StochasticOpenLoop fail).",
         ),
         (
-            "cycling_power",
-            "Cycling power range as [min_W, max_W]. Each entry is a 2-float "
-            "list. Recreational 50-150 W; trained 150-300 W. If the query has "
-            "no cycling, use [0.0, 0.0]. For 'light exercise' with morning "
-            "walk only (no cycling), use [0.0, 0.0].",
+            "controller_name",
+            "Insulin delivery controller. Each bank entry is one of "
+            "'OpenLoop', 'SAPT', 'HCL0', 'StochasticOpenLoop'. Suggested "
+            "pool distribution: ~7/15 'OpenLoop' (universal-safe MDI), "
+            "~3/15 'SAPT' (sensor-augmented, both models), ~3/15 'HCL0' "
+            "(hybrid closed-loop, ExtHovorka only), ~2/15 "
+            "'StochasticOpenLoop' (noisy adherence, ExtHovorka only). "
+            "Skew toward OpenLoop/SAPT to reduce risk of an "
+            "(IVP × HCL0) sample-time mismatch.",
         ),
+        # ── Adult anthropometrics (random-sampling path only) ──
+        # Schema [30, 200] kg covers pediatric → extreme. Realistic adult range
+        # below comes from the 20 ExtHovorka preset Patient_*.json files
+        # (engine ground truth: 61.5–88.2 kg) plus standard clinical refs.
+        (
+            "body_weight",
+            "Adult body weight in kg. Each bank entry is a single float. "
+            "Schema allows [30, 200] but realistic adult T1D is [55, 110]; "
+            "preset patients span [61.5, 88.2]. Suggested pool: ~5 lean "
+            "[55, 70], ~6 typical [70, 85], ~4 overweight/obese [85, 110]. "
+            "Used only when the candidate's patient_names is null.",
+        ),
+        # ── Insulin multipliers (extreme schema range — bank tightens it) ──
+        (
+            "bolus_multiplier",
+            "Bolus dose multiplier. Single float. Schema [0, 5] but >1.5 "
+            "causes severe hypoglycemia, <0.5 severe hyperglycemia. Pool: "
+            "~12 in [0.7, 1.3] (realistic dosing), ~2 in [0.4, 0.7] "
+            "(under-dosed), ~1 in [1.3, 1.7] (over-corrected). Use 0 only "
+            "for explicit 'missed bolus' queries.",
+        ),
+        (
+            "basal_multiplier",
+            "Basal multiplier. Single float. Schema [0, 5] but >1.5 → severe "
+            "hypoglycemia. Pool: ~12 in [0.8, 1.2] (normal), ~2 in [0.6, 0.8] "
+            "(reduced for illness/exercise), ~1 in [1.2, 1.5] (stress, "
+            "puberty). Use 0 only for documented pump-failure scenarios.",
+        ),
+        # ── Activity ──
         (
             "running_duration",
             "Running duration range as [min_min, max_min]. Short walk "
@@ -161,48 +170,13 @@ BANK_TARGETS: dict[str, list[tuple[str, str]]] = {
             "use [0.0, 0.0].",
         ),
         (
-            "running_start_time",
-            "Running start time range as [start_HHMM, end_HHMM] strings. "
-            "Morning walk: ['06:00', '09:00']. Afternoon: ['14:00', '18:00'].",
-        ),
-        (
-            "cycling_start_time",
-            "Cycling start time range as [start_HHMM, end_HHMM] strings. "
-            "Default evening ['16:00', '18:00']. Use ['00:00', '00:00'] if no "
-            "cycling.",
-        ),
-        (
-            "breakfast_carb_range",
-            "Breakfast carbohydrate range as [min_g, max_g]. Each bank entry "
-            "is a 2-float list. Light breakfast 30-50 g; standard 45-75 g; "
-            "heavy 70-120 g. Entry example: [40.0, 60.0]. Stay within realistic "
-            "ADA guidance (30-120 g).",
-        ),
-        (
-            "lunch_carb_range",
-            "Lunch carbohydrate range [min_g, max_g]. Light 40-60 g; "
-            "standard 50-85 g; heavy 80-120 g. 2-float list per entry.",
-        ),
-        (
-            "dinner_carb_range",
-            "Dinner carbohydrate range [min_g, max_g]. Light 40-70 g; "
-            "standard 60-100 g; heavy 90-140 g. 2-float list per entry.",
-        ),
-        (
-            "breakfast_time_range",
-            "Breakfast timing window as [start_min_from_midnight, end_min]. "
-            "Typical 360-540 (06:00-09:00). Entry example: [420, 480] = "
-            "07:00-08:00. 2-float list per entry.",
-        ),
-        (
-            "lunch_time_range",
-            "Lunch timing [start_min, end_min]. Typical 690-840 (11:30-14:00). "
-            "Entry: 2-float list.",
-        ),
-        (
-            "dinner_time_range",
-            "Dinner timing [start_min, end_min]. Typical 1050-1200 (17:30-20:00). "
-            "Entry: 2-float list.",
+            "cycling_power",
+            "Cycling power as [min_W, max_W] — MUST be a 2-element array "
+            "(schema default [0.0] is length-1 but the engine wants "
+            "[min, max]). Schema [0, 500] per element. Realistic by effort: "
+            "[50, 100] easy, [100, 200] moderate, [200, 300] vigorous, "
+            "[300, 450] race. If cycling_duration is [0, 0], use [0, 0]. "
+            "min ≤ max.",
         ),
     ],
     "wimusim": [],      # placeholder — custom_* overrides are opt-in
@@ -235,6 +209,20 @@ Rules
   new verbs, condition types, or action subtypes — if the engine lists
   `WALK / OPEN / GRAB / DRINK / …`, you may NOT emit `POUR`, even if it
   would be natural in everyday language. Treat the schema as authoritative.
+- **Same rule applies to OBJECT / TARGET names (class_names, node names,
+  identifiers).** When the engine schema's ``agent_hint`` enumerates the
+  available objects in the scene (e.g. virtualhome's apartment objects:
+  fridge, cabinet, kettle, …), that list is a CLOSED WHITELIST. Do NOT
+  invent object names that "feel realistic" but are absent from the
+  scene — e.g. for virtualhome you may NOT emit `[SIT] chair`,
+  `[SLEEP] bed`, `[WALK] toilet`, `[EAT] food` or `[WALK] sofa` if the
+  scene does not list them. If a natural-language activity ("sit and
+  read", "go to bed") cannot be expressed with the listed objects, drop
+  it or rephrase it using only listed objects (e.g. SLEEP without an
+  object target, or use the listed `book` for a reading activity).
+  After drafting each entry, scan it once and confirm every object
+  token is in the schema's enumerated list — pruning at this stage is
+  cheaper than a downstream filter rejection.
 - Aim for diversity across entries (different condition types, different
   timed-action categories, different movement trajectories).
 - Prefer realistic combinations over edge-case extremes. Stage 7 (critic

@@ -58,7 +58,6 @@ async def run_batch(
     deps: AgentDeps,
     *,
     modality: str,
-    channels: list[str] | None,
     user_query: str,
     web_config: WebConfig | None = None,
     output_dir: str | None = None,
@@ -71,7 +70,6 @@ async def run_batch(
         engine_name="",
         user_query=user_query,
         modality=modality,
-        channels=list(channels) if channels else None,
         workspace=workspace,
     )
     bb.persist()

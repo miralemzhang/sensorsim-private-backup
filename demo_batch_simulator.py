@@ -19,7 +19,7 @@ from pathlib import Path
 from textwrap import shorten
 
 # Ensure repo root is importable when launched from anywhere.
-REPO_ROOT = Path(__file__).resolve().parents[2]
+REPO_ROOT = Path(__file__).resolve().parent
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
@@ -33,18 +33,18 @@ from agents.simulator.pipeline.prime_knowledge import run_prime_knowledge
 from agents.simulator.pipeline.prune import run_prune_local
 from agents.simulator.pipeline.resolve import run_resolve
 from agents.simulator.pipeline.sample import run_sample
+from agents.simulator.tracing import TraceCollector, dump_trace, enable_tracing
 
 
 N_CANDIDATES = 20
 MODALITY = "ecg"
-CHANNELS = ["ecg_lead3", "heart_rate", "respiration_rate", "spo2"]
 USER_QUERY = (
     "Generate diverse ECG and vital-sign traces from the Pulse physiology "
     "engine for adult subjects spanning healthy baseline through cardiac "
     "and respiratory stress, including realistic arrhythmias, exercise, "
     "and varied patient demographics."
 )
-OUTPUT_DIR = "your_output_dir"  # <-- CHANGE THIS to your desired output path
+OUTPUT_DIR = Path("your_output_dir")  # <-- CHANGE THIS to your desired output path
 SIMULATED_DIR = OUTPUT_DIR / "simulated"
 OUTPUT_FORMAT = "json"
 
@@ -79,7 +79,6 @@ def dump_json(obj, *, max_chars: int = 4000) -> None:
 def report_resolve(bb: BatchBlackboard) -> None:
     banner("Stage 1 — Resolve (modality → engine)")
     print(f"modality        : {bb.modality}")
-    print(f"channels        : {bb.channels}")
     print(f"resolved engine : {bb.engine_name}")
 
 
@@ -223,7 +222,6 @@ def save_run_manifest(bb: BatchBlackboard, out_dir: Path) -> Path:
         "run_id": bb.run_id,
         "engine_name": bb.engine_name,
         "modality": bb.modality,
-        "channels": bb.channels,
         "user_query": bb.user_query,
         "generated_at": datetime.now(timezone.utc).isoformat(),
         "n_executed": len(executed),
@@ -249,6 +247,26 @@ def save_run_manifest(bb: BatchBlackboard, out_dir: Path) -> Path:
     return path
 
 
+def save_trace(bb: BatchBlackboard, deps, collector: TraceCollector, out_dir: Path) -> Path:
+    ts = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
+    return dump_trace(
+        collector,
+        out_dir / f"ecg_full_trace_{ts}_{bb.run_id}.json",
+        run_id=bb.run_id,
+        engine_name=bb.engine_name,
+        modality=bb.modality,
+        user_query=bb.user_query,
+        generated_at=datetime.now(timezone.utc).isoformat(),
+        config_snapshot={
+            "models": dict(deps.settings.models),
+            "temperatures": dict(deps.settings.temperatures),
+            "max_iterations": dict(deps.settings.max_iterations),
+            "default_model": deps.settings.default_model,
+            "n_candidates": deps.settings.batch.n_candidates,
+        },
+    )
+
+
 # ════════════════════════════════════════════════════════════════════
 # Main
 # ════════════════════════════════════════════════════════════════════
@@ -264,13 +282,15 @@ async def main() -> int:
     deps.settings.batch.n_candidates = N_CANDIDATES
     web_cfg = web_config_from(config)
 
+    # Arm tracing BEFORE any sub-agent runs.
+    collector = enable_tracing(deps)
+
     workspace = Path(deps.workspace)
     bb = BatchBlackboard(
         run_id=new_run_id(),
         engine_name="",
         user_query=USER_QUERY,
         modality=MODALITY,
-        channels=list(CHANNELS) if CHANNELS else None,
         workspace=workspace,
     )
     bb.persist()
@@ -321,6 +341,7 @@ async def main() -> int:
 
     # ── Save run manifest (params + simulated output paths) ─────────
     manifest_path = save_run_manifest(bb, OUTPUT_DIR)
+    trace_path = save_trace(bb, deps, collector, OUTPUT_DIR)
 
     banner("Summary")
     executed = [c for c in bb.candidates if c.status == "executed"]
@@ -337,6 +358,7 @@ async def main() -> int:
     print(f"\nblackboard      : {bb.file}")
     print(f"simulated data  : {SIMULATED_DIR}")
     print(f"run manifest    : {manifest_path}")
+    print(f"trace           : {trace_path}")
     return 0 if executed else 1
 
 

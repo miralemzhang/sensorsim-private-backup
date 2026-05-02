@@ -352,6 +352,26 @@ def sample_candidates(
             if not graph.is_active(name, assigned):
                 continue
 
+            # Priority-aware skip: only `always_set` params are sampled
+            # unconditionally. `set_if_mentioned` / `advanced` params are
+            # omitted (engine uses its schema default) UNLESS one of two
+            # opt-ins fires:
+            #   • bank_synth supplied a pool for this param, or
+            #   • the param is gated by a path-root that activated this
+            #     branch (e.g. pulse `use_custom_patient=True` activates
+            #     `weight_kg`/`age`/BPs even though they are
+            #     `set_if_mentioned`). is_active above already returned
+            #     True, so a path-root in incoming_gates implies the
+            #     gating root is on a non-default branch.
+            if spec.priority != "always_set":
+                bank_has = bool((plan.param_bank or {}).get(name))
+                gated_by_path_root = any(
+                    g in root_assignments
+                    for g in graph.incoming_gates.get(name, set())
+                )
+                if not bank_has and not gated_by_path_root:
+                    continue
+
             # Non-root leaf sampling.
             value = _sample_one(spec, rng, plan)
             # Skip None so the engine's own default + type coercion path takes
