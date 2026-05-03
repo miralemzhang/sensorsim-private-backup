@@ -27,12 +27,14 @@ GPU_GUIDE.md
 # Generated outputs
 outputs/
 simulated_result/
+engines/mgipsim/SimulationResults
 
 # Raw third-party data downloaded by build scripts (e.g. Shanghai T1DM/T2DM)
 data/
 
 # Agent runtime state (per-run sessions, generated param history, post-processor memory)
 agents/*/workspace/sessions/
+agents/*/workspace/runs/
 agents/simulator/workspace/param_history/
 agents/post_processor/workspace/memory/
 

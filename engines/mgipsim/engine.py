@@ -3,7 +3,9 @@
 import os
 import sys
 import argparse
+import uuid
 import warnings
+from datetime import datetime
 from typing import Any
 from pathlib import Path
 
@@ -53,10 +55,36 @@ def _ensure_mgipsim_imports():
         sys.path.insert(0, mgipsim_dir)
 
 
+def _create_unique_results_folder(results_directory: str) -> str:
+    """Create ``SimulationResults/Simulation <ts>_<uuid8>/`` with the figures/
+    subfolder and return its absolute path. Race-free: ``exist_ok=False`` makes
+    the rare uuid collision fail loudly rather than corrupt a peer's run.
+    """
+    ts = datetime.now().strftime("%m_%d_%Y_%H_%M_%S")
+    folder_name = f"Simulation {ts}_{uuid.uuid4().hex[:8]}"
+    folder_path = os.path.join(results_directory, folder_name)
+    os.makedirs(folder_path, exist_ok=False)
+    os.makedirs(os.path.join(folder_path, "figures"), exist_ok=False)
+    return folder_path
+
+
 def _build_args_namespace(params: dict[str, Any]) -> argparse.Namespace:
     """Build an argparse.Namespace matching what run_simulator_cli expects."""
     days = params.get("days", 1)
     end_time = days * 1440  # convert days to minutes
+
+    bw = params.get("body_weight")
+    patient_names = params.get("patient_names")
+    if bw is None and not patient_names:
+        raise ValueError(
+            "mgipsim: 'body_weight' is required when 'patient_names' is null. "
+            "Set body_weight (kg) or use the preset-patient path via patient_names."
+        )
+    # Collapse upstream's uniform(low, high) sampling to a point mass at body_weight.
+    # On the preset-patient path body_weight may be None; upstream stores this on
+    # the scenario but does not consume it (the random-sampling branch in
+    # VirtualPatient.generate_demographic_info is bypassed when patient files load).
+    body_weight_range = [bw, bw] if bw is not None else None
 
     args = argparse.Namespace(
         # Settings
@@ -70,9 +98,9 @@ def _build_args_namespace(params: dict[str, Any]) -> argparse.Namespace:
 
         # Cohort / Virtual subjects
         model_name=params.get("model_name", "T1DM.ExtHovorka"),
-        patient_names=params.get("patient_names", None),
+        patient_names=patient_names,
         renal_function_category=params.get("renal_function", 1),
-        body_weight_range=params.get("body_weight_range", [60, 80]),
+        body_weight_range=body_weight_range,
         number_of_subjects=1,
 
         # Carbs
@@ -205,11 +233,15 @@ class MGIPSimEngine(BaseEngine):
         # Build argparse namespace
         args = _build_args_namespace(params)
 
-        # Upstream's `generate_virtual_subjects_main` calls
-        # `get_most_recent_folder_in_directory(results_path)` on the hardcoded
-        # SimulationResults/ path, so the run folder MUST be created there (not
-        # in a tempdir). We clean up just the one folder we created at the end.
-        _, _, _, results_folder_path = simulation_folder.create_simulation_results_folder(results_path)
+        # Create a per-run results folder under the hardcoded SimulationResults/
+        # path with a uuid suffix to keep the name unique across concurrent runs.
+        # Upstream's create_simulation_results_folder uses second-granular
+        # timestamps and a non-atomic "exists -> rmtree -> mkdir" sequence which
+        # races and corrupts peer outputs when two simulate() calls land in the
+        # same wall-clock second. The fallback in generate_virtual_subjects_main
+        # also kicks in only when results_folder_path is empty, so passing this
+        # unique path through cleanly isolates each run.
+        results_folder_path = _create_unique_results_folder(results_path)
 
         # Load settings
         settings_file = simulation_folder.load_settings_file(args, results_folder_path)

@@ -256,7 +256,7 @@
       "type": "int",
       "description": "EMG sampling frequency",
       "default": 2048,
-      "range": [512, 8192],
+      "range": [2048, 2048],
       "unit": "Hz",
       "group": "signal",
       "priority": "set_if_mentioned",

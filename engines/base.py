@@ -34,6 +34,10 @@ class SimulationResult:
     timestamp: str = field(
         default_factory=lambda: datetime.now(timezone.utc).isoformat()
     )
+    # Where the engine wrote this result on disk. Set by ``BaseEngine.run``
+    # after a successful save so callers don't have to re-discover the path
+    # by globbing (which is racy under concurrent execution).
+    output_path: str | None = None
 
     def save_json(self, path: str | Path) -> Path:
         """Save in post_processor-compatible JSON format."""
@@ -162,6 +166,11 @@ class BaseEngine(ABC):
             elif "default" in spec and spec["default"] is not None:
                 validated[key] = spec["default"]
             elif spec.get("priority") == "always_set":
+                # `ignored_when` overrides `always_set`: when the gate condition
+                # is satisfied (e.g. preset-patient path setting patient_names),
+                # the sampler legitimately omits this param and it is not required.
+                if self._ignored_when_satisfied(spec, params):
+                    continue
                 raise ValueError(
                     f"Required parameter '{key}' missing. "
                     f"Description: {spec['description']}"
@@ -173,6 +182,39 @@ class BaseEngine(ABC):
             warnings.warn(f"Unknown parameters for {self.name}: {unknown}")
 
         return validated
+
+    @staticmethod
+    def _ignored_when_satisfied(spec: dict[str, Any], params: dict[str, Any]) -> bool:
+        """Return True if any `ignored_when` gate on `spec` is satisfied.
+
+        Sentinel handling matches the schema convention used in PARAMETERS.json
+        and the dependency-graph builder in agents/simulator/sampling/constraints.py:
+
+            "not_null"  -> gate value is meaningfully set (not None / not empty list/str/dict)
+            "null"      -> gate value is unset (None or empty list/str/dict)
+            other       -> literal equality
+
+        Multiple keys in `ignored_when` are OR'd: any one satisfied → param is ignored.
+        """
+        iw = spec.get("ignored_when") or {}
+        for gate_key, sentinel in iw.items():
+            gate_val = params.get(gate_key)
+            if sentinel == "not_null":
+                is_set = gate_val is not None and not (
+                    isinstance(gate_val, (list, tuple, dict, str)) and len(gate_val) == 0
+                )
+                if is_set:
+                    return True
+            elif sentinel == "null":
+                is_unset = gate_val is None or (
+                    isinstance(gate_val, (list, tuple, dict, str)) and len(gate_val) == 0
+                )
+                if is_unset:
+                    return True
+            else:
+                if gate_val == sentinel:
+                    return True
+        return False
 
     @staticmethod
     def _coerce_bool(value):
@@ -239,9 +281,19 @@ class BaseEngine(ABC):
         out_dir = Path(output_dir) if output_dir else DEFAULT_OUTPUT_DIR
         out_dir.mkdir(parents=True, exist_ok=True)
 
+        # Filename includes a 6-hex random suffix in addition to the seconds
+        # timestamp. Without it, concurrent engine calls within the same
+        # second collide on disk (last-writer-wins) and the simulator
+        # pipeline's downstream file-discovery returns the wrong file for
+        # all but one candidate.
+        from uuid import uuid4
         timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-        filename = f"{self.name}_{timestamp}"
+        suffix = uuid4().hex[:6]
+        filename = f"{self.name}_{timestamp}_{suffix}"
         out_path = out_dir / f"{filename}.{output_format}"
         result.save(out_path, format=output_format)
+        # Expose the actual path on the result so callers can route by
+        # ``result.output_path`` instead of re-globbing the directory.
+        result.output_path = str(out_path)
 
         return result

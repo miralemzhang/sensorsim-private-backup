@@ -438,7 +438,17 @@ class PulsePhysiologySimulator:
 
         success = self._engine.initialize_engine(pc, self._data_req_mgr)
         if not success:
-            raise RuntimeError("Failed to initialize engine from patient configuration")
+            p = self.config.patient
+            cond_summary = ", ".join(
+                f"{c.__class__.__name__}(severity={getattr(c, 'severity', '?')})"
+                for c in (self.config.conditions or [])
+            ) or "none"
+            raise RuntimeError(
+                f"Pulse rejected patient configuration "
+                f"(name={p.name!r}, sex={p.sex}, age_yr={p.age_yr}, "
+                f"weight_kg={p.weight_kg}, height_cm={p.height_cm}, "
+                f"body_fat={p.body_fat_fraction}; conditions=[{cond_summary}])"
+            )
 
         # 稳定化
         print(f"  Running stabilization...")

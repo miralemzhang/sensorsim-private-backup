@@ -28,15 +28,10 @@ agents:
   # ── Simulator agent overrides ─────────────────────────────────────
   simulator:
     workspace: agents/simulator/workspace
-    temperature: 0.4          # legacy default; preserved
-    max_tool_iterations: 5    # legacy default; preserved
-
-    # ── Multi-agent additions (rev 2) ───────────────────────────────
-    # Architecture:
-    #   "legacy"      — today's single-agent loop (default during Phase 0–4)
-    #   "multi_agent" — orchestrator + 6 sub-agents (Phase 5 flip)
-    architecture: legacy
-    max_revisions: 2
+    # Architecture: batch_sampler
+    # Python-side mechanical sampling + small LLM review/filter/finalize loop.
+    # Produces N candidate traces per invocation (default N=10) instead of one.
+    architecture: batch_sampler
     runs_retention: 100
 
     default_model: anthropic/claude-sonnet-4-6
@@ -44,29 +39,48 @@ agents:
     default_max_tokens: 4096
     default_max_iterations: 10
 
+    # Batch-sampler runtime knobs.
+    batch:
+      n_candidates: 10                 # N candidates per invocation
+      bank_pool_size: 15               # per-param pool from bank_synth
+      filter_chunk_size: 5
+      max_revisions: 2                 # critic ⇄ reviser cap
+      finalize_concurrency: 2
+      execute_concurrency: 2
+      resample_on_collision: false
+      on_execute_failure: continue     # continue (default) | abort
+
+    # Path-split allocation for mutually-exclusive gate params.
+    # Keys are engine name → gate_param → { gate_value: weight }.
+    path_split_ratios:
+      pulse:
+        use_custom_patient:
+          true: 0.5
+          false: 0.5
+
     models:
-      scout:         anthropic/claude-haiku-4-5-20251001
-      researcher:    anthropic/claude-sonnet-4-6
-      narrator:      anthropic/claude-sonnet-4-6
-      parameterizer: anthropic/claude-sonnet-4-6
-      critic:        anthropic/claude-sonnet-4-6
-      executor:      anthropic/claude-haiku-4-5-20251001
+      primer:     anthropic/claude-sonnet-4-6
+      bank_synth: anthropic/claude-sonnet-4-6
+      filter:     anthropic/claude-sonnet-4-6
+      critic:     anthropic/claude-sonnet-4-6
+      reviser:    anthropic/claude-sonnet-4-6
+      narrator:   anthropic/claude-sonnet-4-6
 
     temperatures:
-      scout:         0.1
-      researcher:    0.3
-      narrator:      0.7
-      parameterizer: 0.4
-      critic:        0.2
-      executor:      0.1
+      primer:     0.2
+      bank_synth: 0.6
+      filter:     0.1
+      critic:     0.2
+      reviser:    0.2
+      narrator:   0.3
 
     max_iterations:
-      scout:         5
-      researcher:    8
-      narrator:      8
-      parameterizer: 8
-      critic:        6
-      executor:      4
+      primer:     10
+      bank_synth: 6
+      filter:     4
+      critic:     4
+      reviser:    4
+      narrator:   3
 
   # ── Post-processor agent overrides ────────────────────────────────
   post_processor:
@@ -134,7 +148,7 @@ providers:
   bedrock:
     aws_region_name: us-west-2
   vertex_ai:
-    vertex_location: us-east5
+    vertex_location: global
 
 # ── Tool settings (shared) ─────────────────────────────────────────
 tools:
