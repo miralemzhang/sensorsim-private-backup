@@ -54,6 +54,10 @@ class ParamSpec:
     # carb_range / time_range params where each candidate should pin the
     # meal/event to a single deterministic value rather than a sub-window.
     sample_as_point: bool = False
+    # Explicit opt-in to make this param a sampler path-root regardless of the
+    # automatic heuristic (e.g. enum-with-many-options + zero dependents that
+    # the dependent-count rule wouldn't catch). Used by wimusim.motion_activity_id.
+    path_root: bool = False
     # Compound structure for array[object]
     item_schema: dict[str, Any] = field(default_factory=dict)
 
@@ -150,6 +154,7 @@ def _parse_param(name: str, spec: dict[str, Any]) -> ParamSpec:
         conflicts_with=tuple(spec.get("conflicts_with") or []),
         json_only=bool(spec.get("json_only", False)),
         sample_as_point=bool(spec.get("sample_as_point", False)),
+        path_root=bool(spec.get("path_root", False)),
         item_schema=dict(spec.get("item_schema") or {}),
     )
 

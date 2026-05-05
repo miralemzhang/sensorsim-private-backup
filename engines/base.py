@@ -5,6 +5,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 import json
+import os
+import uuid
 import warnings
 import numpy as np
 from datetime import datetime, timezone
@@ -34,6 +36,9 @@ class SimulationResult:
     timestamp: str = field(
         default_factory=lambda: datetime.now(timezone.utc).isoformat()
     )
+    # Set by BaseEngine.run() to the actual file the result was saved to. None if
+    # the engine was invoked via simulate() directly without persisting to disk.
+    output_path: str | None = None
 
     def save_json(self, path: str | Path) -> Path:
         """Save in post_processor-compatible JSON format."""
@@ -60,8 +65,12 @@ class SimulationResult:
             "statistics": self.statistics or self._compute_statistics(),
         }
 
-        with open(path, "w", encoding="utf-8") as f:
+        # Atomic write: render to a sibling .tmp file then os.replace so a
+        # crash mid-write never leaves a half-baked JSON readers can choke on.
+        tmp = path.with_suffix(path.suffix + ".tmp")
+        with open(tmp, "w", encoding="utf-8") as f:
             json.dump(output, f, indent=2, default=str)
+        os.replace(tmp, path)
         return path
 
     def save_npz(self, path: str | Path) -> Path:
@@ -277,9 +286,17 @@ class BaseEngine(ABC):
         out_dir = Path(output_dir) if output_dir else DEFAULT_OUTPUT_DIR
         out_dir.mkdir(parents=True, exist_ok=True)
 
-        timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-        filename = f"{self.name}_{timestamp}"
+        # Microsecond-resolution timestamp + 6-hex uuid suffix. Concurrent
+        # asyncio.to_thread engine.run() calls (see pipeline/execute.py) can
+        # finish within the same wall-clock second; second-resolution
+        # timestamps caused two threads to write to the same file, producing
+        # interleaved/corrupt JSON. The uuid suffix is paranoia in case two
+        # threads also share the same microsecond.
+        timestamp = datetime.now().strftime("%Y%m%d_%H%M%S_%f")
+        suffix = uuid.uuid4().hex[:6]
+        filename = f"{self.name}_{timestamp}_{suffix}"
         out_path = out_dir / f"{filename}.{output_format}"
         result.save(out_path, format=output_format)
+        result.output_path = str(out_path)
 
         return result

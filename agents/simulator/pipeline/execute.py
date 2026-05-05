@@ -66,9 +66,9 @@ async def run_execute_persist(
                     raise ExecuteAborted(str(exc)) from exc
                 return
 
-            # Locate the output file the engine saved.
-            out_path = _find_output_file(Path(out_dir_str), bb.engine_name, output_format)
-            cand.output_path = str(out_path) if out_path else None
+            # BaseEngine.run() now sets result.output_path to the exact file
+            # it wrote — no more racy glob+mtime heuristic.
+            cand.output_path = result.output_path
             cand.signal_summary = _signal_summary(result)
             cand.status = "executed"
 
@@ -94,18 +94,6 @@ async def run_execute_persist(
 # ════════════════════════════════════════════════════════════════════
 # Helpers
 # ════════════════════════════════════════════════════════════════════
-
-
-def _find_output_file(out_dir: Path, engine_name: str, output_format: str) -> Path | None:
-    """Locate the most recent ``<engine>_<ts>.<format>`` file BaseEngine saved."""
-    if not out_dir.exists():
-        return None
-    candidates = sorted(
-        out_dir.glob(f"{engine_name}_*.{output_format}"),
-        key=lambda p: p.stat().st_mtime,
-        reverse=True,
-    )
-    return candidates[0] if candidates else None
 
 
 def _signal_summary(result: Any) -> dict[str, Any]:

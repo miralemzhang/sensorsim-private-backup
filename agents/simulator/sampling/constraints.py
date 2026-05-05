@@ -197,9 +197,14 @@ def _identify_path_roots(schema: EngineSchema, graph: DependencyGraph) -> list[s
     roots: list[str] = []
 
     for name, spec in schema.parameters.items():
+        # 0) Explicit opt-in via PARAMETERS.json path_root: true
+        if spec.path_root:
+            roots.append(name)
+            continue
+
         # 1) Bool / enum gate with many dependents
         type_ok = spec.type == "bool" or (
-            spec.type == "string" and spec.options is not None
+            spec.type in ("string", "int") and spec.options is not None
         )
         if type_ok and len(graph.dependents.get(name, [])) >= _PATH_ROOT_MIN_DEPENDENTS:
             roots.append(name)
