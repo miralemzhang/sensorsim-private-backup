@@ -82,6 +82,13 @@ agents:
       reviser:    4
       narrator:   3
 
+    # Per-agent token budget. bank_synth must enumerate 4 wimusim banks
+    # in a single tool_call (motion_activity_id, loose_strap,
+    # placement_perturbation_pair, custom_B_overrides — the last alone
+    # is 15 phenotype dicts × 11 segments). 4096 truncates the JSON arg.
+    max_tokens:
+      bank_synth: 12288
+
   # ── Post-processor agent overrides ────────────────────────────────
   post_processor:
     workspace: agents/post_processor/workspace

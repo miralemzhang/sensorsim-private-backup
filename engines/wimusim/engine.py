@@ -101,10 +101,16 @@ class WIMUSimEngine(BaseEngine):
     def _build_B(self, params, realdisp, torch_mod, device):
         from wimusim.wimusim import WIMUSim
 
+        overrides = params.get("custom_B_overrides") or {}
         scale = float(params.get("body_scale", 1.0))
+        if overrides and scale != 1.0:
+            raise ValueError(
+                "body_scale and custom_B_overrides are mutually exclusive — "
+                "set body_scale=1.0 (default) when providing custom_B_overrides."
+            )
         rp = {k: v * scale for k, v in realdisp.B_DEFAULT["rp"].items()}
 
-        for key_str, xyz in params.get("custom_B_overrides", {}).items():
+        for key_str, xyz in overrides.items():
             rp[tuple(key_str.split("__"))] = np.asarray(xyz, dtype=np.float64)
 
         return WIMUSim.Body(rp=rp, device=device, requires_grad=False)

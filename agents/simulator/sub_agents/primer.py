@@ -110,6 +110,12 @@ Workflow (follow in order)
      • For each top-level scalar with a `range` field → expected
        `Field: <param_name>` (only flag as a gap when at least one
        enumerated Coupling section references it).
+     • For each top-level parameter with a non-empty `conflicts_with`
+       list → expected `Field: <param_name>` whose body documents the
+       mutual-exclusion relationship and (when applicable) the
+       physiological consequence of the active branch (e.g. wimusim's
+       `body_scale` ↔ `custom_B_overrides` — uniform vs non-uniform
+       skeleton). Both sides of a conflict pair should be enumerated.
      • If schema has a top-level `cohort_paths` block (mgipsim) →
        expected sections `Coupling: <path_name>`.
 4. **Build a coverage matrix.** For each enumerated item, label it
