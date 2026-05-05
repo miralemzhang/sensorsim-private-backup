@@ -5,10 +5,15 @@ critic, reviser, narrator.
 
 ``append_memory(section, content, citation?)`` is given ONLY to the primer
 (Stage 2) — bank_synth and later stages read but never mutate memory.
+
+``list_memory_sections()`` is a cheap title-only coverage map exposed to
+primer + critic so they can do per-engine constraint coverage checks
+without paying the token cost of reading the full file.
 """
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 from typing import Any
 
@@ -93,3 +98,40 @@ class AppendMemoryTool(Tool):
     ) -> str:
         self._memory.append(section=section, content=content, citation=citation)
         return f"Appended {len(content)} chars to memory::{self._engine_name}::{section}"
+
+
+class ListMemorySectionsTool(Tool):
+    """Return only the H2 section titles in MEMORY.md (title-only coverage map).
+
+    Cheaper than ``read_memory`` — primer / critic call this first to decide
+    whether a coupling section already exists for a given schema item before
+    deciding to fetch the full file or web-search.
+    """
+
+    name = "list_memory_sections"
+    description = (
+        "List the H2 section titles in the engine's MEMORY.md, with each "
+        "section's body length. Cheap coverage map (no body content). Use "
+        "BEFORE `read_memory` to decide whether a Coupling/Field section "
+        "already covers a given schema item."
+    )
+
+    def __init__(self, workspace: Path, engine_name: str) -> None:
+        self._memory = GlobalMemory(workspace=workspace, engine_name=engine_name)
+        self._engine_name = engine_name
+
+    @property
+    def parameters(self) -> dict[str, Any]:
+        return {"type": "object", "properties": {}, "required": []}
+
+    async def execute(self, **_: Any) -> str:
+        sections = self._memory.sections()
+        entries = [
+            {
+                "title": title,
+                "body_chars": len(body),
+                "has_citation": "<cite:" in body,
+            }
+            for title, body in sections.items()
+        ]
+        return json.dumps(entries, ensure_ascii=False)

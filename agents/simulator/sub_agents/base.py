@@ -22,6 +22,8 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import time
+import uuid
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
 from typing import Any, ClassVar
@@ -31,6 +33,7 @@ from agents.post_processor.agent.tools.registry import ToolRegistry
 from agents.post_processor.utils.helpers import strip_think_blocks, truncate_middle
 
 from agents.simulator.deps import AgentDeps
+from agents.simulator.tracing import record_tool_call, trace_scope
 
 
 logger = logging.getLogger(__name__)
@@ -118,6 +121,10 @@ class SubAgentBase(ABC):
     # ── Run loop ───────────────────────────────────────────────────
 
     async def run(self) -> SubAgentResult:
+        with trace_scope(agent=self.name, invocation_id=uuid.uuid4().hex[:8]):
+            return await self._run_inner()
+
+    async def _run_inner(self) -> SubAgentResult:
         registry, commit_tool = self.build_tools()
         messages: list[dict[str, Any]] = [
             {"role": "system", "content": self.build_system_prompt()},
@@ -155,9 +162,11 @@ class SubAgentBase(ABC):
                 messages.append(assistant_msg)
 
                 # Execute tool calls in order (the model chose the order).
+                t_tools = time.perf_counter()
                 results = await asyncio.gather(
                     *[registry.execute(tc.name, tc.arguments) for tc in response.tool_calls]
                 )
+                tool_batch_ms = (time.perf_counter() - t_tools) * 1000.0
                 for tc, result in zip(response.tool_calls, results):
                     tool_calls_made.append(tc.name)
                     messages.append(
@@ -167,6 +176,12 @@ class SubAgentBase(ABC):
                             "name": tc.name,
                             "content": truncate_middle(result, _TOOL_RESULT_MAX_CHARS),
                         }
+                    )
+                    await record_tool_call(
+                        tc.name,
+                        tc.arguments,
+                        result,
+                        duration_ms=tool_batch_ms,
                     )
 
                 # Terminal: commit tool was called with valid payload.

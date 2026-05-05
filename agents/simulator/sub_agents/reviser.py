@@ -15,7 +15,7 @@ from agents.post_processor.agent.tools.registry import ToolRegistry
 
 from agents.simulator.deps import AgentDeps
 from agents.simulator.sub_agents.base import CommitTool, SubAgentBase
-from agents.simulator.tools.engine_tools import ReadEngineParametersTool
+from agents.simulator.tools.engine_tools import format_engine_schema
 from agents.simulator.tools.memory_tools import ReadMemoryTool
 
 
@@ -28,11 +28,14 @@ issues without unnecessarily changing unaffected fields.
 
 Workflow
 --------
-1. Call `read_memory` ONCE if you need a sanity check on domain ranges.
+1. The ENGINE SCHEMA block in the user prompt is always inline and is
+   AUTHORITATIVE for ranges / options / item_schema / dependencies. Use
+   it to validate every change you make.
+2. Call `read_memory` ONCE if you need a sanity check on domain ranges.
    Often you can skip this if the critic's suggestions are concrete.
-2. Produce a MINIMAL revised dict. Do NOT wipe and regenerate — only
+3. Produce a MINIMAL revised dict. Do NOT wipe and regenerate — only
    change what the critic called out.
-3. Call `commit_revised_params` with the full revised dict (all fields,
+4. Call `commit_revised_params` with the full revised dict (all fields,
    not just diffs).
 
 Rules
@@ -103,9 +106,12 @@ class ReviserAgent(SubAgentBase):
             "\n".join(f"- {s}" for s in self._critic_suggestions)
             or "(no specific suggestions; use critic reason as guidance)"
         )
+        schema_block = format_engine_schema(self._engine_name)
         return (
             f"Engine: {self._engine_name}\n"
             f"User scenario query: {self._user_query!r}\n\n"
+            f"ENGINE SCHEMA (authoritative — every revised value must satisfy these constraints):\n"
+            f"{schema_block}\n\n"
             f"Current parameters:\n{json.dumps(self._params, indent=2, default=str)}\n\n"
             f"Critic reason: {self._critic_reason}\n"
             f"Critic suggestions:\n{suggestions_block}\n\n"
@@ -116,7 +122,6 @@ class ReviserAgent(SubAgentBase):
         workspace = Path(self._deps.workspace)
         registry = ToolRegistry()
         registry.register(ReadMemoryTool(workspace=workspace, engine_name=self._engine_name))
-        registry.register(ReadEngineParametersTool())
 
         commit = CommitTool(
             name="commit_revised_params",

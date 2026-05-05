@@ -24,18 +24,6 @@ def _ensure_pulse_env():
             sys.path.insert(0, p)
 
 
-# Channel name -> SignalChannel enum mapping
-CHANNEL_MAP = {
-    "ecg_lead3": "ECG_LEAD3",
-    "heart_rate": "HEART_RATE",
-    "systolic_bp": "SYSTOLIC_BP",
-    "diastolic_bp": "DIASTOLIC_BP",
-    "spo2": "SPO2",
-    "respiration_rate": "RESPIRATION_RATE",
-    "tidal_volume": "TIDAL_VOLUME",
-    "core_temperature": "CORE_TEMPERATURE",
-}
-
 # Condition type -> class name mapping
 CONDITION_MAP = {
     "ChronicAnemia": "ChronicAnemia",
@@ -240,15 +228,9 @@ class PulseSimEngine(BaseEngine):
         if not check_pulse_available():
             return self._simulate_fallback(params)
 
-        # Build channel list
-        channel_names = params.get("channels", [ch.value for ch in SignalChannel])
-        enabled_channels = []
-        for ch_name in channel_names:
-            enum_name = CHANNEL_MAP.get(ch_name, ch_name.upper())
-            try:
-                enabled_channels.append(SignalChannel[enum_name])
-            except KeyError:
-                warnings.warn(f"Unknown channel: {ch_name}, skipping")
+        # Pulse always emits the full 8-channel set; no user-configurable subset.
+        enabled_channels = list(SignalChannel)
+        channel_names = [ch.value for ch in enabled_channels]
 
         # Build patient config
         patient = PulsePatientConfig()

@@ -36,6 +36,7 @@ data/
 agents/*/workspace/sessions/
 agents/*/workspace/runs/
 agents/simulator/workspace/param_history/
+agents/simulator/workspace/memory/
 agents/post_processor/workspace/memory/
 
 # Virtual Engine source code (temp storage for development)

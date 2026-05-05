@@ -20,7 +20,7 @@ agents:
     # AWS Bedrock:       bedrock/us.anthropic.claude-sonnet-4-5-20250929-v1:0
     # GCP Vertex AI:     vertex_ai/claude-sonnet-4-5-20250929
     # OpenAI:            openai/gpt-4o
-    model: anthropic/claude-sonnet-4-6
+    model: anthropic/claude-haiku-4-5-20251001
     provider: auto
     max_tokens: 4096
     context_window_tokens: 65536
@@ -34,7 +34,7 @@ agents:
     architecture: batch_sampler
     runs_retention: 100
 
-    default_model: anthropic/claude-sonnet-4-6
+    default_model: anthropic/claude-haiku-4-5-20251001
     default_temperature: 0.3
     default_max_tokens: 4096
     default_max_iterations: 10
@@ -59,12 +59,12 @@ agents:
           false: 0.5
 
     models:
-      primer:     anthropic/claude-sonnet-4-6
-      bank_synth: anthropic/claude-sonnet-4-6
-      filter:     anthropic/claude-sonnet-4-6
+      primer:     anthropic/claude-haiku-4-5-20251001
+      bank_synth: anthropic/claude-haiku-4-5-20251001
+      filter:     anthropic/claude-haiku-4-5-20251001
       critic:     anthropic/claude-sonnet-4-6
-      reviser:    anthropic/claude-sonnet-4-6
-      narrator:   anthropic/claude-sonnet-4-6
+      reviser:    anthropic/claude-haiku-4-5-20251001
+      narrator:   anthropic/claude-haiku-4-5-20251001
 
     temperatures:
       primer:     0.2

@@ -48,6 +48,12 @@ class ParamSpec:
     ignored_when: dict[str, Any] = field(default_factory=dict)
     conflicts_with: tuple[str, ...] = field(default_factory=tuple)
     json_only: bool = False
+    # When true on a 2-element array[float]/array[int] param, mechanical
+    # sampling emits [v, v] (one value drawn from spec.range, duplicated)
+    # instead of the usual [min_drawn, max_drawn] sorted pair. Used for
+    # carb_range / time_range params where each candidate should pin the
+    # meal/event to a single deterministic value rather than a sub-window.
+    sample_as_point: bool = False
     # Compound structure for array[object]
     item_schema: dict[str, Any] = field(default_factory=dict)
 
@@ -143,6 +149,7 @@ def _parse_param(name: str, spec: dict[str, Any]) -> ParamSpec:
         ignored_when=dict(spec.get("ignored_when") or {}),
         conflicts_with=tuple(spec.get("conflicts_with") or []),
         json_only=bool(spec.get("json_only", False)),
+        sample_as_point=bool(spec.get("sample_as_point", False)),
         item_schema=dict(spec.get("item_schema") or {}),
     )
 

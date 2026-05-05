@@ -26,6 +26,7 @@ from agents.simulator.sampling.hash import params_hash
 from agents.simulator.sub_agents.critic import CriticAgent
 from agents.simulator.sub_agents.narrator import NarratorAgent
 from agents.simulator.sub_agents.reviser import ReviserAgent
+from agents.simulator.tracing import trace_scope
 
 logger = logging.getLogger(__name__)
 
@@ -39,13 +40,17 @@ def _pre_flight_engine_check(engine_name: str, params: dict) -> str | None:
     """
     if engine_name == "virtualhome":
         try:
-            from engines.virtualhome.script_grammar import validate_script
+            from engines.virtualhome.script_grammar import (
+                known_class_names_for_params,
+                validate_script,
+            )
         except Exception:
             return None
         script = params.get("script")
         if not isinstance(script, list):
             return None
-        problems = validate_script(script)
+        whitelist = known_class_names_for_params(params)
+        problems = validate_script(script, known_class_names=whitelist)
         if problems:
             return "script " + "; ".join(problems[:3])
     elif engine_name == "pulse":
@@ -72,6 +77,10 @@ def _pre_flight_engine_check(engine_name: str, params: dict) -> str | None:
                 reason = _validate_pulse_item(entry, allowed, per_type_fields, shared_fields)
                 if reason is not None:
                     return f"{pname}[{i}]: {reason}"
+        from agents.simulator.pipeline.sample import _validate_pulse_patient_bmi
+        bmi_msg = _validate_pulse_patient_bmi(params)
+        if bmi_msg is not None:
+            return bmi_msg
     return None
 
 
@@ -95,142 +104,150 @@ async def run_finalize(deps: AgentDeps, bb: BatchBlackboard) -> None:
 
     async def _process(cand: Candidate) -> None:
         async with semaphore:
-            params = dict(cand.sampled_params)
-            verdict: str = "REVISE"
-            last_reason: str = ""
-            last_suggestions: list[str] = []
+            with trace_scope(
+                candidate_index=cand.index,
+                candidate_hash=params_hash(cand.sampled_params),
+                stage="finalize",
+            ):
+                params = dict(cand.sampled_params)
+                verdict: str = "REVISE"
+                last_reason: str = ""
+                last_suggestions: list[str] = []
 
-            for rnd in range(max_rev + 1):
-                critic = CriticAgent(
-                    deps,
-                    engine_name=bb.engine_name,
-                    user_query=bb.user_query,
-                    candidate_params=params,
-                    revision_round=rnd,
-                )
-                cres = await critic.run()
-                if not cres.committed:
-                    cand.status = "finalize_failed"
-                    cand.error = f"critic did not commit: {cres.error}"
-                    return
-                crit = cres.output or {}
-                verdict = str(crit.get("verdict", "FAIL")).upper()
-                last_reason = str(crit.get("reason", ""))
-                last_suggestions = list(crit.get("suggestions") or [])
-                cand.critic_log.append(
-                    {
-                        "round": rnd,
-                        "verdict": verdict,
-                        "reason": last_reason,
-                        "suggestions": last_suggestions,
-                    }
-                )
-
-                if verdict == "PASS":
-                    break
-                if verdict == "FAIL":
-                    cand.status = "finalize_failed"
-                    cand.error = f"critic FAIL: {last_reason}"
-                    return
-                # verdict == REVISE; reviser run (if we have budget).
-                if rnd == max_rev:
-                    cand.status = "finalize_failed"
-                    cand.error = f"max_revisions exhausted (last: {last_reason})"
-                    return
-                reviser = ReviserAgent(
-                    deps,
-                    engine_name=bb.engine_name,
-                    user_query=bb.user_query,
-                    candidate_params=params,
-                    critic_reason=last_reason,
-                    critic_suggestions=last_suggestions,
-                )
-                rres = await reviser.run()
-                if not rres.committed:
-                    cand.status = "finalize_failed"
-                    cand.error = f"reviser did not commit: {rres.error}"
-                    return
-                revised = (rres.output or {}).get("revised_params")
-                if not isinstance(revised, dict) or not revised:
-                    cand.status = "finalize_failed"
-                    cand.error = "reviser returned empty/invalid revised_params"
-                    return
-                params = revised
-
-            # Schema-level post-critic validation — catches reviser-introduced
-            # values that violate range/options (e.g. 'pir' in
-            # enabled_sensor_types) before we spend minutes on engine.simulate.
-            if engine is not None:
-                try:
-                    engine.validate_params(params)
-                except Exception as exc:
-                    cand.status = "finalize_failed"
-                    cand.error = f"post-revise validate_params: {exc}"
-                    return
-
-            # Engine-specific deep pre-flight check (script grammars,
-            # graph consistency, etc. that are NOT in PARAMETERS.json but
-            # would crash engine.simulate anyway).
-            deep_error = _pre_flight_engine_check(bb.engine_name, params)
-            if deep_error:
-                cand.status = "finalize_failed"
-                cand.error = f"pre-flight: {deep_error}"
-                return
-
-            # Post-revise dedup gate.
-            async with lock:
-                local_survivors = set(survivor_hashes)
-            collision, reason = check_post_revise_collision(
-                params,
-                history_hashes=history_hashes,
-                survivor_hashes=local_survivors,
-            )
-            if collision and resample_on_collision:
-                # Single retry with an explicit "avoid" hint to the reviser.
-                reviser = ReviserAgent(
-                    deps,
-                    engine_name=bb.engine_name,
-                    user_query=bb.user_query,
-                    candidate_params=params,
-                    critic_reason=f"Post-revise collision: {reason}",
-                    critic_suggestions=[
-                        f"Make the params distinct from prior runs ({reason})."
-                    ],
-                )
-                rres = await reviser.run()
-                revised = (rres.output or {}).get("revised_params") if rres.committed else None
-                if isinstance(revised, dict) and revised:
-                    params = revised
-                    collision, reason = check_post_revise_collision(
-                        params,
-                        history_hashes=history_hashes,
-                        survivor_hashes=local_survivors,
+                for rnd in range(max_rev + 1):
+                    with trace_scope(role="critic", revision_round=rnd):
+                        critic = CriticAgent(
+                            deps,
+                            engine_name=bb.engine_name,
+                            user_query=bb.user_query,
+                            candidate_params=params,
+                            revision_round=rnd,
+                        )
+                        cres = await critic.run()
+                    if not cres.committed:
+                        cand.status = "finalize_failed"
+                        cand.error = f"critic did not commit: {cres.error}"
+                        return
+                    crit = cres.output or {}
+                    verdict = str(crit.get("verdict", "FAIL")).upper()
+                    last_reason = str(crit.get("reason", ""))
+                    last_suggestions = list(crit.get("suggestions") or [])
+                    cand.critic_log.append(
+                        {
+                            "round": rnd,
+                            "verdict": verdict,
+                            "reason": last_reason,
+                            "suggestions": last_suggestions,
+                        }
                     )
-            if collision:
-                cand.status = "finalize_failed"
-                cand.error = f"post-revise collision ({reason})"
-                return
 
-            # Narrator.
-            narrator = NarratorAgent(
-                deps,
-                engine_name=bb.engine_name,
-                user_query=bb.user_query,
-                final_params=params,
-            )
-            nres = await narrator.run()
-            if nres.committed:
-                cand.narrative = str((nres.output or {}).get("narrative", ""))
-            else:
-                logger.warning(
-                    "narrator failed for candidate %d: %s", cand.index, nres.error
+                    if verdict == "PASS":
+                        break
+                    if verdict == "FAIL":
+                        cand.status = "finalize_failed"
+                        cand.error = f"critic FAIL: {last_reason}"
+                        return
+                    # verdict == REVISE; reviser run (if we have budget).
+                    if rnd == max_rev:
+                        cand.status = "finalize_failed"
+                        cand.error = f"max_revisions exhausted (last: {last_reason})"
+                        return
+                    with trace_scope(role="reviser", revision_round=rnd):
+                        reviser = ReviserAgent(
+                            deps,
+                            engine_name=bb.engine_name,
+                            user_query=bb.user_query,
+                            candidate_params=params,
+                            critic_reason=last_reason,
+                            critic_suggestions=last_suggestions,
+                        )
+                        rres = await reviser.run()
+                    if not rres.committed:
+                        cand.status = "finalize_failed"
+                        cand.error = f"reviser did not commit: {rres.error}"
+                        return
+                    revised = (rres.output or {}).get("revised_params")
+                    if not isinstance(revised, dict) or not revised:
+                        cand.status = "finalize_failed"
+                        cand.error = "reviser returned empty/invalid revised_params"
+                        return
+                    params = revised
+
+                # Schema-level post-critic validation — catches reviser-introduced
+                # values that violate range/options (e.g. 'pir' in
+                # enabled_sensor_types) before we spend minutes on engine.simulate.
+                if engine is not None:
+                    try:
+                        engine.validate_params(params)
+                    except Exception as exc:
+                        cand.status = "finalize_failed"
+                        cand.error = f"post-revise validate_params: {exc}"
+                        return
+
+                # Engine-specific deep pre-flight check (script grammars,
+                # graph consistency, etc. that are NOT in PARAMETERS.json but
+                # would crash engine.simulate anyway).
+                deep_error = _pre_flight_engine_check(bb.engine_name, params)
+                if deep_error:
+                    cand.status = "finalize_failed"
+                    cand.error = f"pre-flight: {deep_error}"
+                    return
+
+                # Post-revise dedup gate.
+                async with lock:
+                    local_survivors = set(survivor_hashes)
+                collision, reason = check_post_revise_collision(
+                    params,
+                    history_hashes=history_hashes,
+                    survivor_hashes=local_survivors,
                 )
-                cand.narrative = ""
+                if collision and resample_on_collision:
+                    with trace_scope(role="reviser_collision_retry"):
+                        reviser = ReviserAgent(
+                            deps,
+                            engine_name=bb.engine_name,
+                            user_query=bb.user_query,
+                            candidate_params=params,
+                            critic_reason=f"Post-revise collision: {reason}",
+                            critic_suggestions=[
+                                f"Make the params distinct from prior runs ({reason})."
+                            ],
+                        )
+                        rres = await reviser.run()
+                    revised = (rres.output or {}).get("revised_params") if rres.committed else None
+                    if isinstance(revised, dict) and revised:
+                        params = revised
+                        collision, reason = check_post_revise_collision(
+                            params,
+                            history_hashes=history_hashes,
+                            survivor_hashes=local_survivors,
+                        )
+                if collision:
+                    cand.status = "finalize_failed"
+                    cand.error = f"post-revise collision ({reason})"
+                    return
 
-            cand.final_params = params
-            cand.status = "finalized"
-            async with lock:
-                survivor_hashes.add(params_hash(params))
+                # Narrator.
+                with trace_scope(role="narrator"):
+                    narrator = NarratorAgent(
+                        deps,
+                        engine_name=bb.engine_name,
+                        user_query=bb.user_query,
+                        final_params=params,
+                    )
+                    nres = await narrator.run()
+                if nres.committed:
+                    cand.narrative = str((nres.output or {}).get("narrative", ""))
+                else:
+                    logger.warning(
+                        "narrator failed for candidate %d: %s", cand.index, nres.error
+                    )
+                    cand.narrative = ""
+
+                cand.final_params = params
+                cand.status = "finalized"
+                async with lock:
+                    survivor_hashes.add(params_hash(params))
 
     await asyncio.gather(*(_process(c) for c in survivors))
 

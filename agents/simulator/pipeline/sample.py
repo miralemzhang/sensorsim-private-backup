@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import logging
 import random
+import re
 
 from agents.simulator.blackboard import BatchBlackboard, Candidate
 from agents.simulator.deps import AgentDeps
@@ -53,6 +54,8 @@ def run_sample(deps: AgentDeps, bb: BatchBlackboard, *, seed: int | None = None)
     # Engine-specific post-processing.
     if bb.engine_name == "neuromotion" and poses_durations_pool:
         _apply_poses_durations_pool(sampled, poses_durations_pool, seed=seed)
+    elif bb.engine_name == "pulse":
+        _enforce_pulse_bmi_band(sampled, schema, rng=random.Random(seed))
 
     # Run engine.validate_params to mark obvious junk as invalid up front.
     try:
@@ -94,20 +97,57 @@ def run_sample(deps: AgentDeps, bb: BatchBlackboard, *, seed: int | None = None)
     bb.persist()
 
 
+_VH_BARE_VERB_RE = re.compile(r"^\s*([A-Za-z]+)\b")
+
+
+def _normalize_vh_line(raw: str, supported_verbs: set[str]) -> str:
+    """Wrap a leading bare verb in ``[ ]`` if it is a supported VH verb.
+
+    LLMs (notably Haiku) sometimes emit ``WALK kitchen (1)`` instead of
+    ``[WALK] kitchen (1)``. validate_script's regex requires the bracketed
+    form, so without normalization every line fails and the whole bank
+    collapses to empty. We absorb that one common dialect; anything else
+    stays as-is so validate_script can flag it.
+    """
+    if not isinstance(raw, str):
+        return raw
+    s = raw.lstrip()
+    if s.startswith("["):
+        return raw
+    m = _VH_BARE_VERB_RE.match(s)
+    if m and m.group(1).lower() in supported_verbs:
+        return f"[{m.group(1)}] {s[m.end():].lstrip()}"
+    return raw
+
+
 def _sanitize_virtualhome_bank(bank: dict) -> None:
-    """Drop bank entries whose script uses verbs VH does not support.
+    """Normalize bracket form, then drop bank entries that still violate
+    the engine's script grammar.
 
     ``bank_synth`` sometimes emits realistic-sounding verbs (like ``POUR``)
-    that are not in :data:`engines.virtualhome.script_grammar.SUPPORTED_VERBS`.
-    We run the engine's own ``validate_script`` on each candidate script and
-    keep only those with zero problems. Safer to prune than to fail at
+    that are not in :data:`engines.virtualhome.script_grammar.SUPPORTED_VERBS`,
+    or omits the ``[ ]`` around the verb. We first normalize the bracket
+    form, then run the engine's own ``validate_script`` and keep only
+    entries with zero problems. Safer to prune than to fail at
     engine.simulate (3-minute cost).
     """
     try:
-        from engines.virtualhome.script_grammar import validate_script
+        from engines.virtualhome.script_grammar import SUPPORTED_VERBS, validate_script
     except Exception as exc:
         logger.warning("Unable to import validate_script for VH bank: %s", exc)
         return
+
+    # Derive the apartment scene's class_name whitelist so hallucinated
+    # objects (chair, bed, toilet, food, sofa, …) are pruned at bank-sanitize
+    # time. Sample.py later pairs scripts with the candidate's scene; for
+    # virtualhome only 'apartment' is shipped, so the whitelist is stable.
+    try:
+        from engines.virtualhome.scenes import get_scene
+        from engines.virtualhome.script_grammar import class_names_from_graph
+        whitelist: set[str] | None = class_names_from_graph(get_scene("apartment"))
+    except Exception as exc:
+        logger.debug("Unable to derive VH apartment whitelist: %s", exc)
+        whitelist = None
 
     scripts = bank.get("script")
     if not isinstance(scripts, list):
@@ -115,11 +155,22 @@ def _sanitize_virtualhome_bank(bank: dict) -> None:
     kept: list = []
     dropped = 0
     for entry in scripts:
+        # LLMs sometimes wrap each entry as a dict with the lines under a
+        # named key — observed dialects: {"narrative", "lines"},
+        # {"description", "entries"}, {"name", "script"}, {"steps": [...]}.
+        # Unwrap any of them before validating.
+        if isinstance(entry, dict):
+            for key in ("lines", "entries", "script", "steps", "actions"):
+                value = entry.get(key)
+                if isinstance(value, list):
+                    entry = value
+                    break
         if not isinstance(entry, list):
             dropped += 1
             continue
+        normalized = [_normalize_vh_line(line, SUPPORTED_VERBS) for line in entry]
         try:
-            problems = validate_script(entry)
+            problems = validate_script(normalized, known_class_names=whitelist)
         except Exception as exc:
             logger.debug("validate_script raised on entry: %s", exc)
             dropped += 1
@@ -127,12 +178,18 @@ def _sanitize_virtualhome_bank(bank: dict) -> None:
         if problems:
             dropped += 1
             continue
-        kept.append(entry)
+        kept.append(normalized)
     if dropped:
         logger.info(
             "virtualhome bank: kept %d scripts, dropped %d invalid",
             len(kept),
             dropped,
+        )
+    if scripts and not kept:
+        raise ValueError(
+            f"virtualhome bank: all {len(scripts)} script entries failed "
+            f"validate_script after normalization — bank_synth output unusable. "
+            f"Inspect the trace's commit_param_bank arguments to diagnose."
         )
     bank["script"] = kept
 
@@ -176,6 +233,41 @@ def _sanitize_pulse_bank(bank: dict, schema) -> None:
                 param_name, len(kept), len(entries) - len(kept), dropped_samples,
             )
         bank[param_name] = kept
+
+
+def _enforce_pulse_bmi_band(
+    candidates: list[dict],
+    schema,
+    *,
+    rng: random.Random,
+) -> None:
+    """For ``use_custom_patient=True`` candidates, redraw ``weight_kg``
+    conditional on ``height_cm`` so BMI lands in [16, 30] ∩ schema range.
+
+    Pulse's adult patient validator hard-rejects BMI outside [16, 30].
+    Independent uniform sampling of (height, weight) over their schema ranges
+    leaves ~70% of pairs outside the band, wasting candidates. Joint
+    construction makes the band hit by construction. If the band intersects
+    weight_kg's schema range to an empty interval (extreme heights),
+    leave weight_kg untouched — the existing _validate_pulse_patient_bmi
+    safety net then flags the candidate as ``invalid``.
+    """
+    BMI_LO, BMI_HI = 16.0, 30.0
+    w_spec = schema.parameters.get("weight_kg")
+    w_lo_schema, w_hi_schema = (
+        w_spec.range if w_spec and w_spec.range else (40.0, 110.0)
+    )
+    for params in candidates:
+        if not params.get("use_custom_patient"):
+            continue
+        h = params.get("height_cm")
+        if not isinstance(h, (int, float)) or h <= 0:
+            continue
+        h_m2 = (h / 100.0) ** 2
+        w_lo = max(w_lo_schema, BMI_LO * h_m2)
+        w_hi = min(w_hi_schema, BMI_HI * h_m2)
+        if w_lo <= w_hi:
+            params["weight_kg"] = rng.uniform(w_lo, w_hi)
 
 
 def _validate_pulse_patient_bmi(params: dict) -> str | None:
