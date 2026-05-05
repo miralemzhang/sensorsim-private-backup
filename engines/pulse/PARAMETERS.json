@@ -42,6 +42,7 @@
       "group": "initialization",
       "priority": "set_if_mentioned",
       "semantic_role": "patient_template",
+      "depends_on": {"use_custom_patient": false},
       "agent_hint": "Use StandardMale/StandardFemale for generic scenarios. Bradycardic / Tachycardic for slow / fast resting heart-rate baselines. Overweight / Underweight for body-composition extremes. Ventilated for a patient already on mechanical ventilation. ExtremeMale/Female for boundary-condition stress tests. Use named patients (Carol, Gus, Jane, Joel, Nathan, Rick, Hassan, Jeff, Cynthia, Soldier) for demographic variety. If the narrative specifies demographics or baseline vitals, set use_custom_patient=true instead — but note custom-patient stabilization adds ~stabilization_time_s seconds of compute."
     },
     "use_custom_patient": {

@@ -14,7 +14,12 @@ from __future__ import annotations
 from pathlib import Path
 
 from agents.post_processor.agent.tools.registry import ToolRegistry
-from agents.post_processor.agent.tools.web import WebFetchTool, WebSearchTool
+from agents.post_processor.agent.tools.web import (
+    ArxivSearchTool,
+    PubMedSearchTool,
+    WebFetchTool,
+    WebSearchTool,
+)
 from agents.post_processor.config.schema import WebConfig
 
 from agents.simulator.deps import AgentDeps
@@ -40,7 +45,8 @@ query. Domain-level facts only — never engine API syntax. Downstream stages
 
 HARD BUDGET (must respect)
 --------------------------
-- At most 8 `web_search` calls total.
+- At most 8 search calls total, shared across `web_search`, `arxiv_search`,
+  and `pubmed_search` combined.
 - At most 8 `web_fetch` calls total.
 - Commit by calling `commit_knowledge_prime` after the LAST append_memory,
   even if you think more research would be ideal.
@@ -117,7 +123,8 @@ Workflow (follow in order)
        medium).
      • low — items the schema offers but the query does not touch.
 6. **Spend the budget in priority order:**
-     • high + (missing or stub) → MUST search. For each: 1-2 `web_search`
+     • high + (missing or stub) → MUST search. For each: 1-2 search calls
+       (any of `web_search` / `arxiv_search` / `pubmed_search`)
        → 0-2 `web_fetch` → 1 `append_memory` writing under the convention.
        Each new section MUST include at least one rule of the form
        *"if <field> ∈ <range>, then <other field> ∈ <range>"*.
@@ -145,7 +152,7 @@ _COMMIT_SCHEMA = {
     "properties": {
         "did_search": {
             "type": "boolean",
-            "description": "True if web_search was used this turn.",
+            "description": "True if any of web_search / arxiv_search / pubmed_search was used this turn.",
         },
         "sections_touched": {
             "type": "array",
@@ -254,6 +261,8 @@ class PrimerAgent(SubAgentBase):
         registry.register(AppendMemoryTool(workspace=workspace, engine_name=self._engine_name))
         registry.register(ReadEngineParametersTool())
         registry.register(WebSearchTool(self._web_config.search))
+        registry.register(ArxivSearchTool(self._web_config.search))
+        registry.register(PubMedSearchTool(self._web_config.search))
         registry.register(WebFetchTool(self._web_config))
 
         commit = CommitTool(

@@ -137,6 +137,16 @@ def sample_array_numeric(
     else:
         length = max(1, default_len + rng.choice([-1, 0, 0, 1]))
     lo, hi = (spec.range or (0.0, 1.0))
+
+    # sample_as_point: 2-element [min, max] params (carb_range, time_range)
+    # where each candidate should pin to ONE deterministic value. Draw a
+    # single v from spec.range and emit [v, v].
+    if spec.sample_as_point and default_len == 2:
+        v = rng.randint(int(lo), int(hi)) if is_int else rng.uniform(lo, hi)
+        if lo == hi:
+            v = int(lo) if is_int else float(lo)
+        return [v, v]
+
     values = []
     for _ in range(length):
         if is_int:

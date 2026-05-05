@@ -67,7 +67,7 @@
       "default": [0.0, 0.8, 0.0],
       "range": [0, 1.0],
       "group": "excitation",
-      "priority": "set_if_mentioned",
+      "priority": "always_set",
       "semantic_role": "excitation_pattern",
       "agent_hint": "Ramp pattern [start, peak, end] as fraction of MVC. 'light contraction' -> [0,0.3,0], 'strong grip' -> [0,0.8,0], 'sustained hold' -> [0.5,0.5,0.5], 'fatigue test' -> [0.3,0.3,0.3,0.3,0.3]."
     },
@@ -205,7 +205,7 @@
       "range": [50, 500],
       "unit": "fibres/mm2",
       "group": "physiology",
-      "priority": "advanced",
+      "priority": "always_set",
       "semantic_role": "physiology_parameter"
     },
     "depth_range": {

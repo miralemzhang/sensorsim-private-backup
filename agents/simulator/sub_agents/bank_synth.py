@@ -85,6 +85,23 @@ BANK_TARGETS: dict[str, list[tuple[str, str]]] = {
             "open/default/grasp/flex/ext/rdev/udev, combinable with '+'. "
             "Start and end with 'default'.",
         ),
+        (
+            "conduction_velocity",
+            "Muscle fiber conduction velocity distribution as a 2-element "
+            "list [mean, std] in m/s. Each bank entry is ONE such pair "
+            "(e.g. [3.8, 0.3]); the sampler picks one entry per candidate. "
+            "HARD CONSTRAINT: BioMime's training set covered cv mean in "
+            "[3.0, 4.5] m/s with small std — straying outside is "
+            "extrapolation and produces unrealistic MUAPs. Keep mean in "
+            "[3.2, 4.4] and std in [0.2, 0.5]. Bias the pool to span fiber-"
+            "type composition: ~5 entries 'slow / Type-I dominant / "
+            "endurance' (mean 3.2-3.6, std 0.20-0.30); ~5 entries 'mixed "
+            "average adult' (mean 3.7-4.0, std 0.25-0.35); ~5 entries "
+            "'fast / Type-II dominant / sprinter' (mean 4.1-4.4, std "
+            "0.30-0.40). For 'fatigued' or 'elderly' scenarios bias toward "
+            "the slow end; for 'trained athletes' or 'high-force grip' "
+            "bias toward the fast end.",
+        ),
     ],
     "mgipsim": [
         (
