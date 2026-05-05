@@ -196,7 +196,64 @@ BANK_TARGETS: dict[str, list[tuple[str, str]]] = {
             "min ≤ max.",
         ),
     ],
-    "wimusim": [],      # placeholder — custom_* overrides are opt-in
+    "wimusim": [
+        (
+            "motion_activity_id",
+            "REALDISP activity ID (1-33). **Most queries should leave this "
+            "bank EMPTY** — the sampler's path-split already gives uniform "
+            "coverage of all 33 activities, which is the desired default for "
+            "diverse synthetic data. Only populate this bank when the user "
+            "query EXPLICITLY narrows to a specific activity or small group: "
+            "e.g. 'walking gait analysis' → [1, 1, 1, ...] (all 1=Walking) "
+            "to override the path-split; 'lower-body exercises' → mix of "
+            "[26, 27, 28, 29, 30] (knee/leg activities); 'arm motion' → mix "
+            "of [19, 20, 21, 22, 23, 24, 25]. When in doubt, return an empty "
+            "list. Activity ID map: 1=Walking, 2=Jogging, 3=Running, "
+            "4=Jump Up, 5=Jump Front&Back, 6=Jump Sideways, 7=Jump Open/"
+            "Closed, 8=Jump Rope, 9-10=Trunk Twist, 11-13=Waist Bends, "
+            "14=Reach Heels, 15-16=Lateral Bend, 17=Forward Stretching, "
+            "18=Twist Combined, 19-25=Arm exercises, 26-30=Leg/Knee "
+            "exercises, 31=Rowing, 32=Elliptic Bike, 33=Cycling. Each bank "
+            "entry is a BARE INTEGER (e.g. 1, not [1] or {'id': 1})."
+        ),
+        (
+            "loose_strap",
+            "RUA (right upper arm) velcro slip flag. Each bank entry is a "
+            "bare boolean (true / false). Real-world deployments overwhelmingly "
+            "use properly fitted straps, so the pool MUST be skewed: ~12/15 "
+            "false (well-fitted, baseline) and ~3/15 true (loose strap, +3 cm "
+            "and +45° on RUA). Do NOT split 50/50 — that would over-represent "
+            "a degenerate placement case. If the user query explicitly asks "
+            "for 'placement noise' or 'strap robustness', shift toward 6/15 "
+            "true, 9/15 false. If the query says 'clean' or 'lab-grade', "
+            "leave the bank empty so all candidates fall back to false."
+        ),
+        (
+            "placement_perturbation_pair",
+            "**Compound key — pipeline/sample.py post-processes each entry "
+            "into separate `placement_perturbation_m` and "
+            "`placement_perturbation_deg` candidate fields.** Each bank entry "
+            "is a dict {m: float, deg: float} where m is in meters [0, 0.1] "
+            "and deg is in degrees [0, 30]. The two values MUST be physically "
+            "coupled — the same fitting event (snug/realistic/loose strap) "
+            "causes both translational drift (m) and angular drift (deg), so "
+            "their magnitudes must match by tier. NEVER emit pairs like "
+            "{m: 0.0, deg: 25} or {m: 0.09, deg: 0} — those are non-physical. "
+            "Suggested skewed pool of 15 entries (real-world distribution): "
+            "  • 6 'ideal/lab' entries: {m: 0.0, deg: 0.0} (perfectly placed); "
+            "  • 5 'realistic' entries: m in [0.005, 0.025], deg in [2, 8] "
+            "(small drift, well-fitted); "
+            "  • 3 'moderate' entries: m in [0.03, 0.05], deg in [10, 18] "
+            "(noticeable misplacement); "
+            "  • 1 'loose/extreme' entry: m in [0.06, 0.09], deg in [20, 28] "
+            "(severe — used sparingly). "
+            "If user query says 'clean / lab-grade / controlled', collapse "
+            "the pool to mostly the 'ideal' tier. If query says 'placement "
+            "robustness / cross-session / strap noise', shift mass to "
+            "'realistic' + 'moderate' tiers. If query says nothing about "
+            "placement, use the suggested skewed pool above."
+        ),
+    ],
 }
 
 

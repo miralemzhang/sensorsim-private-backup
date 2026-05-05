@@ -1,7 +1,20 @@
-"""WIMUSimEngine -- BaseEngine wrapper for WIMUSim wearable-IMU simulation."""
+"""WIMUSimEngine -- BaseEngine wrapper for WIMUSim wearable-IMU simulation.
+
+This engine sources its Dynamics (per-joint quaternion trajectories) from the
+REALDISP motion clip library at ``engines/wimusim/clips/manifest.json``. Use
+``scripts/download_realdisp.py`` and ``scripts/build_clip_library.py`` to
+populate the library before running the engine.
+
+The agent picks a ``motion_activity_id`` (REALDISP 1-33) per candidate; the
+engine uses ``random_seed`` to deterministically pick one concrete clip from
+all clips matching that activity_id, slice/tile to ``duration_s`` length, and
+feed it through the WIMUSim B/D/P/H/E pipeline.
+"""
 
 from __future__ import annotations
 
+import functools
+import json
 import sys
 from copy import deepcopy
 from pathlib import Path
@@ -13,6 +26,7 @@ from engines.base import BaseEngine, SimulationResult
 from engines.registry import EngineRegistry
 
 ENGINE_DIR = Path(__file__).resolve().parent
+MANIFEST_PATH = ENGINE_DIR / "clips" / "manifest.json"
 
 
 def _ensure_wimusim_imports():
@@ -26,18 +40,39 @@ def _ensure_wimusim_imports():
         sys.path.insert(0, p)
 
 
-def _quat_axis_angle(axis: str, angle):
-    import torch
-    half = angle / 2
-    c, s = torch.cos(half), torch.sin(half)
-    zeros = torch.zeros_like(angle)
-    if axis == "x":
-        return torch.stack([c, s, zeros, zeros], dim=-1)
-    if axis == "y":
-        return torch.stack([c, zeros, s, zeros], dim=-1)
-    if axis == "z":
-        return torch.stack([c, zeros, zeros, s], dim=-1)
-    raise ValueError(f"bad axis {axis}")
+@functools.lru_cache(maxsize=1)
+def _load_manifest() -> dict[int, list[dict]]:
+    """Load the clip manifest once, group by activity_id.
+
+    Returns ``{activity_id: [clip_entry, ...]}``.
+    """
+    if not MANIFEST_PATH.exists():
+        raise FileNotFoundError(
+            f"Clip manifest not found at {MANIFEST_PATH}. "
+            "Run engines/wimusim/scripts/build_clip_library.py first."
+        )
+    raw = json.loads(MANIFEST_PATH.read_text())
+    by_act: dict[int, list[dict]] = {}
+    for entry in raw["clips"]:
+        by_act.setdefault(int(entry["activity_id"]), []).append(entry)
+    return by_act
+
+
+def _pick_clip_for_activity(activity_id: int, seed: int) -> dict:
+    """Deterministically pick one clip whose activity_id matches.
+
+    Same (activity_id, seed) always returns the same clip — reproducibility.
+    """
+    by_act = _load_manifest()
+    if activity_id not in by_act:
+        available = sorted(by_act.keys())
+        raise ValueError(
+            f"No clips for activity_id={activity_id}. Available: {available}"
+        )
+    entries = by_act[activity_id]
+    rng = np.random.default_rng(seed)
+    idx = int(rng.integers(0, len(entries)))
+    return entries[idx]
 
 
 @EngineRegistry.register
@@ -50,7 +85,7 @@ class WIMUSimEngine(BaseEngine):
 
     @property
     def version(self) -> str:
-        return "0.1.0"
+        return "0.2.0"
 
     @property
     def modality(self) -> str:
@@ -58,7 +93,7 @@ class WIMUSimEngine(BaseEngine):
 
     @property
     def description(self) -> str:
-        return "WIMUSim -- wearable IMU simulation via B/D/P/H/E parameterization"
+        return "WIMUSim -- IMU simulation from REALDISP motion clip library (B/D/P/H/E)"
 
     # ------------------------------------------------------------------
     # Parameter -> (B, D, P, H, E) builders
@@ -133,111 +168,79 @@ class WIMUSimEngine(BaseEngine):
             ba=ba, bg=bg, sa=sa, sg=sg, device=device, requires_grad=False
         )
 
-    def _build_D(self, params, realdisp, torch_mod, device):
+    def _slice_or_tile_clip(
+        self, clip: dict, n_target: int, seed: int
+    ) -> dict:
+        """Slice a random window of length n_target out of the clip, or tile.
+
+        - clip["n_frames"] > n_target: random start (rng seeded) → slice.
+        - clip["n_frames"] == n_target: identity.
+        - clip["n_frames"] < n_target: repeat-tile to >= n_target then slice [:n_target].
+        """
+        T = int(clip["n_frames"])
+        if T == n_target:
+            return clip
+
+        out: dict = {"sample_rate_hz": clip["sample_rate_hz"]}
+
+        if T > n_target:
+            # Use a fresh RNG seeded with seed + 1 so the window pick differs from
+            # the clip-pick draw upstream.
+            rng = np.random.default_rng(seed + 1)
+            start = int(rng.integers(0, T - n_target + 1))
+            end = start + n_target
+            out["orientation"] = {
+                joint: q[start:end] for joint, q in clip["orientation"].items()
+            }
+            out["translation"] = clip["translation"][start:end]
+        else:
+            # Tile end-to-end. REALDISP activities are mostly periodic so the
+            # discontinuity at clip boundary is acceptable for v1.
+            import torch
+            n_repeats = (n_target + T - 1) // T  # ceil div
+            out["orientation"] = {
+                joint: torch.cat([q] * n_repeats, dim=0)[:n_target]
+                for joint, q in clip["orientation"].items()
+            }
+            out["translation"] = torch.cat([clip["translation"]] * n_repeats, dim=0)[
+                :n_target
+            ]
+        out["n_frames"] = n_target
+        return out
+
+    def _build_D(self, params, realdisp, torch_mod, device, *, clip_entry: dict):
+        """Build Dynamics from a REALDISP motion clip."""
+        import torch
         from wimusim.wimusim import WIMUSim
 
         duration_s = float(params["duration_s"])
         sample_rate = float(params["sample_rate"])
-        n = int(round(duration_s * sample_rate))
-        t = torch_mod.linspace(0.0, n / sample_rate, n)
-        identity = torch_mod.tensor([1.0, 0.0, 0.0, 0.0]).expand(n, 4).clone()
-
-        joints = ["BASE", "PELVIS", "R_CLAVICLE", "L_CLAVICLE",
-                  "R_SHOULDER", "L_SHOULDER", "R_ELBOW", "L_ELBOW",
-                  "R_HIP", "L_HIP", "R_KNEE", "L_KNEE"]
-
-        preset = params.get("motion_preset", "walk")
-
-        if preset == "walk":
-            stride_hz = float(params.get("stride_hz", 1.0))
-            swing_rad = np.deg2rad(float(params.get("swing_deg", 25.0)))
-            fwd = float(params.get("forward_speed_mps", 1.0))
-
-            translation = torch_mod.stack(
-                [fwd * t,
-                 torch_mod.zeros_like(t),
-                 0.03 * torch_mod.sin(2 * np.pi * 2.0 * t)],
-                dim=-1,
+        if abs(sample_rate - 50.0) > 1e-6:
+            raise ValueError(
+                f"sample_rate must be 50.0 Hz (REALDISP native); got {sample_rate}. "
+                "Resampling is not supported in v1."
             )
-            stride_w = 2 * np.pi * stride_hz
-            R_shoulder_angle = swing_rad * torch_mod.sin(stride_w * t)
-            L_shoulder_angle = -R_shoulder_angle
-            R_hip_angle = -R_shoulder_angle
-            L_hip_angle = R_shoulder_angle
-            elbow_angle = 0.3 * torch_mod.abs(R_shoulder_angle)
-            knee_angle = 0.5 * (torch_mod.sin(stride_w * t) - 0.5).clamp(min=0) * np.deg2rad(30)
+        n_target = int(round(duration_s * 50.0))
+        seed = int(params.get("random_seed", 0))
 
-            orientation = {
-                "BASE":        identity,
-                "PELVIS":      identity,
-                "R_CLAVICLE":  identity,
-                "L_CLAVICLE":  identity,
-                "R_SHOULDER":  _quat_axis_angle("y", R_shoulder_angle),
-                "L_SHOULDER":  _quat_axis_angle("y", L_shoulder_angle),
-                "R_ELBOW":     _quat_axis_angle("z", elbow_angle),
-                "L_ELBOW":     _quat_axis_angle("z", -elbow_angle),
-                "R_HIP":       _quat_axis_angle("y", R_hip_angle),
-                "L_HIP":       _quat_axis_angle("y", L_hip_angle),
-                "R_KNEE":      _quat_axis_angle("y", -knee_angle),
-                "L_KNEE":      _quat_axis_angle("y", -knee_angle),
-            }
+        clip = torch.load(clip_entry["path"], map_location=device, weights_only=False)
+        clip = self._slice_or_tile_clip(clip, n_target, seed)
 
-        elif preset == "idle":
-            translation = torch_mod.zeros((n, 3))
-            micro = np.deg2rad(0.5) * torch_mod.sin(2 * np.pi * 0.3 * t)
-            orientation = {j: identity.clone() for j in joints}
-            orientation["PELVIS"] = _quat_axis_angle("y", micro)
-
-        elif preset == "arm_swing":
-            stride_hz = float(params.get("stride_hz", 1.0))
-            swing_rad = np.deg2rad(float(params.get("swing_deg", 25.0)))
-            stride_w = 2 * np.pi * stride_hz
-            R_shoulder_angle = swing_rad * torch_mod.sin(stride_w * t)
-            L_shoulder_angle = -R_shoulder_angle
-            elbow_angle = 0.3 * torch_mod.abs(R_shoulder_angle)
-            translation = torch_mod.zeros((n, 3))
-            orientation = {j: identity.clone() for j in joints}
-            orientation["R_SHOULDER"] = _quat_axis_angle("y", R_shoulder_angle)
-            orientation["L_SHOULDER"] = _quat_axis_angle("y", L_shoulder_angle)
-            orientation["R_ELBOW"] = _quat_axis_angle("z", elbow_angle)
-            orientation["L_ELBOW"] = _quat_axis_angle("z", -elbow_angle)
-
-        elif preset == "custom":
-            overrides = params.get("custom_D_overrides", {})
-            if not overrides or "orientation" not in overrides:
-                raise ValueError(
-                    "motion_preset='custom' requires custom_D_overrides with "
-                    "{'orientation': {...}, 'translation': [[x,y,z], ...]}"
-                )
-            t_raw = overrides.get("translation")
-            if t_raw is None:
-                translation = torch_mod.zeros((n, 3))
-            else:
-                translation = torch_mod.tensor(np.asarray(t_raw, dtype=np.float32))
-                if translation.shape != (n, 3):
-                    raise ValueError(
-                        f"custom translation shape {tuple(translation.shape)} != ({n}, 3)"
-                    )
-            orientation = {}
-            for joint, quats in overrides["orientation"].items():
-                q = torch_mod.tensor(np.asarray(quats, dtype=np.float32))
-                if q.shape != (n, 4):
-                    raise ValueError(
-                        f"custom orientation[{joint}] shape {tuple(q.shape)} != ({n}, 4)"
-                    )
-                norms = q.norm(dim=-1)
-                if not torch_mod.allclose(norms, torch_mod.ones_like(norms), atol=1e-4):
-                    raise ValueError(f"custom orientation[{joint}] has non-unit quaternions")
-                orientation[joint] = q
-            for j in joints:
-                orientation.setdefault(j, identity.clone())
+        # Move tensors to device if not already
+        orientation = {
+            joint: q.to(device) if hasattr(q, "to") else torch_mod.tensor(q, device=device)
+            for joint, q in clip["orientation"].items()
+        }
+        translation = clip["translation"]
+        if hasattr(translation, "to"):
+            translation = translation.to(device)
         else:
-            raise ValueError(f"Unknown motion_preset: {preset}")
+            translation = torch_mod.tensor(translation, device=device)
 
         return WIMUSim.Dynamics(
             orientation=orientation,
-            sample_rate=sample_rate,
             translation={"XYZ": translation},
+            sample_rate=50.0,
             data_type="tensor",
             device=device,
             requires_grad=False,
@@ -296,8 +299,11 @@ class WIMUSimEngine(BaseEngine):
         sample_rate = float(params["sample_rate"])
         n_samples = int(round(duration_s * sample_rate))
 
+        activity_id = int(params["motion_activity_id"])
+        clip_entry = _pick_clip_for_activity(activity_id, seed)
+
         B = self._build_B(params, realdisp, torch, device)
-        D = self._build_D(params, realdisp, torch, device)
+        D = self._build_D(params, realdisp, torch, device, clip_entry=clip_entry)
         P = self._build_P(params, realdisp, torch, device, rng)
         H = self._build_H(params, imu_names, torch, device)
         E = WIMUSim.Environment(
@@ -337,13 +343,19 @@ class WIMUSimEngine(BaseEngine):
                 "imu_names": used_imus,
                 "dataset_name": params.get("dataset_name"),
                 "sim_mode": params.get("sim_mode", "generate"),
-                "motion_preset": params.get("motion_preset", "walk"),
+                "activity_id": activity_id,
+                "activity_name": clip_entry["activity_name"],
+                "clip_id": clip_entry["clip_id"],
+                "subject": clip_entry["subject"],
+                "scenario": clip_entry["scenario"],
                 "signal_description": signal_description,
             },
             simulation_config={
                 "duration_s": duration_s,
                 "sample_rate_hz": sample_rate,
-                "motion_preset": params.get("motion_preset", "walk"),
+                "activity_id": activity_id,
+                "activity_name": clip_entry["activity_name"],
+                "clip_id": clip_entry["clip_id"],
             },
             parameters_used=params,
             engine_name=self.name,

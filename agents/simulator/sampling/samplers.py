@@ -288,7 +288,7 @@ def _root_candidate_values(spec: ParamSpec) -> list[Any]:
     """Return the candidate "gate" values we want to split N across for a root."""
     if spec.type == "bool":
         return [True, False]
-    if spec.type == "string" and spec.options:
+    if spec.type in ("string", "int") and spec.options:
         return list(spec.options)
     # conflicts_with owner where type is e.g. array[string]: the gate is
     # "set vs. unset" (non-null vs. null). We represent this with a special

@@ -35,6 +35,7 @@ def run_sample(deps: AgentDeps, bb: BatchBlackboard, *, seed: int | None = None)
     # Detach engine-specific compound bank keys before they reach the sampler.
     bank = dict(bb.param_bank)
     poses_durations_pool = bank.pop("poses_and_durations", None)
+    placement_perturbation_pool = bank.pop("placement_perturbation_pair", None)
 
     # Engine-specific bank sanitation (drop invalid bank entries up front so
     # the sampler doesn't propagate them into N candidates).
@@ -56,6 +57,10 @@ def run_sample(deps: AgentDeps, bb: BatchBlackboard, *, seed: int | None = None)
         _apply_poses_durations_pool(sampled, poses_durations_pool, seed=seed)
     elif bb.engine_name == "pulse":
         _enforce_pulse_bmi_band(sampled, schema, rng=random.Random(seed))
+    elif bb.engine_name == "wimusim" and placement_perturbation_pool:
+        _apply_placement_perturbation_pool(
+            sampled, placement_perturbation_pool, seed=seed
+        )
 
     # Run engine.validate_params to mark obvious junk as invalid up front.
     try:
@@ -334,3 +339,32 @@ def _apply_poses_durations_pool(
         entry = rng.choice(valid_entries)
         cand["poses"] = list(entry["poses"])
         cand["durations"] = list(entry["durations"])
+
+
+def _apply_placement_perturbation_pool(
+    candidates: list[dict],
+    pool: list[dict],
+    *,
+    seed: int | None,
+) -> None:
+    """Overwrite placement_perturbation_m/_deg from a co-generated bank pair.
+
+    Independent leaf sampling decouples translational and angular drift, but
+    physically the same fitting event causes both — sloppy strap means both
+    rp and ro deviate by matching magnitude tiers. bank_synth ships pairs
+    {m, deg} aligned by tier; this helper draws ONE pair per candidate and
+    writes both fields, preserving the coupling.
+    """
+    rng = random.Random(seed)
+    valid_entries = [
+        e for e in pool
+        if isinstance(e, dict)
+        and isinstance(e.get("m"), (int, float))
+        and isinstance(e.get("deg"), (int, float))
+    ]
+    if not valid_entries:
+        return
+    for cand in candidates:
+        entry = rng.choice(valid_entries)
+        cand["placement_perturbation_m"] = float(entry["m"])
+        cand["placement_perturbation_deg"] = float(entry["deg"])
