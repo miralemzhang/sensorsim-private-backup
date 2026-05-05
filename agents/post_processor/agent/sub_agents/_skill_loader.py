@@ -19,6 +19,7 @@ if TYPE_CHECKING:
 
 _SIGNAL_TYPE_TO_SKILL: dict[str, str] = {
     "cgm": "cgm_realism",
+    "ecg": "ecg_realism",
 }
 
 _SKILLS_ROOT = Path(__file__).resolve().parents[2] / "skills"

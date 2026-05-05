@@ -121,11 +121,15 @@ REFERENCE_RANGES_BINARY: dict[str, dict[str, Any]] = {
 # Empirical priors (per-cohort quantile bands, ETLed offline)
 # ──────────────────────────────────────────────────────
 
-# JSON lives next to the cgm_realism SKILL.md so the priors and the LLM
-# guidance ship together. See ``skills/cgm_realism/build_priors.py``.
+# JSON lives next to each signal-type's SKILL.md so the priors and the
+# LLM guidance ship together. See ``skills/<signal>_realism/build_priors.py``.
 _CGM_PRIORS_PATH = (
     Path(__file__).resolve().parents[2]
     / "skills" / "cgm_realism" / "cgm_priors.json"
+)
+_ECG_PRIORS_PATH = (
+    Path(__file__).resolve().parents[2]
+    / "skills" / "ecg_realism" / "ecg_priors.json"
 )
 
 
@@ -143,6 +147,150 @@ def _load_cgm_priors() -> dict | None:
     except (OSError, json.JSONDecodeError):
         logger.exception("failed to load %s", _CGM_PRIORS_PATH)
         return None
+
+
+@lru_cache(maxsize=1)
+def _load_ecg_priors() -> dict | None:
+    """Return the parsed ``ecg_priors.json`` dict, or None if unavailable."""
+    if not _ECG_PRIORS_PATH.is_file():
+        return None
+    try:
+        return json.loads(_ECG_PRIORS_PATH.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        logger.exception("failed to load %s", _ECG_PRIORS_PATH)
+        return None
+
+
+def _ecg_features_from_bb(bb: "Blackboard | None") -> dict | None:
+    """Extract feature vector for ECG k-NN matching.
+
+    Mirrors ``_sim_features_from_bb`` for CGM but uses age / sex / BMI /
+    baseline HR / SCP-ECG superclass instead of HbA1c / regimen.
+    """
+    if bb is None:
+        return None
+    params = (bb.request or {}).get("parameters", {}) or {}
+    if not params:
+        return None
+    out: dict[str, float | str | int] = {}
+    age = params.get("age") or params.get("age_yr")
+    if age is not None:
+        try:
+            out["age_yr"] = float(age)
+        except (TypeError, ValueError):
+            pass
+    sex = params.get("sex")
+    if sex is not None:
+        # Accept "M"/"F" strings or 0/1 numerics; map to PTB-XL convention
+        # (0 = female, 1 = male)
+        if isinstance(sex, str):
+            s = sex.strip().lower()
+            if s.startswith("f"):
+                out["sex"] = 0
+            elif s.startswith("m"):
+                out["sex"] = 1
+        elif isinstance(sex, (int, float)):
+            out["sex"] = int(sex)
+    weight = params.get("body_weight") or params.get("weight")
+    height = params.get("height")
+    try:
+        if weight is not None:
+            out["weight_kg"] = float(weight)
+        if height is not None:
+            h_m = float(height) / 100.0 if float(height) > 3 else float(height)
+            out["height_m"] = h_m
+        if "weight_kg" in out and "height_m" in out and out["height_m"] > 0:
+            out["bmi"] = out["weight_kg"] / (out["height_m"] ** 2)
+    except (TypeError, ValueError):
+        pass
+    hr = params.get("heart_rate_bpm") or params.get("baseline_hr_bpm") or params.get("heart_rate")
+    if hr is not None:
+        try:
+            out["baseline_hr_bpm"] = float(hr)
+        except (TypeError, ValueError):
+            pass
+    # SCP-ECG superclass derived from the actual Pulse input shape:
+    #   • timed_actions[i].rhythm  — for Arrhythmia entries
+    #   • conditions[i].type       — for ChronicVentricularSystolicDysfunction
+    #     and the few other conditions that map to a non-NORM bucket.
+    # Anything we cannot map confidently stays absent (the cohort selector
+    # then falls back to adult_pooled — a safer default than NORM).
+
+    # 1. Look for an Arrhythmia in timed_actions (this is where Pulse
+    #    actually puts the rhythm — never at the top level of params).
+    rhythm: str | None = None
+    actions = params.get("timed_actions") or []
+    if isinstance(actions, list):
+        for a in actions:
+            if not isinstance(a, dict):
+                continue
+            if str(a.get("type", "")).strip() == "Arrhythmia":
+                r = a.get("rhythm")
+                if isinstance(r, str) and r.strip():
+                    rhythm = r.strip()
+                    break
+
+    # Pulse rhythm enum → SCP-ECG superclass. NormalSinus is the only one
+    # that maps to NORM; everything else is a rhythm/conduction abnormality
+    # that we route to STTC (the only PTB-XL bucket whose contents include
+    # rhythm-class strips of comparable cohort size).
+    _RHYTHM_SUPERCLASS = {
+        "NormalSinus":                       "NORM",
+        "SinusBradycardia":                  "STTC",
+        "SinusTachycardia":                  "STTC",
+        "Asystole":                          "STTC",
+        "CoarseVentricularFibrillation":     "STTC",
+        "FineVentricularFibrillation":       "STTC",
+        "PulselessVentricularTachycardia":   "STTC",
+        "StableVentricularTachycardia":      "STTC",
+        "UnstableVentricularTachycardia":    "STTC",
+        "SinusPulselessElectricalActivity":  "STTC",
+    }
+
+    # 2. Normalize conditions to a list of type-strings.
+    cond = params.get("conditions") or []
+    if isinstance(cond, str):
+        cond = [cond]
+    cond_types: list[str] = []
+    for c in cond:
+        if isinstance(c, dict):
+            t = c.get("type") or c.get("name")
+            if isinstance(t, str): cond_types.append(t.strip())
+        elif isinstance(c, str):
+            cond_types.append(c.strip())
+
+    # Pulse condition type → SCP-ECG superclass (the only ones with
+    # a defensible mapping; others — Anemia, Pneumonia, Dehydration,
+    # Sepsis, COPD, etc. — affect ECG too subtly to bucket reliably,
+    # so we leave them unmapped and let the matcher fall back to
+    # adult_pooled.)
+    _CONDITION_SUPERCLASS = {
+        "ChronicVentricularSystolicDysfunction": "CD",
+        "ChronicPericardialEffusion":            "CD",
+    }
+
+    # 3. Pick the most specific superclass available. Order of authority:
+    #    arrhythmia rhythm  >  cardiac condition  >  default NORM (only if
+    #    we can prove it's truly NormalSinus / no condition; otherwise
+    #    leave unset so the cohort selector falls back to pooled).
+    sup: str | None = None
+    if rhythm in _RHYTHM_SUPERCLASS:
+        sup = _RHYTHM_SUPERCLASS[rhythm]
+    if sup is None or sup == "NORM":
+        for t in cond_types:
+            mapped = _CONDITION_SUPERCLASS.get(t)
+            if mapped is not None:
+                sup = mapped
+                break
+    if sup is None and not cond_types and (
+        rhythm == "NormalSinus" or rhythm is None
+    ):
+        # Truly default: no rhythm action and no condition → assume NORM.
+        sup = "NORM"
+
+    if sup:
+        out["scp_superclass"] = sup
+    return out or None
 
 
 def _sim_features_from_bb(bb: "Blackboard | None") -> dict | None:
@@ -201,23 +349,55 @@ def _feature_scales() -> dict[str, float]:
     return out
 
 
+@lru_cache(maxsize=1)
+def _ecg_feature_scales() -> dict[str, float]:
+    """Per-feature SD across all ECG subjects, used to standardize distances.
+
+    Sex is included as a numeric 0/1 feature; PTB-XL is roughly balanced
+    so its SD is ≈0.5, which gives a sex-mismatch contribution of about
+    (1.0/0.5)² = 4 to the squared distance — appropriately heavy weight,
+    since sex genuinely shifts QT, HR baseline, and QRS amplitude.
+    """
+    priors = _load_ecg_priors() or {}
+    subjects = priors.get("subjects", [])
+    keys = ("age_yr", "sex", "bmi", "baseline_hr_bpm")
+    out: dict[str, float] = {}
+    for k in keys:
+        vals = [s["features"].get(k) for s in subjects if k in s.get("features", {})]
+        vals = [v for v in vals if isinstance(v, (int, float))]
+        if vals:
+            sd = float(np.std(vals))
+            out[k] = sd if sd > 0 else 1.0
+    return out
+
+
 def _knn_neighbors(
     sim: dict,
     subjects: list[dict],
     *,
-    cohort_filter: str = "t1dm",
+    cohort_filter: str | None = "t1dm",
     k: int = 5,
+    scales: dict[str, float] | None = None,
+    same_class_key: str = "regimen",
 ) -> list[dict]:
     """Return top-k nearest subjects by standardized feature distance.
 
-    Same-regimen patients get their distance halved so they're preferred when
+    Same-class patients get their distance halved so they're preferred when
     available; missing features on either side are skipped (no penalty).
+
+    Generalized to support both the CGM matcher (cohort_filter="t1dm",
+    same_class_key="regimen") and the ECG matcher (cohort_filter=None
+    to scan all subjects, same_class_key="scp_superclass").
     """
-    scales = _feature_scales()
-    candidates = [s for s in subjects if s.get("cohort") == cohort_filter]
+    if scales is None:
+        scales = _feature_scales()
+    if cohort_filter is None:
+        candidates = list(subjects)
+    else:
+        candidates = [s for s in subjects if s.get("cohort") == cohort_filter]
     if not candidates or not sim:
         return []
-    sim_regimen = sim.get("regimen")
+    sim_class = sim.get(same_class_key)
     scored: list[tuple[float, dict]] = []
     for s in candidates:
         feat = s.get("features", {})
@@ -233,8 +413,9 @@ def _knn_neighbors(
         if n_used == 0:
             continue
         d = (sq / n_used) ** 0.5  # mean-squared, normalized for #features
-        if sim_regimen and s.get("regimen") == sim_regimen:
-            d *= 0.5  # prefer same-regimen
+        sub_class = s.get(same_class_key) or feat.get(same_class_key)
+        if sim_class and sub_class == sim_class:
+            d *= 0.5  # prefer same-class
         scored.append((d, s))
     scored.sort(key=lambda x: x[0])
     return [{"distance": round(d, 3), "subject": s} for d, s in scored[:k]]
@@ -261,6 +442,37 @@ def _select_cgm_cohort(bb: "Blackboard | None", priors: dict) -> str:
         candidate = "t1dm_adult_csii"
     sub = cohorts.get(candidate)
     if sub and sub.get("n", 0) >= 5:
+        return candidate
+    return pooled
+
+
+def _select_ecg_cohort(bb: "Blackboard | None", priors: dict) -> str:
+    """Pick the most specific PTB-XL cohort matching this run.
+
+    Pulse arrhythmia rhythm → ``adult_sttc``; cardiac dysfunction
+    condition → ``adult_cd`` or ``adult_hyp``; otherwise ``adult_norm``
+    when explicitly NORMAL_SINUS, falling back to ``adult_pooled`` when
+    the chosen sub-cohort has n<20.
+    """
+    cohorts = priors.get("cohorts", {}) or {}
+    pooled = "adult_pooled"
+    if bb is None:
+        return pooled
+    feat = _ecg_features_from_bb(bb) or {}
+    sup = feat.get("scp_superclass")
+    candidate = pooled
+    if sup == "STTC":
+        candidate = "adult_sttc"
+    elif sup == "CD":
+        candidate = "adult_cd"
+    elif sup == "HYP":
+        candidate = "adult_hyp"
+    elif sup == "MI":
+        candidate = "adult_mi"
+    elif sup == "NORM":
+        candidate = "adult_norm"
+    sub = cohorts.get(candidate)
+    if sub and sub.get("n", 0) >= 20:
         return candidate
     return pooled
 
@@ -1113,24 +1325,191 @@ class CompareReferenceTool(Tool):
 
         return lines
 
-    @staticmethod
-    def _analyze_ecg(arr: np.ndarray, fs: float) -> list[str]:
-        lines = []
-        amp_range = arr.max() - arr.min()
-        lines.append(f"  Amplitude range: {amp_range:.4f}")
-        lines.append(f"  RMS: {np.sqrt(np.mean(arr ** 2)):.4f}")
+    def _analyze_ecg(self, arr: np.ndarray, fs: float) -> list[str]:
+        from agents.post_processor.skills.ecg_realism.metrics import (
+            ECG_METRIC_LABELS, compute_ecg_metrics,
+        )
+        lines: list[str] = []
+        finite = arr[np.isfinite(arr)]
+        if finite.size == 0:
+            lines.append("  Signal is entirely NaN — cannot compute ECG metrics.")
+            return lines
 
-        # Check noise floor
-        if fs > 100:
-            from scipy.signal import butter, filtfilt
-            try:
-                b, a = butter(4, 50 / (fs / 2), btype="high")
-                noise = filtfilt(b, a, arr)
-                noise_rms = np.sqrt(np.mean(noise ** 2))
-                lines.append(f"  High-freq noise RMS (>50Hz): {noise_rms:.6f}")
-                lines.append(f"  Note: IEC 60601-2-25 requires system noise <= 15 uV RMS")
-            except Exception:
-                pass
+        # Basic continuous-signal stats first (always valid)
+        amp_range = float(finite.max() - finite.min())
+        lines.append(f"  Amplitude range: {amp_range:.4f} mV")
+        lines.append(f"  RMS: {float(np.sqrt(np.mean(finite ** 2))):.4f} mV")
+
+        # Compute the canonical metric set via metrics.py (neurokit2-backed).
+        # At low fs (Pulse 50 Hz) the QRS/QT/PR/T-amp keys are silently
+        # omitted; HR/HRV/baseline-wander/powerline still come through.
+        measured = compute_ecg_metrics(arr, fs)
+        if measured:
+            lines.append("\n  Computed metrics:")
+            for key, label in ECG_METRIC_LABELS:
+                v = measured.get(key)
+                if v is not None and np.isfinite(v):
+                    lines.append(f"    {label}: {v:.3f}")
+
+        # Physiological-bound warnings
+        warnings = physiological_warnings(arr, "ecg", fs)
+        if warnings:
+            lines.append("  PHYSIOLOGICAL WARNINGS:")
+            for w in warnings:
+                lines.append(f"    ⚠ {w}")
+
+        # Empirical priors — quantile bands from the matching PTB-XL cohort
+        priors = _load_ecg_priors()
+        if priors:
+            cohort_key = _select_ecg_cohort(self._bb, priors)
+            cohort = (priors.get("cohorts") or {}).get(cohort_key) or {}
+            cohort_metrics = cohort.get("metrics", {})
+            if cohort_metrics:
+                lines.append(
+                    f"\n  Empirical priors — PTB-XL cohort "
+                    f"'{cohort_key}' (n={cohort.get('n')}):"
+                )
+                for key, label in ECG_METRIC_LABELS:
+                    q = cohort_metrics.get(key)
+                    if not q:
+                        continue
+                    v = measured.get(key)
+                    if v is not None and np.isfinite(v):
+                        in_band = q["q5"] <= v <= q["q95"]
+                        flag = "in-band" if in_band else "OUT-OF-BAND"
+                        lines.append(
+                            f"    {label}: measured={v:.2f}  "
+                            f"empirical [q5={q['q5']:.2f}, q50={q['q50']:.2f}, "
+                            f"q95={q['q95']:.2f}] (n={q['n']}) → {flag}"
+                        )
+                    else:
+                        lines.append(
+                            f"    {label}: empirical [q5={q['q5']:.2f}, "
+                            f"q50={q['q50']:.2f}, q95={q['q95']:.2f}] (n={q['n']})"
+                        )
+
+            # Phenotype-conditional priors via k-NN over per-subject records.
+            sim = _ecg_features_from_bb(self._bb)
+            subjects = priors.get("subjects") or []
+            if sim and subjects:
+                neighbors = _knn_neighbors(
+                    sim, subjects,
+                    cohort_filter=None,
+                    k=5,
+                    scales=_ecg_feature_scales(),
+                    same_class_key="scp_superclass",
+                )
+                if neighbors:
+                    feat_str = ", ".join(
+                        f"{k}={v}"
+                        for k, v in sim.items()
+                        if isinstance(v, (int, float, str))
+                    )
+                    lines.append(
+                        f"\n  Phenotype-matched neighbors (k={len(neighbors)}, "
+                        f"sim features: {feat_str}):"
+                    )
+                    nbrs_str = ", ".join(
+                        f"{n['subject']['id']}(d={n['distance']})"
+                        for n in neighbors
+                    )
+                    lines.append(f"    Selected: {nbrs_str}")
+
+                    def _vals(metric_key: str) -> list[float]:
+                        return [
+                            n["subject"].get("metrics", {}).get(metric_key)
+                            for n in neighbors
+                            if isinstance(
+                                n["subject"].get("metrics", {}).get(metric_key),
+                                (int, float),
+                            )
+                        ]
+
+                    for key, label in ECG_METRIC_LABELS:
+                        vals = _vals(key)
+                        if len(vals) < 3:
+                            continue
+                        v_lo, v_med, v_hi = (
+                            float(np.quantile(vals, 0.05)),
+                            float(np.quantile(vals, 0.50)),
+                            float(np.quantile(vals, 0.95)),
+                        )
+                        v = measured.get(key)
+                        if v is not None and np.isfinite(v):
+                            in_band = v_lo <= v <= v_hi
+                            flag = "in-band" if in_band else "OUT-OF-BAND"
+                            lines.append(
+                                f"    {label}: measured={v:.2f}  "
+                                f"neighbor [q5={v_lo:.2f}, q50={v_med:.2f}, "
+                                f"q95={v_hi:.2f}] (n={len(vals)}) → {flag}"
+                            )
+                        else:
+                            lines.append(
+                                f"    {label}: neighbor [q5={v_lo:.2f}, "
+                                f"q50={v_med:.2f}, q95={v_hi:.2f}] (n={len(vals)})"
+                            )
+
+                    median_d = float(np.median([n["distance"] for n in neighbors]))
+                    if median_d > 1.0:
+                        lines.append(
+                            f"    Match quality: poor (median distance "
+                            f"{median_d:.2f}). Treat neighbor band with caution; "
+                            f"prefer pooled cohort band above when in doubt."
+                        )
+
+                # Per-neighbor LLM-derived prose summaries (built by
+                # ecg_realism/build_priors.py from real PTB-XL strips).
+                summaries = [
+                    (n["subject"]["id"], n["subject"].get("summary"))
+                    for n in neighbors
+                    if isinstance(n["subject"].get("summary"), dict)
+                       and n["subject"].get("summary")
+                ]
+                if summaries:
+                    lines.append(
+                        "\n  Neighbor exemplar summaries "
+                        "(LLM-derived from real PTB-XL strips):"
+                    )
+                    for sid, summ in summaries:
+                        lines.append(f"    [{sid}]")
+                        for k in (
+                            "qrs_morphology", "rhythm_pattern",
+                            "t_p_wave_features", "noise_character",
+                            "anomalies_observed", "realism_signature",
+                        ):
+                            v = summ.get(k)
+                            if v:
+                                lines.append(f"      {k}: {v}")
+
+            # Sensor-level priors — pooled across all PTB-XL strips.
+            sp = priors.get("sensor_priors") or {}
+            if sp:
+                bw = sp.get("baseline_wander_mv_pp") or {}
+                pl50 = sp.get("powerline_50hz_mv_rms") or {}
+                snr_q = sp.get("snr_db") or {}
+                if bw or pl50 or snr_q:
+                    lines.append(
+                        f"\n  Sensor-level priors — {sp.get('device','?')} "
+                        f"(pooled n_strips={sp.get('n_strips_pooled')}):"
+                    )
+                    def _fmt(q: dict, key: str, fmt: str = ".3f") -> str:
+                        v = q.get(key)
+                        return format(v, fmt) if isinstance(v, (int, float)) else "?"
+                    if bw:
+                        lines.append(
+                            f"    Baseline wander pp: q50={_fmt(bw,'q50')} mV "
+                            f"(IQR {_fmt(bw,'q25')}-{_fmt(bw,'q75')})"
+                        )
+                    if pl50:
+                        lines.append(
+                            f"    50 Hz powerline RMS: q50={_fmt(pl50,'q50','.4f')} mV "
+                            f"(IQR {_fmt(pl50,'q25','.4f')}-{_fmt(pl50,'q75','.4f')})"
+                        )
+                    if snr_q:
+                        lines.append(
+                            f"    SNR (dB): q50={_fmt(snr_q,'q50','.1f')} "
+                            f"(IQR {_fmt(snr_q,'q25','.1f')}-{_fmt(snr_q,'q75','.1f')})"
+                        )
 
         return lines
 

@@ -352,22 +352,32 @@ class PulseSimEngine(BaseEngine):
             "Pulse C++ engine not available. Using NeuroKit2 fallback "
             "(ECG only, no multi-channel physiology)."
         )
-        from .ecg_simulator import ECGSimulator, ECGSimulatorConfig
+        from .ecg_simulator import ECGSimulator, ECGSimulatorConfig, PatientConfig, Sex
 
         duration_s = params.get("duration_s", 10.0)
         sampling_rate = params.get("sampling_rate_hz", 50.0)
         heart_rate = params.get("heart_rate_bpm", 72.0)
+        sex_raw = str(params.get("sex", "Male")).strip().lower()
+        sex = Sex.FEMALE if sex_raw.startswith("f") else Sex.MALE
+        age = float(params.get("age_yr", params.get("age", 44.0)))
+        bmi = float(params.get("body_mass_index", params.get("bmi", 22.0)))
 
+        patient = PatientConfig(
+            sex=sex,
+            age_yr=age,
+            body_mass_index=bmi,
+            heart_rate_bpm=float(heart_rate),
+        )
         config = ECGSimulatorConfig(
-            duration_seconds=duration_s,
-            sampling_rate=int(sampling_rate),
-            heart_rate=heart_rate,
+            duration_s=duration_s,
+            sampling_rate_hz=float(sampling_rate),
+            patient=patient,
         )
         ecg_sim = ECGSimulator(config)
         ecg_result = ecg_sim.simulate()
 
-        signals = {"ecg_lead3": np.array(ecg_result.ecg_signal)}
-        time_arr = np.linspace(0, duration_s, len(ecg_result.ecg_signal))
+        signals = {"ecg_lead3": np.array(ecg_result.ecg_mv)}
+        time_arr = np.array(ecg_result.time_s)
 
         return SimulationResult(
             signals=signals,

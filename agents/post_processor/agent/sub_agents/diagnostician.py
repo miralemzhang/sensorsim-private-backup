@@ -67,6 +67,13 @@ PHYSIOLOGICAL CONSTRAINTS — recommendations must respect these bounds:
     nadir ≥ 40 mg/dL, peak ≤ 300 mg/dL. Sustained low (<54 mg/dL) durations
     > 30 min require explicit justification (severe hypo episode, not a
     typical pattern).
+  • ECG (lead III): voltage in [-3, +3] mV for nearly all recordings;
+    QRS amplitude in lead III is typically 0.3-1.5 mV (lower than lead II).
+    QRS duration normal 70-100 ms (≤ 120 ms is upper of normal); QT
+    400-450 ms (450-470 borderline, > 480 ms QTc is abnormal). Resting
+    HR 60-100 bpm; tachy > 100, brady < 60. Do NOT recommend modifications
+    that flatten QRS below 0.1 mV or stretch QRS > 200 ms — those break
+    detectability.
   • Heart rate: [40, 180] bpm at rest; up to 200 during exercise.
   • SpO₂: [88, 100]% — sustained <90% is clinical desaturation, rare.
   • Rate-of-change cap: CGM should not change > 15 mg/dL/min between
@@ -99,6 +106,14 @@ clinical statements:
     activity", DO NOT recommend add_exercise_excursions.
   • If narrative omits dawn phenomenon / does not mention overnight
     glucose rises, treat add_dawn_phenomenon as optional, not required.
+  • For ECG: if narrative describes the patient as "healthy" / "no
+    cardiac history" / "athletic", do NOT recommend modifications that
+    push HR variability or QT into pathological ranges, even if the
+    pooled cohort band (older, sicker PTB-XL average) suggests them.
+    Use the *neighbor band* instead, which respects phenotype.
+  • For ECG: if narrative explicitly states "normal sinus rhythm" or
+    "no arrhythmias", do NOT recommend dynamics modifications that
+    introduce ectopy or rhythm changes.
   • Rule of thumb: the narrative IS the patient's clinical truth. The
     cohort band is what *similar patients* show on average. When they
     disagree, the narrative wins for THIS patient.

@@ -36,6 +36,12 @@ _PHYSIOLOGICAL_BOUNDS: dict[str, tuple[float, float, float]] = {
     "spo2":           (70.0, 100.0,  5.0),  # %
     "respiration":    ( 4.0,  60.0,  5.0),  # breaths/min
     "temperature":    (32.0,  42.0,  0.5),  # °C
+    # Lead III ECG, mV. Clinical strips rarely exceed +/- 5 mV. The
+    # rate-of-change cap (mV/min) is a poor fit for ECG: a normal QRS
+    # upstroke is ~1 mV in ~10 ms = 6000 mV/min, so any meaningful
+    # value would trip every beat. We use a very large cap to keep the
+    # voltage clamp active while effectively disabling the ROC check.
+    "ecg":            (-5.0,   5.0, 1e6),   # mV
 }
 
 
@@ -99,9 +105,25 @@ _DYNAMICS_ALLOWED_TYPES: dict[str, set[str] | None] = {
     "add_exercise_excursions":       {"cgm"},
     "add_dawn_phenomenon":           {"cgm"},
     "add_baseline_drift":            {"cgm"},
-    "adjust_response_time":          None,
-    "add_ultradian":                 None,
+    # adjust_response_time is a low-pass smoothing filter (tau in seconds).
+    # Safe on slow signals (HR, BP, CGM, temperature, SpO2) where the
+    # physiological time-constant is meaningful. Applied to ECG it
+    # flattens QRS morphology to a slow trend — the validator will
+    # FAIL the run.
+    "adjust_response_time":          {"heart_rate", "blood_pressure",
+                                      "cgm", "temperature", "spo2",
+                                      "respiration"},
+    # ultradian cycles are 90-120 min — meaningless on a 10s ECG strip
+    # or any short window, but valid for long CGM / vitals traces.
+    "add_ultradian":                 {"heart_rate", "blood_pressure",
+                                      "cgm", "temperature", "spo2"},
     "add_signal_dropout":            None,
+    # rescale_t_wave: morphology-aware T-wave amplitude correction.
+    # Beat-segments with neurokit2 delineation, scales the deviation
+    # from the local baseline ONLY inside the T-wave window. Use this
+    # when the global gain (gain_offset) brings R-amp into band but
+    # T-amp is still high or the T:R ratio is wrong.
+    "rescale_t_wave":                {"ecg"},
 }
 
 logger = logging.getLogger(__name__)
@@ -415,9 +437,28 @@ class AddSignalDriftTool(Tool):
                 "drift_type": {
                     "type": "string",
                     "enum": ["baseline_wander", "calibration_drift_cgm", "sensitivity_drift",
-                             "sensor_lag", "warmup_transient"],
+                             "sensor_lag", "warmup_transient", "gain_offset",
+                             "highpass_filter"],
                 },
-                "parameters": {"type": "object", "description": "Drift-specific parameters"},
+                "parameters": {
+                    "type": "object",
+                    "description": (
+                        "Drift-specific parameters. For 'gain_offset' (any "
+                        "continuous signal): {gain: float (default 1.0, "
+                        "multiplicative), offset: float (default 0.0, "
+                        "additive in signal's native units)} — use this to "
+                        "rescale ECG R-amplitude or apply a constant DC "
+                        "shift. For 'highpass_filter' (any continuous "
+                        "signal): {cutoff_hz: float (default 0.05, AHA "
+                        "diagnostic standard)} — removes slow electrode "
+                        "drift while preserving respiratory baseline "
+                        "wander (use 0.5 Hz only if you intend to strip "
+                        "respiratory wander entirely and re-inject it). "
+                        "For "
+                        "'calibration_drift_cgm' (CGM only): {a0, a1, a2, "
+                        "b0} per Vettoretti 2019."
+                    ),
+                },
             },
             "required": ["signal_name", "drift_type"],
         }
@@ -450,7 +491,23 @@ class AddSignalDriftTool(Tool):
             "sensitivity_drift": self._sensitivity_drift,
             "sensor_lag": self._sensor_lag,
             "warmup_transient": self._warmup_transient,
+            "gain_offset": self._gain_offset,
+            "highpass_filter": self._highpass_filter,
         }
+
+        # Guard against the LLM picking the CGM-only calibration model on a
+        # non-CGM channel (it has random ~0.95 default a0 that ignores the
+        # gain/offset params the LLM tends to pass, silently producing the
+        # wrong transform and burning a Modifier dispatch).
+        if drift_type == "calibration_drift_cgm" and \
+                classify_signal(signal_name) != "cgm":
+            return (
+                f"Error: drift_type 'calibration_drift_cgm' is for CGM only. "
+                f"For other signals (ECG, EMG, etc.), use 'gain_offset' "
+                f"(constant gain + offset) or 'sensitivity_drift' "
+                f"(time-varying gain). Signal '{signal_name}' "
+                f"classified as '{classify_signal(signal_name)}'."
+            )
 
         func = dispatch.get(drift_type)
         if not func:
@@ -544,6 +601,45 @@ class AddSignalDriftTool(Tool):
         for i in range(1, len(arr)):
             lagged[i] = (1 - alpha) * lagged[i - 1] + alpha * arr[i]
         return lagged
+
+    @staticmethod
+    def _highpass_filter(arr: np.ndarray, fs: float, rng: np.random.Generator, params: dict, store: dict | None = None) -> np.ndarray:
+        """High-pass filter to remove slow drift / baseline wander.
+
+        Default cutoff 0.05 Hz matches AHA/ACC/HRS diagnostic ECG
+        standard — strips ultra-slow electrode/sensor drift while
+        preserving respiratory baseline wander (0.15–0.5 Hz) which is
+        a real, expected component of clinical ECG. Use a higher
+        cutoff (e.g. 0.5 Hz, IEC 60601-2-47 ambulatory) only when you
+        intend to remove respiratory wander entirely and re-inject a
+        controlled component via ``baseline_wander``.
+
+        This is the only modifier that *removes* rather than *adds*
+        signal content. Order-2 zero-phase Butterworth.
+        """
+        cutoff_hz = float(params.get("cutoff_hz", 0.05))
+        if fs <= 2 * cutoff_hz or arr.size < 8:
+            return arr
+        from scipy.signal import butter, filtfilt
+        try:
+            b, a = butter(2, cutoff_hz / (fs / 2), btype="high")
+            return filtfilt(b, a, arr).astype(arr.dtype, copy=False)
+        except Exception:
+            return arr
+
+    @staticmethod
+    def _gain_offset(arr: np.ndarray, fs: float, rng: np.random.Generator, params: dict, store: dict | None = None) -> np.ndarray:
+        """Constant affine transform: ``arr * gain + offset``.
+
+        Signal-agnostic. Primary use: rescaling ECG amplitudes
+        (R-amp / T-amp / overall envelope) to match an empirical band,
+        or applying a constant DC shift. Distinct from
+        ``sensitivity_drift`` (time-varying gain) and
+        ``calibration_drift_cgm`` (CGM-specific Vettoretti model).
+        """
+        gain = float(params.get("gain", 1.0))
+        offset = float(params.get("offset", 0.0))
+        return arr * gain + offset
 
     @staticmethod
     def _warmup_transient(arr: np.ndarray, fs: float, rng: np.random.Generator, params: dict, store: dict | None = None) -> np.ndarray:
@@ -825,7 +921,8 @@ class ModifySignalDynamicsTool(Tool):
                              "add_hypoglycemic_excursions", "add_hyperglycemic_excursions",
                              "add_exercise_excursions", "add_dawn_phenomenon",
                              "add_baseline_drift",
-                             "add_rsa", "add_fatigue_emg", "add_signal_dropout"],
+                             "add_rsa", "add_fatigue_emg", "add_signal_dropout",
+                             "rescale_t_wave"],
                 },
                 "parameters": {"type": "object", "description": "Modification-specific parameters"},
             },
@@ -887,6 +984,7 @@ class ModifySignalDynamicsTool(Tool):
             "add_rsa": self._add_rsa,
             "add_fatigue_emg": self._add_fatigue_emg,
             "add_signal_dropout": self._add_signal_dropout,
+            "rescale_t_wave": self._rescale_t_wave,
         }
 
         func = dispatch.get(modification)
@@ -1652,5 +1750,94 @@ class ModifySignalDynamicsTool(Tool):
             start = rng.integers(0, max(1, n - gap_length))
             result[start:start + gap_length] = np.nan
             dropped += gap_length
+
+        return result
+
+    @staticmethod
+    def _rescale_t_wave(arr: np.ndarray, fs: float, rng: np.random.Generator, params: dict, store: dict | None = None) -> np.ndarray:
+        """Morphology-aware T-wave rescaling — adjusts T:R ratio without
+        touching QRS.
+
+        Uses ``neurokit2.ecg_delineate`` (DWT method) to find T-wave
+        windows per beat. Inside each window, scales the deviation from
+        a per-beat isoelectric baseline (estimated from the PR segment
+        / pre-Q region) by the requested factor. Falls back to a
+        windowed gain on a fixed-offset T-window relative to each
+        R-peak when delineation fails.
+
+        Parameters:
+          ``t_gain`` (float, default 1.0): multiplicative scale on the
+            T-wave deviation from baseline. Use < 1 to flatten T,
+            > 1 to amplify, negative to invert.
+          ``preserve_baseline`` (bool, default True): when True, only
+            the deviation is scaled and the local baseline is
+            preserved. When False, the absolute T-wave samples are
+            scaled (less physiological).
+        """
+        t_gain = float(params.get("t_gain", 1.0))
+        preserve_baseline = bool(params.get("preserve_baseline", True))
+        if arr.size < int(fs * 2) or fs <= 0:
+            return arr  # too short for any meaningful T-wave detection
+
+        # Try neurokit2 delineation first (best precision when fs >= 100 Hz)
+        try:
+            import neurokit2 as nk
+            cleaned = np.asarray(nk.ecg_clean(arr, sampling_rate=fs), dtype=float)
+            rpeaks = np.asarray(
+                nk.ecg_findpeaks(cleaned, sampling_rate=fs)["ECG_R_Peaks"],
+                dtype=int,
+            )
+            t_onsets = t_offsets = None
+            if rpeaks.size >= 2 and fs >= 100.0:
+                import warnings as _warn
+                with _warn.catch_warnings():
+                    _warn.simplefilter("ignore")
+                    _, info = nk.ecg_delineate(
+                        cleaned, rpeaks=rpeaks, sampling_rate=fs,
+                        method="dwt", show=False,
+                    )
+                if isinstance(info, dict):
+                    t_onsets = np.asarray(info.get("ECG_T_Onsets") or [], dtype=float)
+                    t_offsets = np.asarray(info.get("ECG_T_Offsets") or [], dtype=float)
+        except Exception:
+            rpeaks = np.array([], dtype=int)
+            t_onsets = t_offsets = None
+
+        result = arr.copy().astype(float)
+        n = arr.size
+        if rpeaks.size < 2:
+            return result  # cannot localize T-windows; no-op
+
+        # Median RR for default fallback windows (T usually starts ~80 ms
+        # post-R-peak and ends ~half-RR after R)
+        rr_samples = float(np.median(np.diff(rpeaks)))
+
+        for i, ri in enumerate(rpeaks):
+            # Determine T-window start/end for this beat
+            if t_onsets is not None and t_offsets is not None and \
+               i < t_onsets.size and i < t_offsets.size and \
+               np.isfinite(t_onsets[i]) and np.isfinite(t_offsets[i]):
+                t_lo = int(t_onsets[i])
+                t_hi = int(t_offsets[i])
+            else:
+                t_lo = int(ri + 0.08 * fs)
+                t_hi = int(ri + min(rr_samples * 0.55, 0.45 * fs))
+            t_lo = max(0, min(n - 1, t_lo))
+            t_hi = max(t_lo + 1, min(n, t_hi))
+
+            # Per-beat baseline: median of the PR / pre-Q region
+            base_lo = max(0, int(ri - 0.20 * fs))
+            base_hi = max(base_lo + 1, int(ri - 0.05 * fs))
+            if base_hi > base_lo:
+                baseline = float(np.median(result[base_lo:base_hi]))
+            else:
+                baseline = 0.0
+
+            window = result[t_lo:t_hi]
+            if preserve_baseline:
+                rescaled = baseline + (window - baseline) * t_gain
+            else:
+                rescaled = window * t_gain
+            result[t_lo:t_hi] = rescaled
 
         return result

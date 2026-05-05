@@ -155,3 +155,62 @@
 - **Respiratory sinus arrhythmia (RSA):** Normal finding — HR increases on inspiration, decreases on expiration; more pronounced in young/fit adults; RR interval variation up to 10–15%.
 
 <cite:AHA/ACC ECG Guidelines; Goldberger's Clinical Electrocardiography; ACSM Exercise Testing Guidelines>
+
+## ECG Lead III – Waveform Characteristics
+
+- **Lead III** records the potential difference between left leg (+) and left arm (−); it is part of the frontal plane limb leads (I, II, III).
+- P-wave and T-wave in Lead III can be biphasic or inverted in normal subjects (especially with vertical or rightward QRS axis); this is a normal variant, not pathology.
+- QRS axis: Normal frontal axis −30° to +90°; Lead III QRS is positive when axis is rightward (> +60°), may be negative with leftward axis (left axis deviation, e.g., in LVH or LBBB).
+- In inferior MI, ST elevation in Lead III (and II, aVF) ≥ 1 mm is a key diagnostic criterion; reciprocal ST depression in aVL.
+- Lead III amplitude is generally lower than Lead II for P waves; T-wave inversion in Lead III alone (without II or aVF) is a normal variant in up to 30% of healthy adults.
+
+<cite:Goldberger's Clinical Electrocardiography, 9th ed.; AHA ECG Interpretation Guidelines>
+
+## PTB-XL ECG Cohort – Representative Patient Profile
+
+- **PTB-XL** is a large publicly available 12-lead ECG dataset (~21,837 records from ~18,885 patients) collected at Klinikum rechts der Isar, Munich; records are 10-second, 500 Hz (and 100 Hz) strips.
+- **Age range:** 0–95 years; median ~57 years; predominantly adult patients (18–80 yr most common).
+- **Sex split:** ~52% male, ~48% female.
+- **Diagnostic labels (superclasses):** Normal (NORM ~9,528 records), Myocardial Infarction (MI), ST/T-wave changes (STTC), Conduction Disturbance (CD), Hypertrophy (HYP). Normal sinus rhythm is the single largest class.
+- **Heart rate distribution:** Resting HR in dataset spans ~40–150 bpm; most normal records cluster 55–90 bpm; mild bradycardia (45–59 bpm) and mild tachycardia (100–120 bpm) are well-represented.
+- **Cardiac dysfunction subset:** Includes reduced-EF heart failure patterns (low voltage, LBBB, sinus tachycardia at rest 90–110 bpm), LVH (tall R waves, strain pattern), and ischemic ST changes.
+
+<cite:Wagner et al. (2020) "PTB-XL, a large publicly available electrocardiography dataset." Scientific Data 7:154. https://doi.org/10.1038/s41597-020-0495-6>
+
+## Cardiac Dysfunction – Reduced Contractility ECG and Hemodynamic Markers
+
+- **Reduced contractility (HFrEF, EF < 40%):** Resting HR typically 80–100 bpm due to compensatory sympathetic activation; may show LBBB (QRS > 120 ms), low QRS voltage, or nonspecific ST-T changes.
+- **Mild cardiac dysfunction (EF 40–50%, HFmrEF):** HR 75–95 bpm at rest; ECG may be near-normal or show subtle ST-T flattening; stroke volume reduced, pulse pressure may be narrowed.
+- **Contractility reduction in simulation:** Reducing cardiac contractility (e.g., 60–80% of normal) raises resting HR by ~10–20 bpm via baroreflex compensation; systolic BP may drop 5–15 mmHg; CO maintained near normal at mild dysfunction.
+- **Ejection fraction reference:** Normal EF 55–70%; mildly reduced 41–54%; reduced ≤ 40% (HFrEF per AHA/ACC 2022 guidelines).
+
+<cite:AHA/ACC Heart Failure Guidelines 2022; Guyton & Hall Medical Physiology 14th ed.>
+
+## Mild Tachycardia and Bradycardia – Clinical Thresholds
+
+- **Mild bradycardia:** HR 50–59 bpm; often asymptomatic; common in fit adults and athletes; sinus bradycardia with normal P-QRS morphology.
+- **Moderate bradycardia:** HR 40–49 bpm; may cause fatigue or near-syncope; requires evaluation if symptomatic.
+- **Mild tachycardia:** HR 100–110 bpm; sinus tachycardia; common with anxiety, mild dehydration, low-grade fever, or early cardiac dysfunction.
+- **Moderate tachycardia:** HR 110–130 bpm; warrants investigation for underlying cause (pain, hypovolemia, HF, thyrotoxicosis).
+- For PTB-XL-like diversity, target HR spread: bradycardia subset 45–59 bpm, normal 60–99 bpm, mild tachy 100–115 bpm; cardiac dysfunction subset 85–105 bpm.
+
+<cite:AHA/ACC Bradycardia Guidelines 2018; standard clinical physiology references>
+
+## BMI Effects on ECG Morphology
+
+- **Obesity (BMI 25–35):** Increased chest wall adipose tissue attenuates ECG voltage; QRS amplitude in limb leads may be reduced 10–20%; leftward QRS axis shift common due to diaphragm elevation.
+- **Low normal BMI (18–22):** Thinner chest wall → relatively higher QRS voltage; rightward or vertical axis more common in lean individuals.
+- **BMI 18–30 range (PTB-XL typical):** ECG morphology largely normal; subtle voltage and axis differences are within normal limits; no pathological low voltage expected below BMI ~35.
+- **Heart rate and BMI:** Each 5-unit BMI increase associated with ~1–2 bpm higher resting HR; obese adults (BMI 28–30) may have resting HR 5–10 bpm above lean counterparts.
+
+<cite:Correa et al. (2013) Obesity and ECG changes. J Electrocardiol; AHA ECG Interpretation Guidelines>
+
+## Age-Related ECG Changes (Adults 25–65 yr)
+
+- **PR interval:** Tends to lengthen slightly with age; mean ~160 ms at age 25, ~175 ms at age 65; values up to 200 ms remain normal.
+- **QRS axis:** Shifts leftward with age; young adults (25–35 yr) often have vertical/rightward axis (+60° to +90°); older adults (55–65 yr) more commonly −10° to +60°.
+- **QTc:** Lengthens slightly with age; men 25 yr ~400 ms, men 65 yr ~420 ms; women consistently ~10–20 ms longer than men at same age.
+- **T-wave amplitude:** Decreases slightly with age; T-wave inversion in Lead III is a normal variant at any adult age.
+- **Sinus arrhythmia:** More pronounced in younger adults (25–35 yr); diminishes with age; RR variation < 5% common in adults > 55 yr.
+
+<cite:Rautaharju et al. (1992) Normal ECG standards for adults. J Electrocardiol; Goldberger's Clinical Electrocardiography 9th ed.>

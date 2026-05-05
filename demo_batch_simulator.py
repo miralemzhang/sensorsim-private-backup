@@ -35,20 +35,20 @@ from agents.simulator.pipeline.resolve import run_resolve
 from agents.simulator.pipeline.sample import run_sample
 
 
-N_CANDIDATES = 20
-MODALITY = "cgm"
-CHANNELS = None  # let modality routing pick mgipsim
+N_CANDIDATES = 5
+MODALITY = "ecg_vitals"
+CHANNELS = ["ecg_lead3"]  # Lead III is what Pulse outputs
 USER_QUERY = (
-    "Generate diverse 24-hour CGM traces from the MGIPSim engine for adult "
-    "Type 1 diabetes patients spanning a range of glycemic control, body "
-    "composition, and dietary patterns. Include patients on multiple daily "
-    "injections (MDI) with realistic Asian and Western diet compositions, "
-    "varied HbA1c (6.5-9.5%), body weights (50-90 kg), and meal timings. "
-    "Some patients should show postprandial peaks, others should run more "
-    "stable; capture a mix of well-controlled and slightly suboptimal "
-    "control representative of the Shanghai T1DM cohort."
+    "Generate diverse 10-second Lead III ECG strips from the Pulse Physiology "
+    "engine for adult patients spanning a range of cardiovascular states. "
+    "Include healthy normal-sinus subjects with varied resting heart rates "
+    "(55-95 bpm), varied age (25-65 yr), and both sexes. A subset should "
+    "exhibit mild tachycardia or bradycardia, and a subset should reflect "
+    "cardiac dysfunction (reduced contractility, slightly elevated HR). "
+    "Vary BMI (18-30) and demographic features so the resulting strips span "
+    "the kinds of patients seen in the PTB-XL clinical ECG cohort."
 )
-OUTPUT_DIR = REPO_ROOT / "outputs" / "cgm_batch"
+OUTPUT_DIR = REPO_ROOT / "outputs" / "ecg_batch"
 SIMULATED_DIR = OUTPUT_DIR / "simulated"
 OUTPUT_FORMAT = "json"
 
