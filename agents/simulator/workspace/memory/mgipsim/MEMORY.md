@@ -193,3 +193,35 @@
 - **Stable but slightly elevated patient (HbA1c ~7.5-8.0%, 60-70 kg, Asian diet)**: Consistent but slightly under-dosed boluses; glucose runs 140-200 mg/dL most of day; postprandial peaks 180-220 mg/dL; TIR ~55-65%; minimal hypoglycemia; represents "stable suboptimal" control common in Shanghai cohort.
 
 <cite:Battelino et al., Diabetes Care 2019; Nathan et al., Diabetes Care 2008; Zhou et al., Shanghai T1DM dataset documentation>
+
+## Coupling: T1DM.ExtHovorka
+
+• **Extended Hovorka model** is the physiological glucose-insulin simulator used in mgipsim for T1DM; includes subcutaneous insulin absorption kinetics, meal carbohydrate absorption, and activity-induced glucose utilization. Suitable for simulating MDI (multiple daily injections) and pump therapy with realistic CGM traces.
+• **Model inputs**: basal insulin rate (U/hr), bolus insulin doses (U), meal carbohydrate intake (g), physical activity (speed/duration/incline). Outputs: blood glucose (mg/dL), insulin-on-board (IOB), glucose rate-of-change.
+• **Coupling to HbA1c**: Mean simulated glucose over 24h correlates to HbA1c via ADAG formula (mean glucose = 28.7 × HbA1c − 46.7); ExtHovorka traces with mean glucose 140 mg/dL correspond to HbA1c ~6.5%, mean 170 mg/dL → HbA1c ~7.5%, mean 212 mg/dL → HbA1c ~9.0%.
+
+<cite:Hovorka et al., Diabetes Care 2004; ADAG study, Nathan et al., Diabetes Care 2008>
+
+## Coupling: OpenLoop
+
+• **OpenLoop (MDI) strategy**: Fixed basal insulin infusion + carbohydrate-ratio bolus at meals. No feedback adjustment; glucose control depends entirely on accuracy of carb counting, bolus timing, and basal rate matching patient's insulin needs.
+• **Glucose variability in OpenLoop**: Typical CGM coefficient of variation 35-50% for well-controlled MDI patients (HbA1c 6.5-7.5%); increases to 50-70% for poorly controlled patients (HbA1c 8.5-9.5%). Postprandial peaks are the primary driver of variability; nocturnal glucose is more stable if basal rate is well-matched.
+• **Coupling to HbA1c and meal patterns**: OpenLoop patients with consistent meal timing and carb counting achieve TIR (70-180 mg/dL) >70% at HbA1c 6.5-7.0%; TIR drops to 50-65% at HbA1c 7.5-8.5%, and <35% at HbA1c 9.0-9.5%. Missed or under-dosed boluses are the primary cause of hyperglycemia in OpenLoop.
+
+<cite:ADA Standards of Medical Care 2024; Battelino et al., Diabetes Care 2019>
+
+## Field: bolus_multiplier
+
+• **bolus_multiplier effect on postprandial glucose**: Multiplier <1.0 (under-dosing) causes higher postprandial peaks and delayed return to baseline; multiplier >1.0 (over-dosing) increases hypoglycemia risk post-meal and 2-4h later. At multiplier=1.0 (normal dosing), postprandial peak occurs 60-90 min post-meal with rise of 40-80 mg/dL for typical 60-80g carb meal.
+• **Coupling to HbA1c**: Chronic bolus under-dosing (multiplier 0.7-0.8) shifts mean glucose +20-40 mg/dL, raising HbA1c by ~0.5-1.0%; over-dosing (multiplier 1.2-1.5) increases hypoglycemia frequency and TBR, potentially lowering HbA1c but increasing variability and hypoglycemia risk.
+• **Realistic MDI bolus multiplier range**: 0.8-1.2 reflects typical patient adherence and carb-counting accuracy; values <0.7 or >1.5 represent severe under/over-dosing and are clinically unrealistic for sustained use.
+
+<cite:ADA Standards of Medical Care 2024; Heinemann et al., Diabetes Technology & Therapeutics 2020>
+
+## Field: basal_multiplier
+
+• **basal_multiplier effect on overnight and fasting glucose**: Multiplier <1.0 (reduced basal) allows fasting glucose to drift upward 20-50 mg/dL over 8-10h overnight; multiplier >1.0 (increased basal) increases nocturnal hypoglycemia risk, especially 2-4 AM. At multiplier=1.0, well-matched basal maintains stable overnight glucose 80-120 mg/dL with minimal drift.
+• **Coupling to HbA1c and dawn phenomenon**: Chronic basal under-dosing (multiplier 0.7-0.8) causes fasting glucose 140-180 mg/dL and exacerbates dawn phenomenon (early-morning rise 20-40 mg/dL); over-dosing (multiplier 1.2-1.5) increases nocturnal hypoglycemia frequency (TBR <70 mg/dL >4% of night).
+• **Realistic MDI basal multiplier range**: 0.8-1.2 reflects typical patient adherence to basal insulin regimen; values <0.7 or >1.5 represent severe under/over-dosing and are clinically unrealistic for sustained use.
+
+<cite:ADA Standards of Medical Care 2024; Monnier et al., Diabetes Care 2007>
