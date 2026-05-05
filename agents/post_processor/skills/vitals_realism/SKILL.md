@@ -1,90 +1,125 @@
 ---
-description: "Vitals realism: BP, SpO2, respiration, temperature standards and variability"
+description: "Vital-sign realism: HR/BP/SpO2/Resp/TV/Temp variability + drift, surgical-cohort priors from VitalDB"
 metadata: '{"nanobot": {"always": false}}'
 ---
 
-# Vitals Realism Skill
+# Vital-sign Realism Skill (HR / BP / SpO2 / RR / TV / Temp)
 
-## A. Blood Pressure
+## A. Source dataset — VitalDB
 
-**Standards:**
-- ISO 81060-2:2018: Mean diff <= 5 mmHg, SD <= 8 mmHg
-- Beat-to-beat variability: individual beats vary -24 to +33 mmHg from behavioral factors
+Empirical priors come from a stratified sample of **102 intraoperative
+cases** from VitalDB (Lee et al. 2022, *Sci. Data* 9:279,
+doi:10.13026/x4td-x982 / 10.1038/s41597-022-01411-5, CC-BY 4.0). Each
+case is an anesthetized surgical patient on a ventilator; HRV / BPV /
+SpO2 distributions reflect that population — **not** awake-resting
+healthy subjects. See §G for the population caveat.
 
-**Variability (Pstras et al. PMC5394576):**
-- SBP SD (24h ABPM): 15.2 +/- 3.5 mmHg
-- DBP SD (24h ABPM): 13.0 +/- 2.6 mmHg
-- Daytime SBP SD: 13.6 mmHg, Nighttime: 11.2 +/- 4.1
+Tracks pulled per case (1-Hz numerics):
 
-**Mayer waves:**
-- Frequency: ~0.1 Hz
-- Amplitude: < 5 mmHg (rest), up to 20 mmHg (sympathoexcitation)
-- Source: Julien 2006
+```
+heart_rate     ← Solar8000/HR
+sbp            ← Solar8000/ART_SBP   (arterial line)
+dbp            ← Solar8000/ART_DBP
+spo2           ← Solar8000/PLETH_SPO2
+respiration    ← Solar8000/VENT_RR
+tidal_volume   ← Solar8000/VENT_TV
+temperature    ← Solar8000/BT
+```
 
-**Baroreflex sensitivity by age:**
-- Young (20-28y): 18.1 +/- 8.9 ms/mmHg
-- Middle (40-59y): 10.7 +/- 1.2 ms/mmHg
-- Elderly (60-77y): 6.0 +/- 0.6 ms/mmHg
-- Source: La Rovere et al. PMC6931942
+## B. Per-channel metrics encoded in the priors
 
-**Baroreflex phase:**
-- HF (respiratory): -30 degrees (supine)
-- LF (0.1 Hz): -54 degrees
-- Parasympathetic latency: 200-600 ms
-- Sympathetic latency: 2-3 seconds
-- Tilt reduces BRS by 53-63%
+| Channel | Metrics |
+|---|---|
+| `heart_rate` | mean / median / SD / CV % / RMSSD / pNN5 % / minute-mean drift SD |
+| `sbp`, `dbp` | mean / median / SD / RMSSD / Mayer-band power (0.05-0.15 Hz) |
+| `spo2` | mean / median / SD / % time below 94 / % below 88 / ODI per hour |
+| `respiration` | mean / median / SD / CV % |
+| `tidal_volume` | mean / SD / CV % / sigh rate per hour |
+| `temperature` | mean / SD / 30-min drift range |
 
-## B. SpO2
+## C. Cohorts
 
-**Standards:**
-- ISO 80601-2-61:2025 FDIS: Arms <= 3.0% over 70-100% SaO2
-- Averaging window: 2-16 seconds (most common 3s or 8s)
+Stratified by sex × age bucket:
 
-**Biases:**
-- Skin pigmentation: light +/-0.35%, dark +0.6-5.4% (PMC10391744)
-- Low perfusion: PI < 2.0 associated with increased bias (PMC11389527)
+| Cohort key | n | Selection rule |
+|---|---|---|
+| `adult_pooled` | 102 | always available |
+| `adult_male` | 51 | sex = M |
+| `adult_female` | 51 | sex = F |
+| `young` | 35 | 18 ≤ age ≤ 45 |
+| `middle` | 33 | 45 < age ≤ 65 |
+| `elderly` | 34 | age > 65 |
 
-**Desaturation:**
-- ODI normal: < 5 events/hour (PMC8889990)
-- Artifact rejection: > 2%/second change threshold (PMC553999)
+The cohort selector picks the most specific cohort (sex or age) with
+n ≥ 20; falls back to `adult_pooled` otherwise.
 
-## C. Respiration
+## D. k-NN neighbor matching
 
-**Impedance pneumography:**
-- Signal: deltaR = 0.2-5 Ohm p-p (normal ~1 Ohm)
+Standardized Euclidean distance over `(age_yr, sex, bmi, baseline_hr_bpm)`.
+Same-department surgical cases get distance halved.
 
-**Variability:**
-- Tidal volume CV%: 19-34% (mean 26.0+/-7.5%) (Loveridge et al. 1984)
-- Respiratory rate CV%: 16-22% (PMC8339683)
-- Sighs: ~12/hour, amplitude 2-5x tidal volume (Ramirez 2014)
-- Emphysema: CV 43.2+/-13.0%
-- Restrictive disease: CV 17.5+/-4.6%
+Authority order when judging realism:
+1. **Neighbor band** (5 phenotype-matched cases) — most specific
+2. **Pooled / age-sex cohort band** — fallback
+3. Literature `REFERENCE_RANGES` — coarse sanity floor (already in
+   `signal_analysis.py`; pre-existing; standards from Pstras 2024,
+   La Rovere 2019, Loveridge 1984, ISO 80601-2-56:2017, etc.)
 
-**Cheyne-Stokes respiration:**
-- Cycle: 45-90 s, crescendo-decrescendo pattern
+## E. Modifier tools that map to this skill's deficiencies
 
-## D. Temperature
+These are gated by `_DYNAMICS_ALLOWED_TYPES` in `signal_modifier.py`:
 
-**Circadian rhythm:**
-- Model: `T(t) = mesor + amplitude * cos(2*pi*(t - acrophase)/24h)`
-- Amplitude: 0.25-0.5 degC (peak-to-mesor) (PMC7678948)
-- Nadir: ~04:00
-- Peak: ~18:00
+| Deficiency category | Recommended tool |
+|---|---|
+| HR variability too low | `modify_signal_dynamics(modification="add_hrv")` |
+| HR-respiration coupling absent (RSA) | `modify_signal_dynamics(modification="add_rsa")` |
+| HR-BP coupling (baroreflex) | `modify_signal_dynamics(modification="add_baroreflex_coupling")` |
+| Beat-to-beat BP variability too low | `modify_signal_dynamics(modification="add_bpv")` |
+| SpO2 too smooth (no jitter) | `add_sensor_noise(noise_type="gaussian", snr_db=...)` |
+| SpO2 missing dropout events | `modify_signal_dynamics(modification="add_signal_dropout")` |
+| RR too regular | `modify_signal_dynamics(modification="add_brv")` |
+| Temperature drift absent | `add_signal_drift(drift_type="baseline_wander")` |
 
-**Ultradian rhythms:**
-- 1-2 hour stochastic oscillations (PMC5079224)
-- Smaller amplitude than circadian
+**Hard rule for the Diagnostician**: One Deficiency = one Modifier tool.
+Aggregate same-channel-same-tool concerns into one Deficiency.
 
-**Standards:**
-- ISO 80601-2-56:2017: +/- 0.3 degC (lab accuracy)
-- Digital resolution: +/- 0.1 degC
+## F. Cross-channel coupling caveat
 
-## E. Inter-Signal Coupling
+The post-processor's modifier loop processes channels **one at a time**.
+It can add HRV to HR and BPV to BP separately, but it cannot synthesize
+multi-channel coordinated event responses (e.g. drug bolus → simultaneous
+HR↑ + BP↑ + RR↑). Coordinated multi-channel events must come from Pulse
+C++ via `timed_actions`. The post-processor adds *single-channel
+texture*, not joint dynamics.
+
+Exception: `add_baroreflex_coupling` operates on HR using BP as a
+reference, so the HR↔BP relationship can be added post-hoc.
+
+## G. Population caveat — surgical, not resting
+
+VitalDB cases are anesthetized surgical patients. Compared to awake
+resting reference (e.g. Nunan et al. 2010 for HR/HRV in literature
+`REFERENCE_RANGES`), VitalDB shows:
+
+- **Tighter HR variability** under anesthesia (SDNN often 5-15 ms vs
+  awake 32-93 ms)
+- **Higher BP volatility** during surgical events (Mayer waves +
+  drug-induced spikes)
+- **Brief desat events** during airway manipulation (ODI > 0)
+- **Hypothermia** at start of case (~33-35 °C) warming over the case
+
+If the simulated narrative implies an *awake resting* subject, the
+matcher will still pull surgical-cohort neighbors. Use the literature
+`REFERENCE_RANGES` (already shown to the Diagnostician above the
+empirical-priors block) as the secondary authority for awake-context
+candidates.
+
+## H. Inter-signal coupling reference (literature, kept from prior version)
 
 | Coupling | Mechanism | Parameters |
 |---|---|---|
-| HR-BP (baroreflex) | BRS 13-23 ms/mmHg supine; BP leads HR by ~1.7s at LF | La Rovere, Bari et al. |
-| HR-Respiration (RSA) | HR peaks during late inspiration; +/-3-8 bpm | Task Force 1996 |
+| HR-BP (baroreflex) | BRS 13-23 ms/mmHg supine; BP leads HR by ~1.7 s at LF | La Rovere, Bari et al. |
+| HR-Respiration (RSA) | HR peaks during late inspiration; ±3-8 bpm | Task Force 1996 |
 | SpO2-Respiration | PaO2 oscillates ~10 mmHg at 12 bpm | Standard physiology |
 | Heart-to-breath ratio | Typically integer ratios (4:1 or 5:1) | Literature |
 | SpO2-HR | Desaturation triggers compensatory tachycardia | Standard physiology |

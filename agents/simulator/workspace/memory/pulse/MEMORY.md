@@ -214,3 +214,144 @@
 - **Sinus arrhythmia:** More pronounced in younger adults (25–35 yr); diminishes with age; RR variation < 5% common in adults > 55 yr.
 
 <cite:Rautaharju et al. (1992) Normal ECG standards for adults. J Electrocardiol; Goldberger's Clinical Electrocardiography 9th ed.>
+
+## Coupling: StandardMale
+
+**Healthy adult male baseline (age 25–65 yr):**
+- Heart rate: 60–80 bpm at rest (athletes 50–60 bpm); increases ~1 bpm per year of age.
+- Blood pressure: Systolic 110–120 mmHg, diastolic 70–80 mmHg; pulse pressure 30–50 mmHg.
+- ECG: Regular sinus rhythm, PR 120–200 ms, QRS < 120 ms, QTc ≤ 440 ms, isoelectric ST segment.
+- Respiratory rate: 12–16 breaths/min at rest; tidal volume ~500 mL.
+- If HR ∈ [60, 80] bpm and age ∈ [25, 65] yr, then QTc ∈ [390, 440] ms and PR ∈ [120, 180] ms.
+
+<cite:AHA normal values; Goldberger's Clinical Electrocardiography>
+
+## Coupling: StandardFemale
+
+**Healthy adult female baseline (age 25–65 yr):**
+- Heart rate: 60–85 bpm at rest (3–5 bpm higher than males at same age); athletes 50–65 bpm.
+- Blood pressure: Systolic 105–115 mmHg, diastolic 65–75 mmHg; pulse pressure 30–50 mmHg (slightly lower than males).
+- ECG: Regular sinus rhythm, PR 120–200 ms, QRS < 120 ms, QTc ≤ 460 ms (10–20 ms longer than males), isoelectric ST segment.
+- Respiratory rate: 12–18 breaths/min at rest; tidal volume ~500 mL.
+- If HR ∈ [60, 85] bpm and age ∈ [25, 65] yr, then QTc ∈ [400, 460] ms and PR ∈ [120, 180] ms.
+
+<cite:AHA normal values; Goldberger's Clinical Electrocardiography; Rautaharju et al. (1992)>
+
+## Coupling: ChronicVentricularSystolicDysfunction
+
+**Reduced contractility (EF < 50%, HFmrEF/HFrEF):**
+- Resting heart rate: 80–105 bpm (elevated due to sympathetic compensation); may show sinus tachycardia at rest.
+- Blood pressure: Systolic 100–115 mmHg (may be reduced 5–15 mmHg vs. healthy baseline); diastolic 60–75 mmHg; pulse pressure narrowed.
+- ECG: May show LBBB (QRS > 120 ms), low QRS voltage, nonspecific ST-T changes, or near-normal morphology in mild dysfunction.
+- Stroke volume: Reduced 30–40% vs. normal; cardiac output maintained near 4–5 L/min via elevated HR.
+- If contractility reduced to 60–80% of normal, then HR ∈ [85, 105] bpm, SBP ∈ [100, 115] mmHg, and QRS may show LBBB or low voltage.
+
+<cite:AHA/ACC Heart Failure Guidelines 2022; Guyton & Hall Medical Physiology 14th ed.>
+
+## Field: weight_kg
+
+**Body weight and BMI coupling to heart rate and ECG:**
+- BMI = weight_kg / (height_m)²; normal 18.5–24.9, overweight 25–29.9, obese ≥ 30.
+- If BMI ∈ [18, 22] (lean), then resting HR ∈ [60, 75] bpm and QRS voltage normal/high.
+- If BMI ∈ [23, 27] (normal to overweight), then resting HR ∈ [65, 85] bpm and QRS voltage normal.
+- If BMI ∈ [28, 30] (obese), then resting HR ∈ [75, 95] bpm (5–10 bpm higher) and QRS voltage may be attenuated 10–15%.
+- For PTB-XL-like diversity, target weight_kg to yield BMI 18–30 across age/height combinations.
+
+<cite:Correa et al. (2013) Obesity and ECG changes; AHA ECG Interpretation Guidelines>
+
+## Field: systolic_pressure_mmhg
+
+**Baseline systolic blood pressure coupling to age, sex, and cardiac state:**
+- Healthy adult male: SBP ∈ [110, 120] mmHg (age 25–45 yr), [115, 125] mmHg (age 45–65 yr).
+- Healthy adult female: SBP ∈ [105, 115] mmHg (age 25–45 yr), [110, 120] mmHg (age 45–65 yr).
+- Reduced contractility (HFmrEF/HFrEF): SBP ∈ [100, 115] mmHg (lower due to reduced cardiac output).
+- If SBP < 100 mmHg, consider hypotension (shock, severe HF); if SBP > 130 mmHg, consider hypertension (requires explicit condition).
+- Pulse pressure (SBP − DBP) ∈ [30, 50] mmHg in healthy adults; narrowed (< 30 mmHg) in reduced contractility.
+
+<cite:AHA 2017 BP Guidelines; standard physiology references>
+
+## Field: diastolic_pressure_mmhg
+
+**Baseline diastolic blood pressure coupling to age, sex, and cardiac state:**
+- Healthy adult male: DBP ∈ [70, 80] mmHg (age 25–45 yr), [72, 82] mmHg (age 45–65 yr).
+- Healthy adult female: DBP ∈ [65, 75] mmHg (age 25–45 yr), [68, 78] mmHg (age 45–65 yr).
+- Reduced contractility (HFmrEF/HFrEF): DBP ∈ [60, 75] mmHg (may be lower due to reduced peripheral resistance).
+- If DBP < 60 mmHg, consider hypotension; if DBP > 85 mmHg, consider hypertension.
+- Mean arterial pressure (MAP) = (SBP + 2×DBP) / 3; normal ∈ [70, 100] mmHg; MAP < 65 mmHg indicates shock.
+
+<cite:AHA 2017 BP Guidelines; standard physiology references>
+
+## Field: respiration_rate
+
+**Baseline respiration rate coupling to age, sex, and cardiac/pulmonary state:**
+- Healthy adult: RR ∈ [12, 20] breaths/min at rest; typical 14–16 breaths/min.
+- Age effect: RR slightly higher in older adults (55–65 yr); up to 18–20 breaths/min is normal.
+- Reduced contractility (HF): RR may be elevated 16–22 breaths/min due to pulmonary congestion and sympathetic drive.
+- If HR ∈ [60, 80] bpm and healthy, then RR ∈ [12, 18] breaths/min.
+- If HR ∈ [85, 105] bpm and reduced contractility, then RR ∈ [16, 24] breaths/min.
+
+<cite:Standard physiology references; AHA normal values>
+
+## Field: duration_s
+
+**Simulation duration and ECG strip realism:**
+- 10-second ECG strip captures ~10–15 heartbeats at resting HR 60–100 bpm; sufficient for rhythm assessment and baseline ECG morphology.
+- At HR 55 bpm: ~9 beats in 10 s; at HR 95 bpm: ~16 beats in 10 s.
+- 10-second duration is standard for clinical ECG recording (e.g., PTB-XL records are 10 s at 500 Hz or 100 Hz).
+- For resting healthy/cardiac dysfunction baseline assessment, 10 s is adequate; arrhythmia events (PVCs, brief AF) may or may not occur in a single 10-s window depending on frequency.
+
+<cite:PTB-XL dataset (Wagner et al. 2020); standard ECG recording protocols>
+
+## Coupling: Overweight
+
+**Overweight baseline (BMI 25–29.9, typical weight_kg 75–95 kg for height 165–185 cm):**
+- Heart rate: Resting HR 70–90 bpm (5–10 bpm higher than lean counterparts due to increased metabolic demand).
+- Blood pressure: Systolic 115–125 mmHg, diastolic 75–85 mmHg; slightly elevated vs. normal-weight baseline.
+- ECG: QRS voltage may be attenuated 10–15% due to increased chest wall adiposity; axis may shift leftward; otherwise normal morphology.
+- If BMI ∈ [25, 30], then HR ∈ [70, 90] bpm, SBP ∈ [115, 125] mmHg, and QRS amplitude reduced ~10–15% vs. lean baseline.
+
+<cite:Correa et al. (2013); AHA ECG Interpretation Guidelines>
+
+## Field: heart_rate_bpm
+
+**Resting heart rate coupling to ECG intervals, blood pressure, and cardiac state:**
+- Healthy adult: HR ∈ [60, 100] bpm; PR ∈ [120, 200] ms, QTc ≤ 440 ms (men) or ≤ 460 ms (women).
+- Bradycardia (HR 50–59 bpm): PR may lengthen to 220 ms; QTc normal; sinus arrhythmia pronounced.
+- Tachycardia (HR 100–120 bpm): PR shortens to 100–160 ms; QTc shortens to 380–420 ms; ST may be mildly depressed.
+- Reduced contractility (HR 85–105 bpm): SBP ∈ [100, 115] mmHg (lower than healthy baseline); RR ∈ [16, 24] breaths/min.
+- If HR increases 10 bpm above baseline, QTc decreases ~20–30 ms; if HR decreases 10 bpm, QTc increases ~20–30 ms (Bazett correction).
+
+## Field: age
+
+**Age coupling to heart rate, ECG intervals, and blood pressure (adults 25–65 yr):**
+- Resting HR decreases ~0.5–1 bpm per decade of age; 25-yr-old ~72 bpm, 65-yr-old ~65 bpm.
+- PR interval lengthens with age: 25 yr ~150 ms, 65 yr ~175 ms; values up to 200 ms remain normal.
+- QTc increases slightly: men 25 yr ~400 ms, men 65 yr ~420 ms; women consistently 10–20 ms longer.
+- Systolic BP increases with age: 25–45 yr ∈ [110, 120] mmHg, 45–65 yr ∈ [115, 130] mmHg.
+- If age ∈ [25, 45] yr, then HR ∈ [65, 80] bpm, SBP ∈ [110, 120] mmHg; if age ∈ [45, 65] yr, then HR ∈ [60, 75] bpm, SBP ∈ [115, 130] mmHg.
+
+## Coupling: Bradycardic
+
+**Sinus bradycardia baseline (resting HR 50–59 bpm, normal sinus rhythm):**
+- Heart rate: 50–59 bpm at rest; regular sinus rhythm with normal P-QRS-T morphology.
+- ECG: PR ∈ [120, 220] ms (may lengthen slightly); QRS < 120 ms; QTc normal ≤ 440 ms (men) or ≤ 460 ms (women); sinus arrhythmia often pronounced.
+- Blood pressure: Systolic 105–120 mmHg, diastolic 65–80 mmHg; normal or slightly lower than age-matched healthy baseline.
+- Respiratory rate: 12–18 breaths/min; may show respiratory variation in HR (sinus arrhythmia).
+- If HR ∈ [50, 59] bpm and sinus rhythm, then PR ∈ [120, 220] ms, QRS < 120 ms, and QTc ≤ 460 ms.
+
+## Coupling: Tachycardic
+
+**Sinus tachycardia baseline (resting HR 100–120 bpm, normal sinus rhythm):**
+- Heart rate: 100–120 bpm at rest; regular sinus rhythm with normal P-QRS-T morphology.
+- ECG: PR ∈ [100, 180] ms (shortened); QRS < 120 ms; QTc ∈ [380, 420] ms (shortened due to faster rate); ST segment may be mildly depressed (< 1 mm).
+- Blood pressure: Systolic 115–130 mmHg, diastolic 70–85 mmHg; slightly elevated vs. normal baseline due to increased sympathetic tone.
+- Respiratory rate: 14–20 breaths/min; may be elevated due to sympathetic drive.
+- If HR ∈ [100, 120] bpm and sinus rhythm, then PR ∈ [100, 180] ms, QTc ∈ [380, 420] ms, and SBP ∈ [115, 130] mmHg.
+
+## Coupling: Underweight
+
+**Lean/underweight baseline (BMI 18–22, typical weight_kg 55–75 kg for height 165–185 cm):**
+- Heart rate: Resting HR 60–75 bpm (lower than overweight counterparts due to lower metabolic demand).
+- Blood pressure: Systolic 105–115 mmHg, diastolic 65–75 mmHg; normal or slightly lower vs. population average.
+- ECG: QRS voltage normal or high due to thin chest wall; axis may be vertical or rightward; otherwise normal morphology.
+- If BMI ∈ [18, 22], then HR ∈ [60, 75] bpm, SBP ∈ [105, 115] mmHg, and QRS amplitude normal/high.

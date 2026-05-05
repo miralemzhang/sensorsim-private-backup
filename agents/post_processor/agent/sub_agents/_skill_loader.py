@@ -19,7 +19,16 @@ if TYPE_CHECKING:
 
 _SIGNAL_TYPE_TO_SKILL: dict[str, str] = {
     "cgm": "cgm_realism",
-    "ecg": "ecg_realism",
+    # All 8 Pulse channels share the vitals_realism skill (VitalDB-backed).
+    # ECG uses VitalDB Lead II priors; Pulse emits Lead III. Lead-axis
+    # mismatch is a known limitation (vitals_realism/SKILL.md §G).
+    "ecg":            "vitals_realism",
+    "heart_rate":     "vitals_realism",
+    "blood_pressure": "vitals_realism",
+    "spo2":           "vitals_realism",
+    "respiration":    "vitals_realism",
+    "tidal_volume":   "vitals_realism",
+    "temperature":    "vitals_realism",
 }
 
 _SKILLS_ROOT = Path(__file__).resolve().parents[2] / "skills"

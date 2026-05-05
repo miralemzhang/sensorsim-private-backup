@@ -131,6 +131,10 @@ _ECG_PRIORS_PATH = (
     Path(__file__).resolve().parents[2]
     / "skills" / "ecg_realism" / "ecg_priors.json"
 )
+_VITALS_PRIORS_PATH = (
+    Path(__file__).resolve().parents[2]
+    / "skills" / "vitals_realism" / "vitals_priors.json"
+)
 
 
 @lru_cache(maxsize=1)
@@ -159,6 +163,112 @@ def _load_ecg_priors() -> dict | None:
     except (OSError, json.JSONDecodeError):
         logger.exception("failed to load %s", _ECG_PRIORS_PATH)
         return None
+
+
+@lru_cache(maxsize=1)
+def _load_vitals_priors() -> dict | None:
+    """Return parsed ``vitals_priors.json`` (VitalDB), or None if unavailable.
+
+    Used by the non-ECG continuous channels Pulse emits (heart_rate,
+    blood_pressure SBP/DBP, spo2, respiration, tidal_volume, temperature)
+    to surface a real surgical-cohort distribution to the diagnostician.
+    """
+    if not _VITALS_PRIORS_PATH.is_file():
+        return None
+    try:
+        return json.loads(_VITALS_PRIORS_PATH.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        logger.exception("failed to load %s", _VITALS_PRIORS_PATH)
+        return None
+
+
+def _vitals_features_from_bb(bb: "Blackboard | None") -> dict | None:
+    """Extract demographic feature vector for vitals k-NN matching.
+
+    Same signature as ``_ecg_features_from_bb`` but without rhythm
+    parsing — k-NN over (age, sex, bmi, baseline_hr) is sufficient
+    for vitals matching since VitalDB doesn't have lead-specific
+    diagnostic labels.
+    """
+    if bb is None:
+        return None
+    params = (bb.request or {}).get("parameters", {}) or {}
+    if not params:
+        return None
+    out: dict[str, float | str | int] = {}
+    age = params.get("age") or params.get("age_yr")
+    if age is not None:
+        try: out["age_yr"] = float(age)
+        except (TypeError, ValueError): pass
+    sex = params.get("sex")
+    if sex is not None:
+        if isinstance(sex, str):
+            s = sex.strip().lower()
+            if s.startswith("f"): out["sex"] = 0
+            elif s.startswith("m"): out["sex"] = 1
+        elif isinstance(sex, (int, float)):
+            out["sex"] = int(sex)
+    weight = params.get("body_weight") or params.get("weight") or params.get("weight_kg")
+    height = params.get("height") or params.get("height_cm")
+    try:
+        if weight is not None:
+            out["weight_kg"] = float(weight)
+        if height is not None:
+            h_m = float(height) / 100.0 if float(height) > 3 else float(height)
+            out["height_m"] = h_m
+        if "weight_kg" in out and "height_m" in out and out["height_m"] > 0:
+            out["bmi"] = out["weight_kg"] / (out["height_m"] ** 2)
+    except (TypeError, ValueError):
+        pass
+    hr = params.get("heart_rate_bpm") or params.get("baseline_hr_bpm") or params.get("heart_rate")
+    if hr is not None:
+        try: out["baseline_hr_bpm"] = float(hr)
+        except (TypeError, ValueError): pass
+    return out or None
+
+
+@lru_cache(maxsize=1)
+def _vitals_feature_scales() -> dict[str, float]:
+    """Per-feature SD across all VitalDB cases. Cached for process lifetime."""
+    priors = _load_vitals_priors() or {}
+    subjects = priors.get("subjects", [])
+    keys = ("age_yr", "sex", "bmi", "baseline_hr_bpm")
+    out: dict[str, float] = {}
+    for k in keys:
+        vals = [s["features"].get(k) for s in subjects
+                if k in s.get("features", {})]
+        vals = [v for v in vals if isinstance(v, (int, float))]
+        if vals:
+            sd = float(np.std(vals))
+            out[k] = sd if sd > 0 else 1.0
+    return out
+
+
+def _select_vitals_cohort(bb: "Blackboard | None", priors: dict) -> str:
+    """Pick the most specific VitalDB cohort (sex × age bucket → pooled fallback)."""
+    cohorts = priors.get("cohorts", {}) or {}
+    pooled = "adult_pooled"
+    if bb is None:
+        return pooled
+    feat = _vitals_features_from_bb(bb) or {}
+    sex_idx = feat.get("sex")
+    age = feat.get("age_yr")
+    candidates = []
+    if isinstance(sex_idx, (int, float)):
+        candidates.append("adult_male" if sex_idx == 1 else "adult_female")
+    if isinstance(age, (int, float)):
+        if 18 <= age <= 45:
+            candidates.append("young")
+        elif 45 < age <= 65:
+            candidates.append("middle")
+        elif age > 65:
+            candidates.append("elderly")
+    # Pick the first cohort with sufficient n
+    for c in candidates:
+        sub = cohorts.get(c)
+        if sub and sub.get("n", 0) >= 20:
+            return c
+    return pooled
 
 
 def _ecg_features_from_bb(bb: "Blackboard | None") -> dict | None:
@@ -951,7 +1061,7 @@ class CompareReferenceTool(Tool):
 
         # Signal-type specific analysis
         fs = self._get_sampling_rate()
-        results.extend(self._domain_analysis(arr, signal_type, fs))
+        results.extend(self._domain_analysis(arr, signal_type, fs, signal_name=signal_name))
 
         # Direct comparison with reference file
         if reference_source:
@@ -1056,7 +1166,8 @@ class CompareReferenceTool(Tool):
 
         return lines
 
-    def _domain_analysis(self, arr: np.ndarray, signal_type: str, fs: float) -> list[str]:
+    def _domain_analysis(self, arr: np.ndarray, signal_type: str, fs: float,
+                          *, signal_name: str = "") -> list[str]:
         """Signal-type specific realism checks."""
         lines = [f"\n## Domain-Specific Analysis ({signal_type})"]
 
@@ -1064,20 +1175,167 @@ class CompareReferenceTool(Tool):
             lines.extend(self._analyze_cgm(arr))
         elif signal_type == "heart_rate":
             lines.extend(self._analyze_hr(arr, fs))
+            lines.extend(self._vitals_priors_block("heart_rate", signal_name, arr, fs))
         elif signal_type == "ecg":
             lines.extend(self._analyze_ecg(arr, fs))
         elif signal_type == "emg":
             lines.extend(self._analyze_emg(arr, fs))
         elif signal_type == "blood_pressure":
             lines.extend(self._analyze_bp(arr))
+            lines.extend(self._vitals_priors_block("blood_pressure", signal_name, arr, fs))
         elif signal_type == "spo2":
             lines.extend(self._analyze_spo2(arr))
+            lines.extend(self._vitals_priors_block("spo2", signal_name, arr, fs))
         elif signal_type == "respiration":
             lines.extend(self._analyze_resp(arr, fs))
+            lines.extend(self._vitals_priors_block("respiration", signal_name, arr, fs))
         elif signal_type == "temperature":
             lines.extend(self._analyze_temp(arr, fs))
+            lines.extend(self._vitals_priors_block("temperature", signal_name, arr, fs))
 
         return lines
+
+    def _vitals_priors_block(self, signal_type: str, signal_name: str,
+                              arr: np.ndarray, fs: float) -> list[str]:
+        """Surface VitalDB cohort + neighbor band for a non-ECG continuous channel.
+
+        Returns ``[]`` if vitals priors not loaded. Mirrors the structure of
+        the ECG priors block in ``_analyze_ecg``: cohort band → k-NN
+        neighbor band → match-quality warning.
+        """
+        priors = _load_vitals_priors()
+        if not priors:
+            return []
+
+        # Pick which channel-key in the priors maps to this (signal_type, signal_name)
+        if signal_type == "blood_pressure":
+            sn = (signal_name or "").lower()
+            channel_key = "dbp" if "diastolic" in sn else "sbp"
+        elif signal_type == "respiration":
+            channel_key = "respiration"  # priors store rr_mean_bpm metrics under "respiration"
+        elif signal_type == "tidal_volume":
+            channel_key = "tidal_volume"
+        else:
+            channel_key = signal_type
+
+        # Compute synthetic metrics
+        try:
+            from agents.post_processor.skills.vitals_realism.metrics import (
+                compute_hr_metrics, compute_bp_metrics, compute_spo2_metrics,
+                compute_rr_metrics, compute_tv_metrics, compute_temp_metrics,
+                METRIC_LABELS,
+            )
+        except ImportError:
+            return []
+        if signal_type == "heart_rate":
+            measured = compute_hr_metrics(arr, fs)
+            label_key = "heart_rate"
+        elif signal_type == "blood_pressure":
+            measured = compute_bp_metrics(arr, fs, label=channel_key)
+            label_key = f"blood_pressure_{channel_key}"
+        elif signal_type == "spo2":
+            measured = compute_spo2_metrics(arr, fs)
+            label_key = "spo2"
+        elif signal_type == "respiration":
+            measured = compute_rr_metrics(arr, fs)
+            label_key = "respiration"
+        elif signal_type == "tidal_volume":
+            measured = compute_tv_metrics(arr, fs)
+            label_key = "tidal_volume"
+        elif signal_type == "temperature":
+            measured = compute_temp_metrics(arr, fs)
+            label_key = "temperature"
+        else:
+            return []
+        if not measured:
+            return []
+
+        labels = METRIC_LABELS.get(label_key, [])
+        cohort_key = _select_vitals_cohort(self._bb, priors)
+        cohort = (priors.get("cohorts") or {}).get(cohort_key) or {}
+        cohort_metrics = (cohort.get("metrics") or {}).get(channel_key, {})
+
+        out: list[str] = []
+        if cohort_metrics:
+            out.append(
+                f"\n  Empirical priors — VitalDB cohort '{cohort_key}' "
+                f"(n={cohort.get('n')}):"
+            )
+            for k, lbl in labels:
+                q = cohort_metrics.get(k)
+                if not q:
+                    continue
+                v = measured.get(k)
+                if v is not None and np.isfinite(v):
+                    in_band = q["q5"] <= v <= q["q95"]
+                    flag = "in-band" if in_band else "OUT-OF-BAND"
+                    out.append(
+                        f"    {lbl}: measured={v:.2f}  "
+                        f"cohort [q5={q['q5']:.2f}, q50={q['q50']:.2f}, "
+                        f"q95={q['q95']:.2f}] (n={q['n']}) → {flag}"
+                    )
+                else:
+                    out.append(
+                        f"    {lbl}: cohort [q5={q['q5']:.2f}, "
+                        f"q50={q['q50']:.2f}, q95={q['q95']:.2f}] (n={q['n']})"
+                    )
+
+        # k-NN neighbor band
+        sim = _vitals_features_from_bb(self._bb)
+        subjects = priors.get("subjects") or []
+        if sim and subjects:
+            neighbors = _knn_neighbors(
+                sim, subjects,
+                cohort_filter=None, k=5,
+                scales=_vitals_feature_scales(),
+                same_class_key="department",  # surgical-department same-class hint
+            )
+            if neighbors:
+                feat_str = ", ".join(
+                    f"{k}={v}" for k, v in sim.items()
+                    if isinstance(v, (int, float, str))
+                )
+                out.append(
+                    f"\n  Phenotype-matched neighbors (k={len(neighbors)}, "
+                    f"sim features: {feat_str}):"
+                )
+                nbrs_str = ", ".join(
+                    f"{n['subject']['id']}(d={n['distance']})"
+                    for n in neighbors
+                )
+                out.append(f"    Selected: {nbrs_str}")
+
+                for k, lbl in labels:
+                    vals = [
+                        n["subject"].get("metrics", {}).get(k)
+                        for n in neighbors
+                        if isinstance(n["subject"].get("metrics", {}).get(k),
+                                       (int, float))
+                    ]
+                    if len(vals) < 3:
+                        continue
+                    v_lo, v_med, v_hi = (
+                        float(np.quantile(vals, 0.05)),
+                        float(np.quantile(vals, 0.50)),
+                        float(np.quantile(vals, 0.95)),
+                    )
+                    v = measured.get(k)
+                    if v is not None and np.isfinite(v):
+                        in_band = v_lo <= v <= v_hi
+                        flag = "in-band" if in_band else "OUT-OF-BAND"
+                        out.append(
+                            f"    {lbl}: measured={v:.2f}  "
+                            f"neighbor [q5={v_lo:.2f}, q50={v_med:.2f}, "
+                            f"q95={v_hi:.2f}] (n={len(vals)}) → {flag}"
+                        )
+
+                median_d = float(np.median([n["distance"] for n in neighbors]))
+                if median_d > 1.0:
+                    out.append(
+                        f"    Match quality: poor (median distance "
+                        f"{median_d:.2f}). Treat neighbor band with caution."
+                    )
+        return out
 
     def _analyze_cgm(self, arr: np.ndarray) -> list[str]:
         lines = []
@@ -1358,15 +1616,19 @@ class CompareReferenceTool(Tool):
             for w in warnings:
                 lines.append(f"    ⚠ {w}")
 
-        # Empirical priors — quantile bands from the matching PTB-XL cohort
-        priors = _load_ecg_priors()
+        # Empirical priors — quantile bands from the matching VitalDB cohort.
+        # NOTE: VitalDB records Lead II while Pulse emits Lead III; the ECG
+        # band here is therefore Lead II amplitudes (~3-5× larger than Lead III).
+        # Lead-axis mismatch is acknowledged; see vitals_realism/SKILL.md §G.
+        priors = _load_vitals_priors()
         if priors:
-            cohort_key = _select_ecg_cohort(self._bb, priors)
+            cohort_key = _select_vitals_cohort(self._bb, priors)
             cohort = (priors.get("cohorts") or {}).get(cohort_key) or {}
-            cohort_metrics = cohort.get("metrics", {})
+            # ECG metrics live under the "ecg" channel key in vitals priors
+            cohort_metrics = (cohort.get("metrics") or {}).get("ecg", {})
             if cohort_metrics:
                 lines.append(
-                    f"\n  Empirical priors — PTB-XL cohort "
+                    f"\n  Empirical priors — VitalDB Lead II cohort "
                     f"'{cohort_key}' (n={cohort.get('n')}):"
                 )
                 for key, label in ECG_METRIC_LABELS:
@@ -1389,15 +1651,15 @@ class CompareReferenceTool(Tool):
                         )
 
             # Phenotype-conditional priors via k-NN over per-subject records.
-            sim = _ecg_features_from_bb(self._bb)
+            sim = _vitals_features_from_bb(self._bb)
             subjects = priors.get("subjects") or []
             if sim and subjects:
                 neighbors = _knn_neighbors(
                     sim, subjects,
                     cohort_filter=None,
                     k=5,
-                    scales=_ecg_feature_scales(),
-                    same_class_key="scp_superclass",
+                    scales=_vitals_feature_scales(),
+                    same_class_key="department",
                 )
                 if neighbors:
                     feat_str = ", ".join(
