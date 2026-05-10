@@ -225,3 +225,83 @@
 • **Realistic MDI basal multiplier range**: 0.8-1.2 reflects typical patient adherence to basal insulin regimen; values <0.7 or >1.5 represent severe under/over-dosing and are clinically unrealistic for sustained use.
 
 <cite:ADA Standards of Medical Care 2024; Monnier et al., Diabetes Care 2007>
+
+## Field: carb_insulin_ratio
+
+• **CIR 11-16 g/U range (low-to-moderate insulin sensitivity)**: Typical for East Asian T1DM adults on low-carb diet; represents insulin-sensitive patients requiring ~1 U per 11-16 g carbohydrate. At CIR=11 g/U, a 60g meal requires ~5.5 IU bolus; at CIR=16 g/U, same meal requires ~3.75 IU. Higher CIR values (more insulin-sensitive) produce sharper postprandial glucose drops and lower hypoglycemia risk; lower CIR values (less sensitive) produce blunted insulin response and higher postprandial peaks.
+• **Coupling to body weight and HbA1c**: Lighter patients (60 kg) typically have higher CIR (more insulin-sensitive, 12-16 g/U); heavier patients (75+ kg) have lower CIR (less sensitive, 10-13 g/U). CIR inversely correlates with HbA1c: well-controlled patients (HbA1c 7.0-7.5%) have accurate CIR matching; poorly controlled patients (HbA1c 8.5-9.5%) often have CIR mismatches (under-estimated sensitivity).
+• **Coupling to postprandial glucose excursion**: With CIR 11-16 g/U and Novolin R bolus timing (30 min pre-meal), postprandial peak occurs 2-3h post-meal with rise of 40-80 mg/dL for 60-80g carb meal; CIR=11 produces sharper peak (~80 mg/dL rise) and faster return to baseline; CIR=16 produces blunted peak (~40-50 mg/dL rise).
+
+<cite:ADA Standards of Medical Care in Diabetes 2024; Hirsch, NEJM 2005>
+
+## Field: basal_rate
+
+• **Glargine basal rate for 60-75 kg T1DM adults on low-carb diet**: Typical evening glargine dose 6-12 IU (0.08-0.16 IU/kg) for low-carb MDI patients; lower end (6-8 IU) for insulin-sensitive patients (CIR 14-16 g/U), higher end (10-12 IU) for less sensitive patients (CIR 10-12 g/U). At 6 IU glargine, overnight glucose may drift upward 20-40 mg/dL over 8-10h if carb intake is high or counter-regulatory hormones active; at 12 IU, nocturnal hypoglycemia risk increases (TBR >4% of night).
+• **Coupling to HbA1c and fasting glucose**: Basal rate 6-8 IU with HbA1c 7.0-7.5% typically maintains fasting glucose 90-130 mg/dL; basal rate 10-12 IU with same HbA1c may cause nocturnal hypoglycemia (fasting glucose 60-90 mg/dL). Basal under-dosing (6 IU with HbA1c 8.0-8.5%) allows fasting glucose to drift to 140-180 mg/dL.
+• **Coupling to meal timing and dawn phenomenon**: Evening glargine injection at 21:00 reaches steady-state by 02:00-04:00; basal rate adequacy is best assessed by overnight glucose stability (target 80-120 mg/dL). Dawn phenomenon (04:00-08:00 glucose rise 20-40 mg/dL) may indicate basal under-dosing or counter-regulatory hormone surge; basal over-dosing increases 02:00-04:00 hypoglycemia risk.
+
+<cite:ADA Standards of Medical Care in Diabetes 2024; Riddle et al., Diabetes Care 2003>
+
+## Field: renal_function
+
+• **Renal function category 1 (normal eGFR ≥90 mL/min/1.73m²)**: Standard for healthy T1DM adults without diabetic nephropathy. No adjustment to insulin dosing or glucose targets required; urinary glucose excretion typically 0-5 g/day without SGLT2i therapy.
+• **Coupling to insulin dosing and glucose targets**: Normal renal function (category 1) allows standard T1DM glucose targets (fasting 80-130 mg/dL, postprandial <180 mg/dL, HbA1c 6.5-7.5%). Renal impairment (categories 2-5) requires more conservative glucose targets and careful insulin dose adjustment to avoid hypoglycemia (eGFR <30 mL/min increases hypoglycemia risk 2-3 fold).
+• **Coupling to CGM trace characteristics**: Normal renal function (category 1) produces typical T1DM CGM patterns with expected postprandial peaks and nocturnal glucose stability. Renal impairment may alter glucose kinetics and insulin clearance, producing atypical CGM shapes (prolonged postprandial elevation, delayed glucose recovery).
+
+<cite:ADA Standards of Medical Care in Diabetes 2024; Kidney Disease: Improving Global Outcomes (KDIGO) 2022>
+
+## Field: total_daily_basal
+
+• **Total daily basal (TDB) 15-25 IU for 60-75 kg T1DM adults on low-carb diet**: Represents ~0.2-0.35 IU/kg/day, typical for insulin-sensitive East Asian T1DM cohorts. Lower TDB (15-18 IU) for lighter patients (60 kg) or high insulin sensitivity (CIR 14-16 g/U); higher TDB (20-25 IU) for heavier patients (75 kg) or lower sensitivity (CIR 10-12 g/U).
+• **Coupling to HbA1c and fasting glucose**: TDB 15-18 IU with HbA1c 7.0-7.5% typically maintains fasting glucose 90-130 mg/dL and stable overnight glucose 80-120 mg/dL. TDB 20-25 IU with same HbA1c may cause nocturnal hypoglycemia (fasting 60-90 mg/dL). TDB under-dosing (15 IU with HbA1c 8.0-8.5%) allows fasting glucose to drift to 140-180 mg/dL.
+• **Coupling to total daily insulin (TDI) and bolus requirement**: TDB typically represents 40-50% of TDI in well-controlled T1DM; remaining 50-60% is bolus insulin for meals. For 60-75 kg patient with TDB 18 IU, expected TDI ~36-45 IU/day, implying ~18-27 IU bolus insulin distributed across 3 meals (~6-9 IU per meal for 60-80g carb meals).
+
+<cite:ADA Standards of Medical Care in Diabetes 2024; Hirsch, NEJM 2005>
+
+## Field: HbA1c
+
+• **HbA1c 7.0-8.0% range (moderately controlled T1DM)**: Corresponds to mean CGM glucose ~150-190 mg/dL; typical time-in-range (70-180 mg/dL) 50-70%; time-above-range (>180 mg/dL) 20-35%; time-below-range (<70 mg/dL) 2-5%. Postprandial peaks commonly reach 180-220 mg/dL; fasting glucose typically 100-150 mg/dL.
+• **Coupling to bolus and basal insulin accuracy**: HbA1c 7.0-7.5% with OpenLoop MDI requires accurate carb counting (±10-15% error) and bolus timing; basal rate well-matched to overnight glucose stability. HbA1c 7.5-8.0% suggests either modest bolus under-dosing (multiplier 0.85-0.95) or basal mismatch; fasting glucose drifts to 120-150 mg/dL.
+• **Coupling to CGM trace shape**: HbA1c 7.0-8.0% produces 24h CGM traces with postprandial peaks 2-3h after meals (Novolin R timing), moderate glucose variability (CV 35-45%), and stable overnight glucose 80-130 mg/dL if basal is well-matched. Mean daily glucose 150-190 mg/dL.
+
+<cite:ADA Standards of Medical Care in Diabetes 2024; ADAG study, Nathan et al., Diabetes Care 2008>
+
+## Field: height
+
+• **Adult height 160-180 cm (typical East Asian T1D cohort)**: Realistic range for Chinese adults aged 35-55 yr; males typically 165-175 cm, females 155-165 cm. Height influences body surface area and insulin sensitivity calculations in some models.
+• **Coupling to body weight and insulin dosing**: Height and weight together determine BMI and body surface area; for 60-75 kg adults, height 160-180 cm yields BMI 18-29 kg/m² (normal to overweight range). Taller patients at same weight have lower BMI and may have slightly higher insulin sensitivity.
+• **Height in HCL0 MPC controller**: Height is consumed by the HCL0 MPC algorithm for patient-specific model tuning; realistic adult height (160-180 cm) ensures model stability. Extreme heights (<150 cm or >190 cm) may cause numerical issues in MPC optimization.
+
+<cite:ADA Standards of Medical Care in Diabetes 2024>
+
+## Field: correction_bolus
+
+• **Correction bolus (ISF) 20-40 mg/dL per U for East Asian T1D adults**: Represents insulin sensitivity; higher ISF (e.g., 40 mg/dL/U) indicates more insulin-sensitive patients requiring smaller correction doses; lower ISF (e.g., 20 mg/dL/U) indicates less sensitive patients. Typical T1D adult ISF 25-35 mg/dL/U.
+• **Coupling to body weight and carb_insulin_ratio**: ISF and CIR are related; insulin-sensitive patients (CIR 14-16 g/U) typically have higher ISF (35-40 mg/dL/U); less sensitive patients (CIR 10-12 g/U) have lower ISF (20-25 mg/dL/U). Lighter patients (60 kg) tend toward higher ISF; heavier patients (75+ kg) toward lower ISF.
+• **Coupling to HbA1c and glucose control**: Accurate ISF matching reduces correction bolus errors and improves postprandial glucose control. Mismatched ISF (too low) causes under-correction of hyperglycemia; (too high) increases hypoglycemia risk 2-4h post-correction.
+
+<cite:ADA Standards of Medical Care in Diabetes 2024; Hirsch, NEJM 2005>
+
+## Field: baseline_daily_energy_intake
+
+• **Sedentary adult baseline daily energy intake 1800-2200 kcal/day**: Typical for sedentary East Asian adults aged 35-55 yr with body weight 60-75 kg. Lower end (1800 kcal) for lighter/female patients; higher end (2200 kcal) for heavier/male patients. Sedentary lifestyle implies minimal structured exercise (no running/cycling in scenario).
+• **Coupling to total carbohydrate intake and meal carb ranges**: Daily energy intake of 1800-2200 kcal with low-carb diet (60-150 g/day carbs) implies carbs represent 13-33% of total calories; remaining calories from protein (~20-25%) and fat (~40-50%). Meal carb distribution: breakfast 20-30g, lunch 20-30g, dinner 15-25g, snacks 10-20g.
+• **Coupling to basal and bolus insulin requirements**: Sedentary patients with 1800-2200 kcal/day typically require lower total daily insulin (TDI 25-40 IU for 60-75 kg) compared to active patients; basal insulin 6-12 IU, bolus 15-25 IU distributed across meals.
+
+<cite:Academy of Nutrition and Dietetics; ADA Standards of Medical Care in Diabetes 2024>
+
+## Field: body_weight
+
+• **Body weight 60-75 kg for T1DM adults on low-carb MDI**: Typical range for East Asian T1D cohorts; lighter patients (60 kg) tend toward higher insulin sensitivity (CIR 14-16 g/U, ISF 35-40 mg/dL/U); heavier patients (75 kg) toward lower sensitivity (CIR 10-12 g/U, ISF 20-25 mg/dL/U).
+• **Coupling to total daily insulin (TDI) and basal dosing**: TDI scales approximately 0.4-0.6 IU/kg/day for T1D adults; 60 kg patient typically requires TDI 24-36 IU/day (basal 6-10 IU, bolus 18-26 IU); 75 kg patient requires TDI 30-45 IU/day (basal 8-12 IU, bolus 22-33 IU). Basal rate 0.08-0.16 IU/kg/day; bolus 0.05-0.15 IU/kg per meal.
+• **Coupling to CGM glucose targets and HbA1c**: Body weight influences insulin sensitivity and glucose control; lighter, more insulin-sensitive patients (60 kg, CIR 15 g/U) achieve HbA1c 7.0-7.5% with lower absolute insulin doses; heavier or less sensitive patients (75 kg, CIR 11 g/U) may require higher doses to reach same HbA1c tier. Postprandial glucose excursion (40-80 mg/dL rise) is relatively independent of body weight when insulin dosing is appropriately scaled.
+
+<cite:ADA Standards of Medical Care in Diabetes 2024; Hirsch, NEJM 2005>
+
+## Coupling: SAPT
+
+• **SAPT (Sensor-Augmented Pump Therapy)**: Combines continuous glucose monitoring (CGM) with insulin pump delivery and automated low-glucose suspend (LGS) or predictive low-glucose suspend (PLGS) features. Improves glucose control vs. OpenLoop MDI by reducing time-below-range (TBR) and enabling real-time bolus adjustments based on CGM trends.
+• **SAPT glucose control outcomes vs. OpenLoop MDI**: SAPT typically achieves HbA1c 0.5-1.0% lower than OpenLoop MDI in same patient cohort; time-in-range (70-180 mg/dL) improves 10-20 percentage points; TBR (<70 mg/dL) reduces by 1-3 percentage points. Mean CGM glucose 10-30 mg/dL lower on SAPT vs. OpenLoop for same HbA1c target.
+• **SAPT CGM trace characteristics**: 24h CGM traces show reduced postprandial peaks (peak 2-3h post-meal, rise 30-60 mg/dL for 60-80g carb meal) due to automated bolus micro-adjustments; more stable overnight glucose (80-120 mg/dL) with LGS preventing nocturnal hypoglycemia; lower glucose variability (CV 30-40% vs. 35-45% on OpenLoop).
+
+<cite:Sidki et al., Diabet Med 2026; ADA Standards of Medical Care in Diabetes 2024>

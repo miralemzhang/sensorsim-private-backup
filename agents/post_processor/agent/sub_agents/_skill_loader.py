@@ -19,10 +19,10 @@ if TYPE_CHECKING:
 
 _SIGNAL_TYPE_TO_SKILL: dict[str, str] = {
     "cgm": "cgm_realism",
-    # All 8 Pulse channels share the vitals_realism skill (VitalDB-backed).
-    # ECG uses VitalDB Lead II priors; Pulse emits Lead III. Lead-axis
-    # mismatch is a known limitation (vitals_realism/SKILL.md §G).
-    "ecg":            "vitals_realism",
+    # ECG routes to ecg_realism (PTB-XL Lead III priors) so amplitudes
+    # are directly comparable to Pulse's Lead III output. The other 7
+    # Pulse channels route to vitals_realism (VitalDB).
+    "ecg":            "ecg_realism",
     "heart_rate":     "vitals_realism",
     "blood_pressure": "vitals_realism",
     "spo2":           "vitals_realism",

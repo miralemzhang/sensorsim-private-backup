@@ -41,3 +41,6 @@ agents/post_processor/workspace/memory/
 
 # Virtual Engine source code (temp storage for development)
 engine_source/
+
+visualize_postprocessor.html
+visualize_postprocessor_executed.ipynb
