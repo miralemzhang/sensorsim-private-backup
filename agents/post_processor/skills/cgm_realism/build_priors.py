@@ -25,6 +25,7 @@ import argparse
 import hashlib
 import json
 import logging
+import re
 import sys
 import zipfile
 from dataclasses import dataclass, field
@@ -115,7 +116,15 @@ def _find_column(columns: list[str], *prefixes: str) -> str | None:
 
 @dataclass
 class PeriodMetrics:
-    """One contiguous recording period from a single patient workbook."""
+    """One 24h window from a single patient workbook (schema v3: patient-day).
+
+    Each row corresponds to one (patient, day) — the metrics are computed on
+    a 96-sample (24h × 15-min) clean window. Sensor-level fields (noise σ,
+    dropout, calibration pairs) are workbook-level: noise/dropout repeat
+    across all days of the same workbook (de-dup'd downstream by patient
+    averaging); calibration pairs are attached to ``day_idx == 0`` only to
+    avoid duplicating the same pair list N times across N days.
+    """
 
     patient_id: str
     period: str
@@ -135,9 +144,19 @@ class PeriodMetrics:
     mage_mgdl: float
     diurnal_mean_mgdl: list[float]  # 24 hour-of-day bins
     # Sensor-level stats (device-level, pooled across cohorts downstream).
-    noise_sigma_mgdl: float          # residual SD vs 1h rolling mean
-    dropout_rate_pct: float          # % NaN samples in raw 15-min grid
+    noise_sigma_mgdl: float          # residual SD vs 1h rolling mean (workbook-level)
+    dropout_rate_pct: float          # % NaN samples in raw 15-min grid (workbook-level)
     cgm_cbg_pairs: list[tuple[float, float]]  # (cgm, cbg) for calibration fit
+    # Per-day identity (added in schema v3).
+    day_idx: int = 0                  # 0-based index within the patient's workbook
+    date: str = ""                    # YYYY-MM-DD of the window start
+    # Per-day recorded events extracted from the Shanghai workbooks (schema v3).
+    # ``meals`` and ``boluses`` enable meal-pattern matching at runtime: the
+    # comparator picks the neighbor day whose recorded meal schedule is
+    # closest to the simulator's planned schedule, so the surfaced exemplar
+    # actually reflects similar food intake events, not just similar metrics.
+    meals: list[dict] = field(default_factory=list)
+    boluses: list[dict] = field(default_factory=list)
     # In-memory only (not persisted in the JSON output) — fed to the LLM
     # summarizer so it sees actual signal shape, not just aggregate stats.
     decimated_trace_mgdl: list[float] = field(default_factory=list)
@@ -156,18 +175,23 @@ def _classify_regimen(df: pd.DataFrame) -> str:
     return "csii" if has_csii else "mdi"
 
 
-def _decimate_24h(cgm_full: np.ndarray, timestamps_full: np.ndarray) -> list[float]:
-    """Pick the longest contiguous 24h window with no NaN gap > 30 min, return
-    96 samples (15-min cadence). Falls back to the longest contiguous valid
-    run shorter than 24h if no full day is clean.
+def _extract_24h_windows(
+    cgm_full: np.ndarray, timestamps_full: np.ndarray
+) -> list[tuple[np.ndarray, np.ndarray]]:
+    """Return all clean non-overlapping 24h windows from a recording.
 
-    *cgm_full* and *timestamps_full* are the raw arrays BEFORE NaN removal —
-    we need them aligned on the 15-min grid to detect dropout windows.
+    A "clean" window is 96 contiguous valid samples with no NaN gap. Windows
+    are non-overlapping (step = 96 samples = 24h) — patients with ~12 days
+    of clean data yield ~12 windows. Falls back to one shorter window from
+    the longest valid run (if ≥6h) when no full day is clean.
+
+    *cgm_full* and *timestamps_full* are the raw arrays BEFORE NaN removal,
+    aligned on the 15-min grid.
     """
     if cgm_full.size == 0:
         return []
     valid = ~np.isnan(cgm_full)
-    # Find runs of valid samples; prefer the longest run that spans ≥96 samples.
+    # Find runs of consecutive valid samples.
     runs: list[tuple[int, int]] = []
     i = 0
     while i < len(valid):
@@ -181,11 +205,27 @@ def _decimate_24h(cgm_full: np.ndarray, timestamps_full: np.ndarray) -> list[flo
             i += 1
     if not runs:
         return []
-    runs.sort(key=lambda r: r[1] - r[0], reverse=True)
-    a, b = runs[0]
-    # Take the first 96 samples of the longest run (or all of it if shorter).
-    end = min(b, a + 96)
-    return [float(x) for x in cgm_full[a:end]]
+
+    windows: list[tuple[np.ndarray, np.ndarray]] = []
+    for a, b in runs:
+        # Iterate non-overlapping 96-sample windows within this run.
+        start = a
+        while start + 96 <= b:
+            end = start + 96
+            windows.append(
+                (cgm_full[start:end].copy(), timestamps_full[start:end].copy())
+            )
+            start = end
+
+    if not windows:
+        # No full day available — fall back to the longest valid run if ≥6h.
+        runs.sort(key=lambda r: r[1] - r[0], reverse=True)
+        a, b = runs[0]
+        if (b - a) >= 24:
+            windows.append(
+                (cgm_full[a:b].copy(), timestamps_full[a:b].copy())
+            )
+    return windows
 
 
 def _top_events(cgm_full: np.ndarray, timestamps_full: np.ndarray, k: int = 5) -> list[str]:
@@ -249,9 +289,121 @@ def _diurnal(values: np.ndarray, hours: np.ndarray) -> list[float]:
     return out
 
 
-def _compute_period(
-    df: pd.DataFrame, *, patient_id: str, period: str, cohort: str
-) -> PeriodMetrics | None:
+# ── Recorded events (meals + boluses) ───────────────────────────────
+
+# Sums every "<num> g" or "<num>g" pattern in the dietary intake text. Real
+# Shanghai entries look like "Coarse grain 85 g\nEgg 39 g\nMilk 187 g".
+# Total grams correlates well with carb load for the East-Asian diet pattern
+# in this dataset, even without a food→CHO lookup table.
+_GRAM_RE = re.compile(r"(\d+(?:\.\d+)?)\s*g\b", re.IGNORECASE)
+# Insulin entries look like "Humulin R, 5 IU" or "insulin degludec, 12 IU".
+# Capture (drug-name, integer/decimal IU).
+_BOLUS_RE = re.compile(
+    r"^\s*(?P<name>[^,]+?)\s*,\s*(?P<iu>\d+(?:\.\d+)?)\s*IU\b",
+    re.IGNORECASE,
+)
+
+
+def _parse_grams(text: str) -> float:
+    """Sum every gram-quantity token in *text*. Returns 0.0 if none found."""
+    if not isinstance(text, str) or not text:
+        return 0.0
+    total = 0.0
+    for m in _GRAM_RE.finditer(text):
+        try:
+            total += float(m.group(1))
+        except ValueError:
+            continue
+    return total
+
+
+def _parse_bolus(text: str) -> tuple[str, float] | None:
+    """Parse "<name>, <iu> IU" into (name, iu); ``None`` if unparseable."""
+    if not isinstance(text, str) or not text:
+        return None
+    m = _BOLUS_RE.match(text)
+    if not m:
+        return None
+    try:
+        return (m.group("name").strip(), float(m.group("iu")))
+    except ValueError:
+        return None
+
+
+def _extract_workbook_events(df: pd.DataFrame) -> list[dict]:
+    """Extract meal and bolus events from a Shanghai workbook.
+
+    Each event is ``{"ts": Timestamp, "kind": "meal"|"bolus", ...}`` with
+    payload depending on kind:
+      - meal:  ``{"items": str, "total_g": float}``
+      - bolus: ``{"name": str, "iu": float}``
+
+    Returns events sorted by timestamp. Events whose timestamp is unparseable
+    are dropped.
+    """
+    date_col = _find_column(df.columns, "date")
+    if date_col is None:
+        return []
+    diet_col = _find_column(df.columns, "dietary intake", "dietary")
+    sc_col = _find_column(df.columns, "insulin dose - s.c.", "insulin dose")
+    out: list[dict] = []
+    timestamps = pd.to_datetime(df[date_col], errors="coerce")
+    for i, ts in enumerate(timestamps):
+        if pd.isna(ts):
+            continue
+        if diet_col is not None:
+            val = df[diet_col].iloc[i]
+            if isinstance(val, str) and val.strip():
+                total_g = _parse_grams(val)
+                if total_g > 0:
+                    out.append({
+                        "ts": ts,
+                        "kind": "meal",
+                        "items": val.strip(),
+                        "total_g": round(total_g, 1),
+                    })
+        if sc_col is not None:
+            val = df[sc_col].iloc[i]
+            if isinstance(val, str) and val.strip():
+                parsed = _parse_bolus(val)
+                if parsed is not None:
+                    name, iu = parsed
+                    out.append({
+                        "ts": ts,
+                        "kind": "bolus",
+                        "name": name,
+                        "iu": iu,
+                    })
+    out.sort(key=lambda e: e["ts"])
+    return out
+
+
+def _serialize_event(e: dict) -> dict:
+    """Convert an internal event (with pd.Timestamp) to JSON-friendly form."""
+    ts = e["ts"]
+    out: dict = {
+        "time": ts.strftime("%H:%M") if pd.notna(ts) else "",
+        "kind": e["kind"],
+    }
+    if e["kind"] == "meal":
+        out["items"] = e.get("items", "")
+        out["total_g"] = float(e.get("total_g", 0.0))
+    elif e["kind"] == "bolus":
+        out["name"] = e.get("name", "")
+        out["iu"] = float(e.get("iu", 0.0))
+    return out
+
+
+def _compute_workbook_sensor_stats(
+    df: pd.DataFrame,
+) -> tuple[np.ndarray, np.ndarray, float, float, list[tuple[float, float]]] | None:
+    """Compute workbook-level inputs and sensor stats.
+
+    Returns (cgm_full, timestamps_full, noise_sigma, dropout_pct, pairs) or
+    ``None`` if the workbook lacks required columns or data. Sensor stats
+    are computed once per workbook (not per day) because they describe the
+    device's behavior over its entire wear period.
+    """
     cgm_col = _find_column(df.columns, "cgm")
     cbg_col = _find_column(df.columns, "cbg")
     date_col = _find_column(df.columns, "date")
@@ -259,29 +411,80 @@ def _compute_period(
         return None
     cgm = pd.to_numeric(df[cgm_col], errors="coerce").to_numpy()
     valid = ~np.isnan(cgm)
-    if valid.sum() < 24:  # < 6 hours of data
+    if valid.sum() < 24:  # < 6 hours of valid data anywhere in the workbook
         return None
-    cgm_v = cgm[valid]
+    cgm_v_full = cgm[valid]
     timestamps = pd.to_datetime(df[date_col], errors="coerce").to_numpy()
-    timestamps_v = timestamps[valid]
-    hours = pd.DatetimeIndex(timestamps_v).hour.to_numpy()
 
-    # Sensor stats — residuals vs a 1h rolling-mean smooth give a noise σ
-    # that is sample-rate-robust (the smooth defines the "signal"; what's
-    # left is sensor + biological noise).
+    # Noise σ vs 1h rolling smooth (window=4 at 15-min cadence). Workbook-
+    # level so it sees enough samples to be stable and so per-day rows
+    # inherit a consistent device noise estimate.
     smooth = (
-        pd.Series(cgm_v).rolling(window=4, center=True, min_periods=2).mean()
+        pd.Series(cgm_v_full).rolling(window=4, center=True, min_periods=2).mean()
     ).to_numpy()
-    noise_sigma = float(np.nanstd(cgm_v - smooth))
+    noise_sigma = float(np.nanstd(cgm_v_full - smooth))
     dropout_pct = float((~valid).sum() / len(cgm) * 100) if len(cgm) > 0 else 0.0
+
     pairs: list[tuple[float, float]] = []
     if cbg_col is not None:
         cbg = pd.to_numeric(df[cbg_col], errors="coerce").to_numpy()
-        # Paired rows = both columns present at the same 15-min slot.
         both = (~np.isnan(cgm)) & (~np.isnan(cbg))
         for c, b in zip(cgm[both], cbg[both]):
             if 30 <= c <= 500 and 30 <= b <= 500:
                 pairs.append((float(c), float(b)))
+
+    return cgm, timestamps, noise_sigma, dropout_pct, pairs
+
+
+def _events_in_window(
+    workbook_events: list[dict],
+    ts_start: pd.Timestamp,
+    ts_end: pd.Timestamp,
+) -> tuple[list[dict], list[dict]]:
+    """Slice the workbook event list by ``[ts_start, ts_end]`` and split into
+    (meals, boluses), each already serialized to JSON-friendly form.
+    """
+    meals: list[dict] = []
+    boluses: list[dict] = []
+    for e in workbook_events:
+        ts = e["ts"]
+        if pd.isna(ts) or ts < ts_start or ts > ts_end:
+            continue
+        ser = _serialize_event(e)
+        if e["kind"] == "meal":
+            meals.append(ser)
+        elif e["kind"] == "bolus":
+            boluses.append(ser)
+    return meals, boluses
+
+
+def _compute_day_period(
+    cgm_day: np.ndarray,
+    timestamps_day: np.ndarray,
+    *,
+    patient_id: str,
+    period: str,
+    cohort: str,
+    regimen: str,
+    day_idx: int,
+    workbook_noise_sigma: float,
+    workbook_dropout_pct: float,
+    workbook_pairs: list[tuple[float, float]],
+    workbook_events: list[dict] | None = None,
+) -> PeriodMetrics | None:
+    """Compute per-day metrics on a single 24h window (96 samples).
+
+    *cgm_day* / *timestamps_day* come from ``_extract_24h_windows`` and are
+    already a clean run (no NaN gaps), but we mask defensively. Sensor-
+    level stats are passed in from the workbook so all days of one workbook
+    share consistent device characteristics.
+    """
+    valid = ~np.isnan(cgm_day)
+    if valid.sum() < 24:  # < 6 hours of valid data in this window
+        return None
+    cgm_v = cgm_day[valid]
+    timestamps_v = timestamps_day[valid]
+    hours = pd.DatetimeIndex(timestamps_v).hour.to_numpy()
 
     mean = float(np.mean(cgm_v))
     sd = float(np.std(cgm_v))
@@ -299,11 +502,28 @@ def _compute_period(
         / 3600.0
     )
 
+    date_str = ""
+    ts0 = pd.to_datetime(timestamps_day[0], errors="coerce")
+    if pd.notna(ts0):
+        date_str = ts0.strftime("%Y-%m-%d")
+
+    # Slice workbook-level events to this 24h window. The window's
+    # bracketing timestamps are inclusive on both ends so a meal recorded
+    # at exactly the window boundary still attaches to one of the two
+    # adjacent days (lands on whichever day appears first in the scan).
+    meals: list[dict] = []
+    boluses: list[dict] = []
+    if workbook_events:
+        ts_start = pd.to_datetime(timestamps_day[0], errors="coerce")
+        ts_end = pd.to_datetime(timestamps_day[-1], errors="coerce")
+        if pd.notna(ts_start) and pd.notna(ts_end):
+            meals, boluses = _events_in_window(workbook_events, ts_start, ts_end)
+
     return PeriodMetrics(
         patient_id=patient_id,
         period=period,
         cohort=cohort,
-        regimen=_classify_regimen(df),
+        regimen=regimen,
         n_samples=int(valid.sum()),
         duration_h=duration_h,
         mean_mgdl=mean,
@@ -317,11 +537,18 @@ def _compute_period(
         gmi_pct=gmi,
         mage_mgdl=mage_val,
         diurnal_mean_mgdl=_diurnal(cgm_v, hours),
-        decimated_trace_mgdl=_decimate_24h(cgm, timestamps),
-        notable_events=_top_events(cgm, timestamps),
-        noise_sigma_mgdl=noise_sigma,
-        dropout_rate_pct=dropout_pct,
-        cgm_cbg_pairs=pairs,
+        decimated_trace_mgdl=[float(x) for x in cgm_day],
+        notable_events=_top_events(cgm_day, timestamps_day),
+        noise_sigma_mgdl=workbook_noise_sigma,
+        dropout_rate_pct=workbook_dropout_pct,
+        # Caller is responsible for passing pairs only on the first day of
+        # each workbook so the per-patient calibration fit doesn't double-
+        # count the same (cgm, cbg) samples N times across N days.
+        cgm_cbg_pairs=workbook_pairs,
+        day_idx=day_idx,
+        date=date_str,
+        meals=meals,
+        boluses=boluses,
     )
 
 
@@ -440,6 +667,43 @@ def _build_cohort(patients: dict[str, dict]) -> dict | None:
     }
 
 
+def _build_cohort_from_day_periods(
+    periods: list[PeriodMetrics],
+) -> dict | None:
+    """Build a cohort band by i.i.d. flattening over (patient, day) rows.
+
+    Each PeriodMetrics row contributes one observation to the quantile band.
+    A patient with 12 days contributes 12 rows. Quantile estimates are over
+    n_patient_days (typically ~12× larger than the patient count), giving
+    much more stable q5/q95 than the legacy patient-mean approach. The
+    runtime comparison code at signal_analysis.py reads ``metrics[*].q5/q95/n``
+    unchanged; ``n`` here is the patient-day count to reflect the actual
+    sample size used for the band.
+    """
+    if not periods:
+        return None
+    metrics: dict = {}
+    for f in _METRIC_FIELDS:
+        q = _quantiles(getattr(p, f) for p in periods)
+        if q is not None:
+            metrics[f] = q
+    diurnals = np.array(
+        [p.diurnal_mean_mgdl for p in periods], dtype=float
+    )
+    patient_ids = sorted({p.patient_id for p in periods})
+    return {
+        "n": len(patient_ids),  # distinct patients
+        "n_patient_days": len(periods),
+        "patient_ids": patient_ids,
+        "metrics": metrics,
+        "diurnal_mean_mgdl": {
+            "q50": np.nanmedian(diurnals, axis=0).round(2).tolist(),
+            "q5":  np.nanquantile(diurnals, 0.05, axis=0).round(2).tolist(),
+            "q95": np.nanquantile(diurnals, 0.95, axis=0).round(2).tolist(),
+        },
+    }
+
+
 # ── Per-subject records (k-NN data) ──────────────────────────────────
 
 def _build_subjects(
@@ -449,7 +713,10 @@ def _build_subjects(
 ) -> list[dict]:
     """One record per unique patient for k-NN matching at runtime.
 
-    Aggregates metrics across periods (mean) and merges summary features.
+    The top-level ``metrics`` field is the patient's mean across their
+    per-day rows — this is what kNN neighbor display shows at runtime.
+    Per-day metrics are also exposed in ``day_summaries`` so consumers can
+    inspect within-patient variability without re-reading the dataset.
     """
     by_patient: dict[str, list[PeriodMetrics]] = {}
     for p in periods:
@@ -457,19 +724,39 @@ def _build_subjects(
 
     out: list[dict] = []
     for pid, ps in by_patient.items():
+        ps_sorted = sorted(ps, key=lambda p: p.day_idx)
         agg_metrics: dict = {}
         for f in _METRIC_FIELDS:
-            vals = [getattr(p, f) for p in ps if not np.isnan(getattr(p, f))]
+            vals = [getattr(p, f) for p in ps_sorted if not np.isnan(getattr(p, f))]
             if vals:
                 agg_metrics[f] = round(float(np.mean(vals)), 3)
         feat = dict(summary.get(pid, {}))
+        # Per-day metric snapshots — populated here without LLM prose.
+        # ``_attach_day_summaries`` may later add a ``summary`` key to each
+        # entry with the LLM-generated narrative for that day.
+        day_records: list[dict] = []
+        for p in ps_sorted:
+            day_metrics: dict = {}
+            for f in _METRIC_FIELDS:
+                v = getattr(p, f)
+                if not np.isnan(v):
+                    day_metrics[f] = round(float(v), 3)
+            day_records.append({
+                "day_idx": p.day_idx,
+                "date": p.date,
+                "metrics": day_metrics,
+                "meals": p.meals,
+                "boluses": p.boluses,
+            })
         record = {
             "id": pid,
             "cohort": cohort_label,
-            "regimen": ps[0].regimen,
-            "n_periods": len(ps),
+            "regimen": ps_sorted[0].regimen,
+            "n_periods": len(ps_sorted),
+            "n_days": len(ps_sorted),
             "features": feat,
             "metrics": agg_metrics,
+            "day_summaries": day_records,
         }
         out.append(record)
     out.sort(key=lambda r: r["id"])
@@ -552,7 +839,12 @@ def _build_sensor_priors(all_periods: list[PeriodMetrics]) -> dict:
 # ── Driver ───────────────────────────────────────────────────────────
 
 def _scan_cohort(folder: Path, cohort_label: str) -> list[PeriodMetrics]:
+    """Walk every workbook in *folder* and emit one ``PeriodMetrics`` per
+    (patient, 24h-window). Patients with multiple workbooks have day_idx
+    counted continuously across workbooks for the same patient.
+    """
     out: list[PeriodMetrics] = []
+    next_day_idx: dict[str, int] = {}
     for path in sorted(folder.iterdir()):
         if path.suffix.lower() not in {".xls", ".xlsx"}:
             continue
@@ -570,20 +862,57 @@ def _scan_cohort(folder: Path, cohort_label: str) -> list[PeriodMetrics]:
         except Exception as exc:
             logger.warning("Failed to read %s: %s", path.name, exc)
             continue
-        m = _compute_period(
-            df, patient_id=patient_id, period=period, cohort=cohort_label
-        )
-        if m is None:
+
+        sensor = _compute_workbook_sensor_stats(df)
+        if sensor is None:
             logger.warning("Skipped (insufficient data): %s", path.name)
             continue
-        out.append(m)
+        cgm_full, timestamps_full, noise_sigma, dropout_pct, pairs = sensor
+        regimen = _classify_regimen(df)
+        workbook_events = _extract_workbook_events(df)
+
+        windows = _extract_24h_windows(cgm_full, timestamps_full)
+        if not windows:
+            logger.warning("No clean 24h windows: %s", path.name)
+            continue
+
+        # Calibration pairs are workbook-level — attach to the FIRST window
+        # of this workbook only. If the same patient has multiple workbooks,
+        # each workbook still gets one pair-bearing day_idx.
+        first_window = True
+        for cgm_day, ts_day in windows:
+            day_idx = next_day_idx.get(patient_id, 0)
+            m = _compute_day_period(
+                cgm_day,
+                ts_day,
+                patient_id=patient_id,
+                period=period,
+                cohort=cohort_label,
+                regimen=regimen,
+                day_idx=day_idx,
+                workbook_noise_sigma=noise_sigma,
+                workbook_dropout_pct=dropout_pct,
+                workbook_pairs=pairs if first_window else [],
+                workbook_events=workbook_events,
+            )
+            first_window = False
+            if m is None:
+                continue
+            out.append(m)
+            next_day_idx[patient_id] = day_idx + 1
     return out
 
 
 def _build_summary_plans(
     subjects: list[dict], periods: list[PeriodMetrics], cohort_filter: str = "t1dm",
 ) -> list[dict]:
-    """Group periods by patient and turn each into a summarizer-input dict."""
+    """Build one summarizer-input dict per (patient, day).
+
+    Each plan describes a single 24h window so the LLM can write a day-level
+    prose summary. ``id`` is the patient_id; ``day_context["day_idx"]``
+    identifies which day. The returned plans can have many entries per
+    patient (~12 for a typical Shanghai recording).
+    """
     by_pid: dict[str, list[PeriodMetrics]] = {}
     for p in periods:
         if p.cohort != cohort_filter:
@@ -593,11 +922,13 @@ def _build_summary_plans(
     for s in subjects:
         if s.get("cohort") != cohort_filter:
             continue
-        ps = by_pid.get(s["id"], [])
+        ps = sorted(by_pid.get(s["id"], []), key=lambda p: p.day_idx)
         if not ps:
             continue
-        periods_context = [
-            {
+        for p in ps:
+            day_context = {
+                "day_idx": p.day_idx,
+                "date": p.date,
                 "duration_h": p.duration_h,
                 "n_samples": p.n_samples,
                 "metrics": {
@@ -615,25 +946,27 @@ def _build_summary_plans(
                 "diurnal_mean": p.diurnal_mean_mgdl,
                 "decimated_trace": p.decimated_trace_mgdl,
                 "notable_events": p.notable_events,
+                "meals": p.meals,
+                "boluses": p.boluses,
             }
-            for p in ps
-        ]
-        plans.append({
-            "id": s["id"],
-            "regimen": s.get("regimen", "?"),
-            "features": s.get("features", {}),
-            "periods_context": periods_context,
-        })
+            plans.append({
+                "id": s["id"],
+                "regimen": s.get("regimen", "?"),
+                "features": s.get("features", {}),
+                "day_context": day_context,
+            })
     return plans
 
 
 def _attach_summaries(
     subjects: list[dict], periods: list[PeriodMetrics], model: str | None = None,
 ) -> str | None:
-    """Generate per-subject LLM summaries and mutate ``subjects`` in place.
+    """Generate per-day LLM summaries and mutate ``subjects`` in place.
 
-    Returns the model identifier actually used (for the JSON's
-    ``summary_model`` field), or ``None`` if summarization was skipped.
+    Each subject's ``day_summaries`` list (built by ``_build_subjects``) is
+    enriched with a ``summary`` key per entry, holding the day-level prose
+    description. Returns the model identifier actually used, or ``None``
+    if summarization was skipped.
     """
     import asyncio
 
@@ -650,20 +983,27 @@ def _attach_summaries(
 
     plans = _build_summary_plans(subjects, periods, cohort_filter="t1dm")
     if not plans:
-        logger.warning("_attach_summaries: no T1DM patients with periods to summarize")
+        logger.warning("_attach_summaries: no T1DM patient-days to summarize")
         return None
-    logger.info("Summarizing %d T1DM patients via %s ...", len(plans), used_model)
+    n_patients = len({p["id"] for p in plans})
+    logger.info(
+        "Summarizing %d patient-days across %d T1DM patients via %s ...",
+        len(plans), n_patients, used_model,
+    )
 
+    # Returns {(patient_id, day_idx): summary_dict}
     summaries = asyncio.run(summarize_all(plans, provider, used_model))
 
     n_attached = 0
     for s in subjects:
-        summ = summaries.get(s["id"])
-        if summ:
-            s["summary"] = summ
-            n_attached += 1
+        for day_rec in s.get("day_summaries", []):
+            key = (s["id"], int(day_rec.get("day_idx", 0)))
+            summ = summaries.get(key)
+            if summ:
+                day_rec["summary"] = summ
+                n_attached += 1
     logger.info(
-        "Attached %d/%d patient summaries (%d failed)",
+        "Attached %d/%d day summaries (%d failed)",
         n_attached, len(plans), len(plans) - n_attached,
     )
     return used_model
@@ -686,13 +1026,15 @@ def build_priors(skip_summaries: bool = False, summary_model: str | None = None)
     )
 
     cohorts: dict[str, dict] = {}
-    # Pooled T1DM
-    cohorts["t1dm_adult"] = _build_cohort(_patient_means(t1_periods))
-    # MDI/CSII subsets — drop the cohort if n < 3 to avoid noisy quantiles
+    # Pooled T1DM — quantile band over patient-days (i.i.d. flatten).
+    cohorts["t1dm_adult"] = _build_cohort_from_day_periods(t1_periods)
+    # MDI/CSII subsets — drop the cohort if <3 distinct patients (n_patient_days
+    # is much larger but the distinct-patient floor preserves the previous
+    # behavior of skipping cohorts with too few unique subjects).
     for regimen in ("mdi", "csii"):
         sub = [p for p in t1_periods if p.regimen == regimen]
         cohort_key = f"t1dm_adult_{regimen}"
-        c = _build_cohort(_patient_means(sub))
+        c = _build_cohort_from_day_periods(sub)
         if c is not None and c["n"] >= 3:
             cohorts[cohort_key] = c
         else:
@@ -702,7 +1044,7 @@ def build_priors(skip_summaries: bool = False, summary_model: str | None = None)
                 c["n"] if c else 0,
             )
     # Pooled T2DM
-    cohorts["t2dm_adult"] = _build_cohort(_patient_means(t2_periods))
+    cohorts["t2dm_adult"] = _build_cohort_from_day_periods(t2_periods)
 
     subjects = (
         _build_subjects(t1_periods, t1_summary, "t1dm")
@@ -717,7 +1059,8 @@ def build_priors(skip_summaries: bool = False, summary_model: str | None = None)
         )
 
     return {
-        "schema_version": 2,
+        "schema_version": 3,
+        "granularity": "patient_day",
         "summary_model": used_summary_model,
         "source": (
             "Zhao et al. 2023, Shanghai T1DM/T2DM, "
@@ -752,11 +1095,20 @@ def build_priors(skip_summaries: bool = False, summary_model: str | None = None)
 
 def smoke_check(priors: dict) -> None:
     """Sanity-check the produced JSON. Raises on failure."""
+    if priors.get("granularity") != "patient_day":
+        raise AssertionError(
+            f"granularity={priors.get('granularity')} (expected 'patient_day')"
+        )
     t1 = priors["cohorts"].get("t1dm_adult")
     if t1 is None:
         raise AssertionError("missing t1dm_adult cohort")
     if t1["n"] < 10:
-        raise AssertionError(f"t1dm_adult n={t1['n']} (expected ≥10)")
+        raise AssertionError(f"t1dm_adult n={t1['n']} (expected ≥10 distinct patients)")
+    n_pd_t1 = t1.get("n_patient_days", 0)
+    if n_pd_t1 < 50:
+        raise AssertionError(
+            f"t1dm_adult n_patient_days={n_pd_t1} (expected ≥50)"
+        )
     tir = t1["metrics"]["tir_pct"]
     if not (10 <= tir["q50"] <= 90):
         raise AssertionError(f"t1dm_adult TIR q50={tir['q50']:.1f} out of [10,90]")
@@ -786,10 +1138,13 @@ def smoke_check(priors: dict) -> None:
 
     print("smoke_check OK")
     print(
-        f"  t1dm_adult     n={t1['n']}  TIR_q50={tir['q50']:.1f}%  CV_q50={cv['q50']:.1f}%"
+        f"  t1dm_adult     n={t1['n']} patient_days={t1.get('n_patient_days', '?')}  "
+        f"TIR_q50={tir['q50']:.1f}%  CV_q50={cv['q50']:.1f}%"
     )
     print(
-        f"  t2dm_adult     n={t2['n']}  TIR_q50={t2['metrics']['tir_pct']['q50']:.1f}%  CV_q50={t2['metrics']['cv_pct']['q50']:.1f}%"
+        f"  t2dm_adult     n={t2['n']} patient_days={t2.get('n_patient_days', '?')}  "
+        f"TIR_q50={t2['metrics']['tir_pct']['q50']:.1f}%  "
+        f"CV_q50={t2['metrics']['cv_pct']['q50']:.1f}%"
     )
     for k in ("t1dm_adult_mdi", "t1dm_adult_csii"):
         sub = priors["cohorts"].get(k)
@@ -797,7 +1152,8 @@ def smoke_check(priors: dict) -> None:
             print(f"  {k:14s} (skipped, insufficient n)")
             continue
         print(
-            f"  {k:14s} n={sub['n']}  TIR_q50={sub['metrics']['tir_pct']['q50']:.1f}%  "
+            f"  {k:14s} n={sub['n']} patient_days={sub.get('n_patient_days', '?')}  "
+            f"TIR_q50={sub['metrics']['tir_pct']['q50']:.1f}%  "
             f"CV_q50={sub['metrics']['cv_pct']['q50']:.1f}%"
         )
     print(

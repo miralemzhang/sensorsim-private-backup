@@ -29,14 +29,14 @@
   "parameters": {
     "days": {
       "type": "int",
-      "description": "Number of simulation days",
+      "description": "Number of simulation days. Pinned to 1 for apples-to-apples comparison with the post-processor's patient-day Shanghai priors (each prior row is one 24h window per patient).",
       "default": 1,
-      "range": [1, 15],
+      "range": [1, 1],
       "unit": "days",
       "group": "simulation",
       "priority": "always_set",
       "semantic_role": "duration",
-      "agent_hint": "Match the scenario timeframe. 'a typical day' -> 1, 'a week of monitoring' -> 7, 'monthly trend' -> 30."
+      "agent_hint": "Always set to 1 — the post-processor compares 1-day sims against 1-day Shanghai priors; multi-day runs would mis-align with the prior granularity."
     },
     "sampling_time": {
       "type": "float",

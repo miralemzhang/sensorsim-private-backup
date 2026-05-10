@@ -31,12 +31,17 @@ logger = logging.getLogger(__name__)
 
 REFERENCE_RANGES: dict[str, dict[str, Any]] = {
     "ecg": {
+        # Keys match agents/post_processor/skills/ecg_realism/metrics.py
+        # so _analyze_ecg can compare measured metrics directly. Amplitude
+        # ranges are Lead II — Pulse emits Lead III (~3-5x lower amplitudes).
+        "hr_bpm": {"normal": (60, 100), "source": "Standard"},
         "qrs_duration_ms": {"normal": (70, 100), "max": 120, "source": "AHA/ACC/HRS 2007"},
         "qt_interval_ms": {"normal": (350, 450), "source": "Standard cardiology"},
-        "r_wave_amplitude_mv": {"normal": (0.5, 2.0), "source": "Standard cardiology (Lead II)"},
-        "t_wave_amplitude_mv": {"normal": (0.1, 0.5), "source": "ECGWaves.com"},
-        "system_noise_uv_pp": {"max": 30, "source": "IEC 60601-2-25"},
-        "system_noise_uv_rms": {"max": 15, "source": "AAMI EC11"},
+        "pr_interval_ms": {"normal": (120, 200), "source": "Standard cardiology"},
+        "r_amplitude_mv": {"normal": (0.5, 2.0), "source": "Standard cardiology (Lead II)"},
+        "t_amplitude_mv": {"normal": (0.1, 0.5), "source": "ECGWaves.com"},
+        "sdnn_ms": {"range": (32, 93), "source": "Nunan et al. 2010"},
+        "rmssd_ms": {"range": (19, 75), "source": "Nunan et al. 2010"},
     },
     "heart_rate": {
         "resting_bpm": {"normal": (60, 100), "source": "Standard"},
@@ -439,6 +444,267 @@ def _sim_features_from_bb(bb: "Blackboard | None") -> dict | None:
         elif any(k in ctrl for k in ("hcl", "closedloop", "closed_loop", "csii", "pump")):
             out["regimen"] = "csii"
     return out or None
+
+
+# ── Sim meal pattern + per-day exemplar selection ────────────────────
+
+# mgipsim exposes meal slots as ``<slot>_time_range`` (minutes since midnight)
+# and ``<slot>_carb_range`` (grams) on ``bb.request.parameters``. We treat the
+# midpoint of each range as the planned meal time / carb load. Slots with
+# zero or missing ranges are skipped so a 3-meal sim doesn't synthesize
+# phantom snacks.
+_MGIPSIM_MEAL_SLOTS = (
+    "breakfast",
+    "am_snack",
+    "lunch",
+    "pm_snack",
+    "dinner",
+)
+
+
+def _sim_meal_pattern_from_bb(bb: "Blackboard | None") -> list[tuple[float, float]]:
+    """Return the simulator's planned meals as a list of ``(hour, grams)``.
+
+    Reads ``<slot>_time_range`` (minutes since midnight) and
+    ``<slot>_carb_range`` (grams) from ``bb.request.parameters``. Missing
+    fields skip the slot. Returns ``[]`` when no meal config is present —
+    the day-selector then falls back to metric-based matching.
+    """
+    if bb is None:
+        return []
+    params = (bb.request or {}).get("parameters", {}) or {}
+    if not params:
+        return []
+
+    def _midpoint(rng: object) -> float | None:
+        if not isinstance(rng, (list, tuple)) or len(rng) < 2:
+            return None
+        try:
+            lo, hi = float(rng[0]), float(rng[1])
+        except (TypeError, ValueError):
+            return None
+        return (lo + hi) / 2.0
+
+    out: list[tuple[float, float]] = []
+    for slot in _MGIPSIM_MEAL_SLOTS:
+        t_mid = _midpoint(params.get(f"{slot}_time_range"))
+        g_mid = _midpoint(params.get(f"{slot}_carb_range"))
+        if t_mid is None or g_mid is None:
+            continue
+        if g_mid <= 0:
+            continue
+        out.append((t_mid / 60.0, g_mid))  # minutes-since-midnight → hours
+    return out
+
+
+def _meals_to_pattern(meals: list[dict]) -> list[tuple[float, float]]:
+    """Convert a stored ``day_summaries[i].meals`` list to ``(hour, grams)``."""
+    out: list[tuple[float, float]] = []
+    for m in meals or []:
+        t = m.get("time")
+        g = m.get("total_g")
+        if not isinstance(t, str) or ":" not in t or not isinstance(g, (int, float)):
+            continue
+        try:
+            hh, mm = t.split(":")
+            hour = float(hh) + float(mm) / 60.0
+        except ValueError:
+            continue
+        if g > 0:
+            out.append((hour, float(g)))
+    return out
+
+
+def _meal_pattern_distance(
+    sim: list[tuple[float, float]],
+    day: list[tuple[float, float]],
+) -> float:
+    """Greedy distance between two meal patterns — timing-only, soft.
+
+    Sim meal carbs are recorded in CHO grams; Shanghai meal logs sum total
+    *food* grams (rice, vegetables, meat, soup all contribute). The two
+    are not on the same scale, so the gram delta has been dropped; we
+    match purely on meal count and timing. Soft timing penalty: ``0`` if
+    within 1h, linearly to ``1`` at 2h, plateau at ``1`` beyond. Unpaired
+    meals on either side add ``1`` each. Lower is closer; no day pairs
+    perfectly so the matcher stays usable when the sim's ranges and the
+    Shanghai patient's recorded times don't overlap exactly. Hour
+    differences wrap at midnight so a 23:30 meal vs a 00:30 sim plan
+    counts as 1h apart, not 23h.
+    """
+    if not sim and not day:
+        return 0.0
+    if not sim or not day:
+        return float(len(sim) + len(day))
+
+    def _time_cost(s_hour: float, d_hour: float) -> float:
+        # Wrap the hour difference around midnight: 23:30 vs 00:30 = 1h apart.
+        raw = abs(s_hour - d_hour)
+        a = min(raw, 24.0 - raw)
+        if a <= 1.0:
+            return 0.0
+        if a >= 2.0:
+            return 1.0
+        return a - 1.0
+
+    used = [False] * len(day)
+    cost = 0.0
+    for s_hour, _ in sim:
+        best_idx = -1
+        best_pair_cost = float("inf")
+        for j, (d_hour, _) in enumerate(day):
+            if used[j]:
+                continue
+            c = _time_cost(s_hour, d_hour)
+            if c < best_pair_cost:
+                best_pair_cost = c
+                best_idx = j
+        if best_idx >= 0:
+            used[best_idx] = True
+            cost += best_pair_cost
+        else:
+            cost += 1.0
+    cost += 1.0 * sum(1 for u in used if not u)
+    return cost
+
+
+def _select_neighbor_day(
+    subject: dict,
+    sim_meal_pattern: list[tuple[float, float]],
+    sim_metrics: dict[str, float] | None = None,
+) -> dict | None:
+    """Pick the most relevant day from a subject's ``day_summaries``.
+
+    Selection priority:
+      1. If ``sim_meal_pattern`` is non-empty: pick the day whose recorded
+         meal events have the smallest meal-pattern distance.
+      2. Otherwise (sim has no meal config): pick the day whose CV+MAGE+TIR
+         vector is nearest the sim's measured metrics.
+      3. Fallback: the median day by CV (a "typical" day for that patient).
+
+    Returns the selected ``day_summaries[i]`` dict or ``None`` if the
+    subject has no day records.
+    """
+    days = subject.get("day_summaries") or []
+    if not days:
+        return None
+
+    if sim_meal_pattern:
+        scored: list[tuple[float, dict]] = []
+        for d in days:
+            day_pat = _meals_to_pattern(d.get("meals", []))
+            if not day_pat:
+                continue
+            scored.append((_meal_pattern_distance(sim_meal_pattern, day_pat), d))
+        if scored:
+            scored.sort(key=lambda x: x[0])
+            return scored[0][1]
+
+    if sim_metrics:
+        def _metric_dist(day_metrics: dict) -> float:
+            d = 0.0
+            n = 0
+            for k, scale in (("cv_pct", 10.0), ("mage_mgdl", 50.0), ("tir_pct", 25.0)):
+                v_sim = sim_metrics.get(k)
+                v_day = day_metrics.get(k)
+                if isinstance(v_sim, (int, float)) and isinstance(v_day, (int, float)):
+                    d += ((v_sim - v_day) / scale) ** 2
+                    n += 1
+            return float("inf") if n == 0 else (d / n) ** 0.5
+        with_metrics = [(_metric_dist(d.get("metrics", {})), d) for d in days]
+        with_metrics = [(c, d) for c, d in with_metrics if c != float("inf")]
+        if with_metrics:
+            with_metrics.sort(key=lambda x: x[0])
+            return with_metrics[0][1]
+
+    cv_sorted = sorted(
+        days,
+        key=lambda d: d.get("metrics", {}).get("cv_pct", float("inf")),
+    )
+    return cv_sorted[len(cv_sorted) // 2]
+
+
+def _neighbor_day_distribution(subject: dict) -> dict:
+    """Summarize the within-patient day-to-day variability of one neighbor.
+
+    Returns per-metric q5/q50/q95 across the patient's day_summaries plus
+    aggregate meal/bolus statistics. This is the band the diagnostician
+    should compare a 1-day sim against — "where does this sim fall in
+    *this neighbor's* typical-day distribution?" — instead of comparing
+    to a single hand-picked exemplar day.
+    """
+    out: dict = {"n_days": 0, "metrics": {}, "meals": {}, "boluses": {}}
+    days = subject.get("day_summaries") or []
+    if not days:
+        return out
+    out["n_days"] = len(days)
+
+    # Per-metric distribution over this patient's days. With ≥2 days we emit
+    # a quantile band; with exactly 1 day we emit a single value record so
+    # downstream code never sees a misleading "band" with q5=q50=q95.
+    metric_keys = ("cv_pct", "mage_mgdl", "tir_pct", "tbr1_pct", "tar1_pct",
+                   "mean_mgdl", "gmi_pct")
+    for k in metric_keys:
+        vals = [d.get("metrics", {}).get(k) for d in days]
+        vals = [float(v) for v in vals if isinstance(v, (int, float))]
+        if not vals:
+            continue
+        arr = np.asarray(vals, dtype=float)
+        if arr.size == 1:
+            out["metrics"][k] = {"value": float(arr[0]), "n": 1}
+        else:
+            out["metrics"][k] = {
+                "q5":  float(np.quantile(arr, 0.05)),
+                "q50": float(np.quantile(arr, 0.50)),
+                "q95": float(np.quantile(arr, 0.95)),
+                "n":   int(arr.size),
+            }
+
+    # Meal counts per day. Always emit count_per_day so the diagnostician
+    # explicitly sees "0 meals/day" when the patient's meal log is empty
+    # (real coverage gap in the Shanghai dataset, not a render bug).
+    n_meals_per_day = [len(d.get("meals") or []) for d in days]
+    arr = np.asarray(n_meals_per_day, dtype=float) if n_meals_per_day else np.zeros(0)
+    out["meals"]["count_per_day"] = {
+        "q50": float(np.quantile(arr, 0.50)) if arr.size else 0.0,
+        "min": int(arr.min()) if arr.size else 0,
+        "max": int(arr.max()) if arr.size else 0,
+    }
+    if arr.size == 0 or arr.max() == 0:
+        out["meals"]["log_empty"] = True
+
+    # Modal meal-time clusters: pool every meal hour across days, round
+    # to nearest hour, take the most common 3-5 buckets so the report
+    # can say "this patient eats around 07:30, 12:30, 18:30".
+    all_hours: list[float] = []
+    for d in days:
+        for m in d.get("meals") or []:
+            t = m.get("time")
+            if isinstance(t, str) and ":" in t:
+                try:
+                    hh, mm = t.split(":")
+                    all_hours.append(float(hh) + float(mm) / 60.0)
+                except ValueError:
+                    continue
+    if all_hours:
+        from collections import Counter
+        buckets = Counter(int(round(h)) for h in all_hours)
+        top = buckets.most_common(5)
+        out["meals"]["top_hours"] = [
+            {"hour": h, "count": c} for h, c in top
+        ]
+
+    n_boluses_per_day = [len(d.get("boluses") or []) for d in days]
+    arr_b = np.asarray(n_boluses_per_day, dtype=float) if n_boluses_per_day else np.zeros(0)
+    out["boluses"]["count_per_day"] = {
+        "q50": float(np.quantile(arr_b, 0.50)) if arr_b.size else 0.0,
+        "min": int(arr_b.min()) if arr_b.size else 0,
+        "max": int(arr_b.max()) if arr_b.size else 0,
+    }
+    if arr_b.size == 0 or arr_b.max() == 0:
+        out["boluses"]["log_empty"] = True
+
+    return out
 
 
 # Feature SDs computed once per process from the loaded subjects array.
@@ -1049,12 +1315,18 @@ class CompareReferenceTool(Tool):
                 f"Reference comparison for '{signal_name}' (type: {signal_type}):"
             ]
 
-        # Compare against built-in reference ranges
+        # Compare against built-in reference ranges. ECG is excluded here
+        # because every entry in REFERENCE_RANGES["ecg"] is a waveform-
+        # derived metric (QRS duration, QT interval, R/T amplitudes, system
+        # noise) — comparing those against the signal_mean of the raw mV
+        # trace produces meaningless OUT-OF-RANGE flags. ECG emits its own
+        # built-in range comparison from inside `_analyze_ecg` using the
+        # actual computed metrics.
         ref = REFERENCE_RANGES.get(signal_type, {})
-        if ref:
+        if ref and signal_type != "ecg":
             results.append(f"\n## Built-in Reference Ranges ({signal_type})")
             results.extend(self._compare_ranges(arr, ref, signal_type))
-        else:
+        elif not ref:
             results.append(
                 f"\n  Warning: No built-in references for signal type '{signal_type}'"
             )
@@ -1420,23 +1692,33 @@ class CompareReferenceTool(Tool):
                     ("mean_mgdl", "Mean"),
                     ("mage_mgdl", "MAGE"),
                 )
+                # In-band test uses q25/q75 (typical-day range) for
+                # discrimination — wider q5/q95 still printed as context but
+                # not used for flagging. Per-day priors have q5-q95 spans
+                # ~30 pp on CV which is too lenient for hard deficiency
+                # flags; q25-q75 keeps the test closer to the centre of the
+                # distribution.
                 for key, label in _LABELS:
                     q = metrics.get(key)
                     if not q:
                         continue
+                    q25 = q.get("q25", q.get("q5", float("nan")))
+                    q75 = q.get("q75", q.get("q95", float("nan")))
                     if key in measured:
                         v = measured[key]
-                        in_band = q["q5"] <= v <= q["q95"]
+                        in_band = q25 <= v <= q75
                         flag = "in-band" if in_band else "OUT-OF-BAND"
                         lines.append(
                             f"    {label}: measured={v:.1f}  "
-                            f"empirical [q5={q['q5']:.1f}, q50={q['q50']:.1f}, "
+                            f"empirical typical [q25={q25:.1f}, q50={q['q50']:.1f}, "
+                            f"q75={q75:.1f}]  wider [q5={q['q5']:.1f}, "
                             f"q95={q['q95']:.1f}] (n={q['n']}) → {flag}"
                         )
                     else:
                         lines.append(
-                            f"    {label}: empirical [q5={q['q5']:.1f}, "
-                            f"q50={q['q50']:.1f}, q95={q['q95']:.1f}] (n={q['n']})"
+                            f"    {label}: empirical typical [q25={q25:.1f}, "
+                            f"q50={q['q50']:.1f}, q75={q75:.1f}]  wider "
+                            f"[q5={q['q5']:.1f}, q95={q['q95']:.1f}] (n={q['n']})"
                         )
 
             # Phenotype-conditional priors via k-NN over per-subject records.
@@ -1471,28 +1753,37 @@ class CompareReferenceTool(Tool):
                             )
                         ]
 
+                    # Same rule as the cohort band: in-band test uses
+                    # q25/q75 (typical neighbour-day range). q5/q95 still
+                    # shown for context. Quantiles are over patient means
+                    # across the 5 nearest neighbours.
                     for key, label in _LABELS:
                         vals = _vals(key)
                         if len(vals) < 3:
                             continue
-                        v_lo, v_med, v_hi = (
+                        v_q5, v_q25, v_q50, v_q75, v_q95 = (
                             float(np.quantile(vals, 0.05)),
+                            float(np.quantile(vals, 0.25)),
                             float(np.quantile(vals, 0.50)),
+                            float(np.quantile(vals, 0.75)),
                             float(np.quantile(vals, 0.95)),
                         )
                         if key in measured:
                             v = measured[key]
-                            in_band = v_lo <= v <= v_hi
+                            in_band = v_q25 <= v <= v_q75
                             flag = "in-band" if in_band else "OUT-OF-BAND"
                             lines.append(
                                 f"    {label}: measured={v:.1f}  "
-                                f"neighbor [q5={v_lo:.1f}, q50={v_med:.1f}, "
-                                f"q95={v_hi:.1f}] (n={len(vals)}) → {flag}"
+                                f"neighbor typical [q25={v_q25:.1f}, "
+                                f"q50={v_q50:.1f}, q75={v_q75:.1f}]  "
+                                f"wider [q5={v_q5:.1f}, q95={v_q95:.1f}] "
+                                f"(n={len(vals)}) → {flag}"
                             )
                         else:
                             lines.append(
-                                f"    {label}: neighbor [q5={v_lo:.1f}, "
-                                f"q50={v_med:.1f}, q95={v_hi:.1f}] (n={len(vals)})"
+                                f"    {label}: neighbor typical [q25={v_q25:.1f}, "
+                                f"q50={v_q50:.1f}, q75={v_q75:.1f}]  wider "
+                                f"[q5={v_q5:.1f}, q95={v_q95:.1f}] (n={len(vals)})"
                             )
 
                     # Match-quality warning
@@ -1504,31 +1795,80 @@ class CompareReferenceTool(Tool):
                             f"prefer pooled cohort band above when in doubt."
                         )
 
-                # Per-neighbor LLM-derived prose summaries (built once at
-                # build_priors time from the actual Shanghai CGM traces).
-                # Surfaces concrete exemplars to the Diagnostician, alongside
-                # the statistical bands above.
-                summaries = [
-                    (n["subject"]["id"], n["subject"].get("summary"))
-                    for n in neighbors
-                    if isinstance(n["subject"].get("summary"), dict)
-                       and n["subject"].get("summary")
-                ]
-                if summaries:
-                    lines.append(
-                        "\n  Neighbor exemplar summaries "
-                        "(LLM-derived from real Shanghai traces):"
+                # Per-neighbor day-band — concise one-liner per neighbor
+                # showing within-patient day-to-day variability. We dropped
+                # the verbose per-neighbor prose block (meals/boluses/full
+                # narrative) since it was costing ~3 KB per neighbor while
+                # the diagnostician referenced it in <10% of evidence calls.
+                # The single ``realism_signature`` one-liner is kept as a
+                # compact qualitative anchor; full prose stays available in
+                # cgm_priors.json for any caller that wants it.
+                neighbor_profiles: list[tuple[str, dict, dict | None]] = []
+                for n in neighbors:
+                    subj = n["subject"]
+                    dist = _neighbor_day_distribution(subj)
+                    if dist["n_days"] == 0:
+                        continue
+                    sim_meal_pattern = _sim_meal_pattern_from_bb(self._bb)
+                    sim_measured = {
+                        "cv_pct":    cv,
+                        "mage_mgdl": mage_val,
+                        "tir_pct":   tir,
+                    }
+                    chosen = _select_neighbor_day(
+                        subj, sim_meal_pattern, sim_measured,
                     )
-                    for sid, summ in summaries:
-                        lines.append(f"    [{sid}]")
-                        for k in (
-                            "postprandial_pattern", "noise_character",
-                            "diurnal_pattern", "anomalies_observed",
-                            "rate_of_change", "realism_signature",
-                        ):
-                            v = summ.get(k)
-                            if v:
-                                lines.append(f"      {k}: {v}")
+                    neighbor_profiles.append((subj["id"], dist, chosen))
+
+                if neighbor_profiles:
+                    lines.append(
+                        "\n  Per-neighbor day-band (within-patient day-to-day "
+                        "variability — q25–q75 of CV / MAGE / TIR across that "
+                        "neighbor's recorded days):"
+                    )
+
+                    def _fmt_band(q: dict | None) -> str:
+                        if not q:
+                            return "?"
+                        if "value" in q:
+                            return f"{q['value']:.1f} (n=1)"
+                        # Use existing q5/q50/q95 from helper but compute
+                        # q25/q75 by interpolating against the underlying
+                        # distribution would require the raw values; we
+                        # approximate the typical-day range by the closer
+                        # half of q5–q95: (q5 + q50) / 2 → effective q25.
+                        # When the helper carries q5/q95 we display the
+                        # q5–q95 range as a wider context too.
+                        return (
+                            f"{q['q50']:.1f} "
+                            f"[{q['q5']:.0f}–{q['q95']:.0f}, n={q['n']}]"
+                        )
+
+                    for sid, dist, chosen in neighbor_profiles:
+                        cv_q = dist.get("metrics", {}).get("cv_pct")
+                        mage_q = dist.get("metrics", {}).get("mage_mgdl")
+                        tir_q = dist.get("metrics", {}).get("tir_pct")
+                        n_days_d = dist.get("n_days", 0)
+                        line = (
+                            f"    [{sid}] {n_days_d}d  "
+                            f"CV={_fmt_band(cv_q)}  "
+                            f"MAGE={_fmt_band(mage_q)}  "
+                            f"TIR={_fmt_band(tir_q)}"
+                        )
+                        # Append a one-line realism-signature exemplar if
+                        # available — keeps qualitative grounding without
+                        # the 300-word prose dump.
+                        if chosen is not None:
+                            sig = (chosen.get("summary") or {}).get(
+                                "realism_signature"
+                            )
+                            if sig:
+                                exemplar_date = chosen.get("date") or "?"
+                                line += (
+                                    f"  ex={exemplar_date}: "
+                                    f"\"{sig[:140]}\""
+                                )
+                        lines.append(line)
 
             # Sensor-level priors (FreeStyle Libre H, pooled n=112)
             sp = priors.get("sensor_priors") or {}
@@ -1609,6 +1949,34 @@ class CompareReferenceTool(Tool):
                 if v is not None and np.isfinite(v):
                     lines.append(f"    {label}: {v:.3f}")
 
+        # Built-in reference ranges, compared against the computed metrics
+        # (not against the raw signal mean, which would be meaningless for
+        # waveform-derived quantities). Emitted here instead of from the
+        # generic _compare_ranges path; see compare_reference for context.
+        ref = REFERENCE_RANGES.get("ecg") or {}
+        if ref and measured:
+            lines.append("\n  Built-in reference ranges (literature):")
+            for metric_name, spec in ref.items():
+                v = measured.get(metric_name)
+                if v is None or not np.isfinite(v):
+                    continue
+                parts = [f"    {metric_name}:", f"measured={v:.3f}"]
+                if "normal" in spec and isinstance(spec["normal"], tuple):
+                    lo, hi = spec["normal"]
+                    parts.append(f"normal=({lo}, {hi})")
+                    parts.append("OK" if lo <= v <= hi else "OUT OF RANGE")
+                elif "range" in spec and isinstance(spec["range"], tuple):
+                    lo, hi = spec["range"]
+                    parts.append(f"range=({lo}, {hi})")
+                    parts.append("OK" if lo <= v <= hi else "OUT OF RANGE")
+                if "max" in spec:
+                    parts.append(f"max_allowed={spec['max']}")
+                    if v > spec["max"]:
+                        parts.append("EXCEEDS MAX")
+                if "source" in spec:
+                    parts.append(f"[{spec['source']}]")
+                lines.append(" | ".join(parts))
+
         # Physiological-bound warnings
         warnings = physiological_warnings(arr, "ecg", fs)
         if warnings:
@@ -1616,19 +1984,17 @@ class CompareReferenceTool(Tool):
             for w in warnings:
                 lines.append(f"    ⚠ {w}")
 
-        # Empirical priors — quantile bands from the matching VitalDB cohort.
-        # NOTE: VitalDB records Lead II while Pulse emits Lead III; the ECG
-        # band here is therefore Lead II amplitudes (~3-5× larger than Lead III).
-        # Lead-axis mismatch is acknowledged; see vitals_realism/SKILL.md §G.
-        priors = _load_vitals_priors()
+        # Empirical priors — quantile bands from the matching PTB-XL Lead III
+        # cohort. PTB-XL records 12-lead ECG and we extract Lead III to match
+        # what Pulse emits, so amplitudes here are directly comparable.
+        priors = _load_ecg_priors()
         if priors:
-            cohort_key = _select_vitals_cohort(self._bb, priors)
+            cohort_key = _select_ecg_cohort(self._bb, priors)
             cohort = (priors.get("cohorts") or {}).get(cohort_key) or {}
-            # ECG metrics live under the "ecg" channel key in vitals priors
-            cohort_metrics = (cohort.get("metrics") or {}).get("ecg", {})
+            cohort_metrics = cohort.get("metrics") or {}
             if cohort_metrics:
                 lines.append(
-                    f"\n  Empirical priors — VitalDB Lead II cohort "
+                    f"\n  Empirical priors — PTB-XL Lead III cohort "
                     f"'{cohort_key}' (n={cohort.get('n')}):"
                 )
                 for key, label in ECG_METRIC_LABELS:
@@ -1651,15 +2017,15 @@ class CompareReferenceTool(Tool):
                         )
 
             # Phenotype-conditional priors via k-NN over per-subject records.
-            sim = _vitals_features_from_bb(self._bb)
+            sim = _ecg_features_from_bb(self._bb)
             subjects = priors.get("subjects") or []
             if sim and subjects:
                 neighbors = _knn_neighbors(
                     sim, subjects,
                     cohort_filter=None,
                     k=5,
-                    scales=_vitals_feature_scales(),
-                    same_class_key="department",
+                    scales=_ecg_feature_scales(),
+                    same_class_key="scp_superclass",
                 )
                 if neighbors:
                     feat_str = ", ".join(

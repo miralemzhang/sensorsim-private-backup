@@ -93,22 +93,30 @@ GRI (Glycemia Risk Index): 0 (ideal) to 100 (worst); r=0.95 vs clinician ranking
 
 Numeric reference *distributions* (per-cohort quantile bands) are loaded at runtime from `cgm_priors.json` (computed by `build_priors.py` from Zhao et al. 2023, *Sci. Data* 10:35, doi:10.1038/s41597-023-01940-7, CC-BY 4.0). The §F table lists ADA *targets* — aspirational goals, not population norms. Use the empirical priors as the primary realism reference and §F as the secondary aspirational reference.
 
+**Granularity (schema v3): patient-day.** Each row contributing to the cohort quantile band is one (patient, 24h-window) — not one patient. A typical Shanghai patient produces ~12 day-rows from their ~12-day Libre H wear period, so the band reflects how a *single day* of real CGM data is distributed across patients × days. This is intentional: the simulator runs 1 day with a fixed meal schedule, so comparing the sim's 1-day metrics against a 1-day band is apples-to-apples on duration. The legacy patient-mean approach used a multi-day average that the 1-day sim could not match, biasing CV/MAGE downward by structural construction. Each cohort entry exposes both `n` (distinct patients) and `n_patient_days` (rows feeding the quantile estimate); the q5/q95 estimates are stable because n_patient_days is ~12× larger than n.
+
 **Cohorts emitted** (consumed by `CompareReferenceTool`):
 
-| Cohort key | n | Selection rule (engine `controller_name`) |
-|---|---|---|
-| `t1dm_adult_mdi` | 3 | `OpenLoop` / `MDI` — used only when n≥5; otherwise falls back to pooled |
-| `t1dm_adult_csii` | 9 | `HCL`, `closed_loop`, `CSII`, pump variants |
-| `t1dm_adult` | 12 | Pooled — fallback when sub-cohort absent or n<5 |
-| `t2dm_adult` | 100 | Future use only — no T2DM engine exists yet |
+| Cohort key | n_patients | typical n_patient_days | Selection rule (engine `controller_name`) |
+|---|---|---|---|
+| `t1dm_adult_mdi` | 3 | ~36 | `OpenLoop` / `MDI` — used only when ≥3 patients; otherwise falls back to pooled |
+| `t1dm_adult_csii` | 9 | ~108 | `HCL`, `closed_loop`, `CSII`, pump variants |
+| `t1dm_adult` | 12 | ~144 | Pooled — fallback when sub-cohort absent |
+| `t2dm_adult` | 100 | ~1200 | Future use only — no T2DM engine exists yet |
 
 **How to interpret the new lines emitted by `compare_reference`**:
 
 ```
-TIR: measured=65.8  empirical [q5=38.0, q50=55.4, q95=78.1] (n=12) → in-band
+TIR: measured=65.8  empirical typical [q25=43.0, q50=55.4, q75=68.0]  wider [q5=38.0, q95=78.1] (n=144) → in-band
 ```
 
-Flag a deficiency only when measured falls **outside [q5, q95]** of the matching cohort. Do NOT flag a `TIR<70%` or `CV>36%` deviation when the metric is inside the empirical band — that's a real population-typical value for this cohort, not a simulator bug.
+The `n` here is `n_patient_days` (the number of (patient, day) rows that fed the quantile estimate), not the number of distinct patients — that's why it is much larger than the patient counts in the cohort table above.
+
+**Two ranges are emitted:**
+- `typical [q25, q50, q75]` — the middle 50% of patient-days; this is what the **in-band/OUT-OF-BAND flag** is computed against. A typical patient-day for this cohort lands in this range.
+- `wider [q5, q95]` — the 5th–95th percentile envelope; "extreme but possible" reference. A measurement inside `wider` but outside `typical` is unusual but still observed in real patients.
+
+**Flag a deficiency** only when `measured` falls **outside [q25, q75]** of the matching cohort. Use the wider [q5, q95] range to gauge how far OOB the value is — values outside even q5/q95 are clearly unrealistic; values between q5/q25 or q75/q95 are mildly atypical and may not need correction. Do NOT flag a `TIR<70%` or `CV>36%` deviation when the metric is inside the typical band — that's a real population-typical patient-day value for this cohort, not a simulator bug.
 
 **Scope**:
 - Empirical priors cover **summary metrics only**: TIR, TBR1/TBR2, TAR1/TAR2, CV, GMI, mean, MAGE, hour-of-day diurnal mean.

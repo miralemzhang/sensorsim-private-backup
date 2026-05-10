@@ -30,7 +30,13 @@ from agents.post_processor.agent.tools.base import Tool
 # Tuple is (min, max, max_change_per_minute) — the third value is used by
 # physiological_warnings() to flag impossibly fast signals (not auto-fixed).
 _PHYSIOLOGICAL_BOUNDS: dict[str, tuple[float, float, float]] = {
-    "cgm":            (35.0, 400.0, 15.0),  # mg/dL; meals can drive ~5-15 mg/dL/min
+    # No upper clamp on CGM: severe hyperglycemic excursions in raw mgipsim
+    # output legitimately exceed 400 mg/dL (we have observed >500 mg/dL in
+    # the demo runs). A 400-cap was masking real out-of-range signal as
+    # apparent clipping artifacts and confusing the diagnostician's
+    # ceiling-hit warning. Floor stays at 35 mg/dL — physiologically
+    # plausible glucose readings cannot go below that.
+    "cgm":            (35.0, float("inf"), 15.0),  # mg/dL; meals can drive ~5-15 mg/dL/min
     "heart_rate":     (30.0, 220.0, 10.0),  # bpm
     "blood_pressure": (40.0, 260.0, 20.0),  # mmHg
     "spo2":           (70.0, 100.0,  5.0),  # %
@@ -1344,12 +1350,12 @@ class ModifySignalDynamicsTool(Tool):
           amplitude_mgdl:    stationary SD of the drift (default 20 mg/dL)
           time_scale_hours:  characteristic mean-reversion time τ (default 3.0)
           floor_mgdl:        clamp final values at this minimum (default 35)
-          ceiling_mgdl:      clamp final values at this maximum (default 400)
+          ceiling_mgdl:      clamp final values at this maximum (default ∞ — no upper clamp)
         """
         amplitude = float(params.get("amplitude_mgdl", 20.0))
         tau_h = float(params.get("time_scale_hours", 3.0))
         floor_mgdl = float(params.get("floor_mgdl", 35.0))
-        ceiling_mgdl = float(params.get("ceiling_mgdl", 400.0))
+        ceiling_mgdl = float(params.get("ceiling_mgdl", float("inf")))
 
         n = len(arr)
         if n == 0 or not (fs and fs > 0):
@@ -1500,14 +1506,14 @@ class ModifySignalDynamicsTool(Tool):
           peak_hour:             apex hour-of-day (default 7.0)
           end_hour:              decay back to baseline (default 9.0)
           prevalence_per_day:    probability dawn fires on each day (default 0.7)
-          ceiling_mgdl:          clamp at this maximum (default 400)
+          ceiling_mgdl:          clamp at this maximum (default ∞ — no upper clamp)
         """
         mag_lo, mag_hi = params.get("magnitude_range_mgdl", [20.0, 50.0])
         start_h = float(params.get("start_hour", 3.0))
         peak_h = float(params.get("peak_hour", 7.0))
         end_h = float(params.get("end_hour", 9.0))
         prevalence = float(params.get("prevalence_per_day", 0.7))
-        ceiling_mgdl = float(params.get("ceiling_mgdl", 400.0))
+        ceiling_mgdl = float(params.get("ceiling_mgdl", float("inf")))
 
         n = len(arr)
         if n == 0 or not (fs and fs > 0):
@@ -1567,7 +1573,7 @@ class ModifySignalDynamicsTool(Tool):
           frequency_per_day:      Poisson rate of events per 24h (default 3.0, ~one per meal)
           rise_duration_range_min: [min, max] ascent time (default [45, 90])
           decay_tau_min:          exponential decay time constant (default 90)
-          ceiling_mgdl:           clamp the trace at this maximum (default 400)
+          ceiling_mgdl:           clamp the trace at this maximum (default ∞ — no upper clamp)
           baseline_max_mgdl:      do not trigger if current baseline already above this
                                   (default 220, avoids stacking onto an existing peak)
           preferred_hours:        list of (start_h, end_h) windows (default mealtimes)
@@ -1576,7 +1582,7 @@ class ModifySignalDynamicsTool(Tool):
         freq_per_day = float(params.get("frequency_per_day", 3.0))
         rise_lo, rise_hi = params.get("rise_duration_range_min", [45.0, 90.0])
         tau_min = float(params.get("decay_tau_min", 90.0))
-        ceiling_mgdl = float(params.get("ceiling_mgdl", 400.0))
+        ceiling_mgdl = float(params.get("ceiling_mgdl", float("inf")))
         baseline_max = float(params.get("baseline_max_mgdl", 220.0))
         preferred_hours = params.get(
             "preferred_hours",

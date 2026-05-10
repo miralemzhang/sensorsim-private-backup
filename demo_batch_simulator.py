@@ -36,20 +36,21 @@ from agents.simulator.pipeline.sample import run_sample
 from agents.simulator.tracing import TraceCollector, dump_trace, enable_tracing
 
 
-N_CANDIDATES = 20
-MODALITY = "ecg_vitals"
-CHANNELS = ["ecg_lead3"]  # Lead III is what Pulse outputs
+N_CANDIDATES = 5
+MODALITY = "cgm"
+CHANNELS = ["blood_glucose"]  # mgipsim's CGM channel
 USER_QUERY = (
-    "Generate diverse 10-second Lead III ECG strips from the Pulse Physiology "
-    "engine for adult patients spanning a range of cardiovascular states. "
-    "Include healthy normal-sinus subjects with varied resting heart rates "
-    "(55-95 bpm), varied age (25-65 yr), and both sexes. A subset should "
-    "exhibit mild tachycardia or bradycardia, and a subset should reflect "
-    "cardiac dysfunction (reduced contractility, slightly elevated HR). "
-    "Vary BMI (18-30) and demographic features so the resulting strips span "
-    "the kinds of patients seen in the PTB-XL clinical ECG cohort."
+    "Generate two 24-hour CGM (continuous glucose monitor) traces from the "
+    "mgipsim glucose-insulin engine for adult T1DM patients on multiple-daily-"
+    "injection (MDI) therapy with Novolin R rapid-acting boluses pre-meal and "
+    "glargine basal in the evening. Patients should resemble subjects in the "
+    "Shanghai T1DM dataset: East Asian adults, low-to-moderate carb intake "
+    "(60-150 g/day total), HbA1c 7-8%, normal renal function, sedentary. "
+    "Vary age (35-55 yr), body weight (60-75 kg), HbA1c (7.0-8.0 %), CIR "
+    "(11-16 g/U), and bolus_multiplier (0.85-1.15) so the two traces span the "
+    "intra-cohort variability of a moderately-controlled T1DM Chinese adult."
 )
-OUTPUT_DIR = REPO_ROOT / "outputs" / "ecg_batch"
+OUTPUT_DIR = REPO_ROOT / "outputs" / "cgm_batch"
 SIMULATED_DIR = OUTPUT_DIR / "simulated"
 OUTPUT_FORMAT = "json"
 
@@ -247,7 +248,7 @@ def save_run_manifest(bb: BatchBlackboard, out_dir: Path) -> Path:
         ],
     }
     ts = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
-    path = out_dir / f"ecg_run_{ts}_{bb.run_id}.json"
+    path = out_dir / f"cgm_run_{ts}_{bb.run_id}.json"
     path.write_text(json.dumps(payload, indent=2, default=str), encoding="utf-8")
     return path
 
@@ -256,7 +257,7 @@ def save_trace(bb: BatchBlackboard, deps, collector: TraceCollector, out_dir: Pa
     ts = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
     return dump_trace(
         collector,
-        out_dir / f"ecg_full_trace_{ts}_{bb.run_id}.json",
+        out_dir / f"cgm_full_trace_{ts}_{bb.run_id}.json",
         run_id=bb.run_id,
         engine_name=bb.engine_name,
         modality=bb.modality,
@@ -300,7 +301,7 @@ async def main() -> int:
     )
     bb.persist()
 
-    banner(f"Batch run {bb.run_id} — N={N_CANDIDATES} ECG/Pulse candidates (full pipeline)")
+    banner(f"Batch run {bb.run_id} — N={N_CANDIDATES} CGM/mgipsim candidates (full pipeline)")
     print(f"workspace      : {workspace}")
     print(f"query          : {USER_QUERY}")
     print(f"simulated dir  : {SIMULATED_DIR}")
