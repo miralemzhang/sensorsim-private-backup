@@ -40,13 +40,23 @@ agents:
     default_max_iterations: 10
 
     # Batch-sampler runtime knobs.
+    #
+    # Concurrency tuning notes (large-N batches, e.g. N=200):
+    #   - filter_concurrency caps the number of FilterAgent chunks running
+    #     in parallel (Stage 6). Without it, asyncio.gather fan-out scales
+    #     with N/filter_chunk_size and trips LLM rate limits at large N.
+    #   - finalize_concurrency caps the per-candidate critic ⇄ reviser ⇄
+    #     narrator chain (Stage 7) — each candidate is ~3-5 LLM calls.
+    #   - execute_concurrency caps engine.simulate calls (Stage 8). mgipsim
+    #     is cheap so this can be high; Pulse simulations are slower.
     batch:
-      n_candidates: 10                 # N candidates per invocation
+      n_candidates: 10                 # N candidates per invocation (overridden by demo script)
       bank_pool_size: 15               # per-param pool from bank_synth
-      filter_chunk_size: 5
+      filter_chunk_size: 10            # candidates per FilterAgent prompt
+      filter_concurrency: 8            # parallel FilterAgent chunks (added for large-N batches)
       max_revisions: 2                 # critic ⇄ reviser cap
-      finalize_concurrency: 2
-      execute_concurrency: 2
+      finalize_concurrency: 6          # parallel critic/reviser/narrator chains
+      execute_concurrency: 8           # parallel engine.simulate calls (mgipsim is fast)
       resample_on_collision: false
       on_execute_failure: continue     # continue (default) | abort
 

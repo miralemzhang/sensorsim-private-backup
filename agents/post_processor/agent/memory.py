@@ -1,8 +1,9 @@
-"""Memory system adapted from nanobot — MEMORY.md + HISTORY.md.
+"""Memory system adapted from nanobot — MEMORY.md only.
 
 Consolidation uses a forced ``save_memory`` tool call so the LLM produces
-both a grep-friendly history entry **and** an updated long-term memory doc
-in a single turn.
+an updated long-term memory doc. (The grep-friendly HISTORY.md side that
+the original design also wrote has been removed — nothing in the
+post-processor reads it, so writing it was pure overhead.)
 """
 
 from __future__ import annotations
@@ -36,13 +37,6 @@ _SAVE_MEMORY_TOOL = [
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "history_entry": {
-                        "type": "string",
-                        "description": (
-                            "A paragraph summarising key events/decisions/topics. "
-                            "Start with [YYYY-MM-DD HH:MM]. Include detail useful for grep search."
-                        ),
-                    },
                     "memory_update": {
                         "type": "string",
                         "description": (
@@ -51,7 +45,7 @@ _SAVE_MEMORY_TOOL = [
                         ),
                     },
                 },
-                "required": ["history_entry", "memory_update"],
+                "required": ["memory_update"],
             },
         },
     }
@@ -90,7 +84,7 @@ def _is_tool_choice_unsupported(content: str | None) -> bool:
 # ---------------------------------------------------------------------------
 
 class MemoryStore:
-    """Two-layer memory: MEMORY.md (long-term facts) + HISTORY.md (grep-searchable log)."""
+    """Long-term memory backed by MEMORY.md."""
 
     _MAX_FAILURES_BEFORE_RAW_ARCHIVE = 3
 
@@ -98,7 +92,6 @@ class MemoryStore:
         self._memory_dir = workspace / "memory"
         self._memory_dir.mkdir(parents=True, exist_ok=True)
         self._memory_file = self._memory_dir / "MEMORY.md"
-        self._history_file = self._memory_dir / "HISTORY.md"
         self._consecutive_failures = 0
 
     def read_long_term(self) -> str:
@@ -109,28 +102,48 @@ class MemoryStore:
     def write_long_term(self, content: str) -> None:
         self._memory_file.write_text(content, encoding="utf-8")
 
-    def append_history(self, entry: str) -> None:
-        with open(self._history_file, "a", encoding="utf-8") as f:
-            f.write(entry.rstrip() + "\n\n")
-
     def get_memory_context(self) -> str:
         long_term = self.read_long_term()
         return f"## Long-term Memory\n{long_term}" if long_term else ""
 
     @staticmethod
     def _format_messages(messages: list[dict]) -> str:
+        # A blackboard XML snapshot is re-emitted before every sub-agent
+        # dispatch with the full committed state; with 10+ dispatches per
+        # candidate this dominates the consolidation prompt (~25 KB × 10+
+        # = enough to blow past the 200k-token context window). Keep only
+        # the latest snapshot in full; collapse every earlier one to a
+        # one-line placeholder so the LLM still sees the final state plus
+        # a chronology of when intermediate states existed.
+        snapshot_indices = [
+            i for i, m in enumerate(messages)
+            if isinstance(m.get("content"), str)
+            and m["content"].lstrip().startswith("<blackboard>")
+        ]
+        last_snapshot = snapshot_indices[-1] if snapshot_indices else -1
+        collapse: set[int] = set(snapshot_indices) - {last_snapshot}
+
         lines = []
-        for message in messages:
-            if not message.get("content"):
+        for i, message in enumerate(messages):
+            content = message.get("content")
+            if not content:
                 continue
             tools = (
                 f" [tools: {', '.join(message['tools_used'])}]"
                 if message.get("tools_used") else ""
             )
-            lines.append(
+            header = (
                 f"[{message.get('timestamp', '?')[:16]}] "
-                f"{message.get('role', 'unknown').upper()}{tools}: {message['content']}"
+                f"{message.get('role', 'unknown').upper()}{tools}"
             )
+            if i in collapse and isinstance(content, str):
+                n_committed = content.count('status="committed"')
+                lines.append(
+                    f"{header}: <blackboard snapshot — collapsed "
+                    f"({n_committed} committed slot(s); see later snapshot for full state)>"
+                )
+            else:
+                lines.append(f"{header}: {content}")
         return "\n".join(lines)
 
     # ── Core consolidation (mirrors nanobot) ──────────────────────────
@@ -141,7 +154,7 @@ class MemoryStore:
         provider: "LLMProvider",
         model: str,
     ) -> bool:
-        """Consolidate the provided message chunk into MEMORY.md + HISTORY.md."""
+        """Consolidate the provided message chunk into MEMORY.md."""
         if not messages:
             return True
 
@@ -208,53 +221,15 @@ class MemoryStore:
             )
             if args is None:
                 logger.warning("Memory consolidation: unexpected save_memory arguments")
-                return self._fail_or_raw_archive(messages)
+                return self._fail_or_giveup()
 
-            # --- Fallback: fill missing fields from content or defaults ---
-            if "history_entry" not in args or "memory_update" not in args:
-                logger.warning(
-                    "Memory consolidation: save_memory payload missing required fields "
-                    "(keys=%s), attempting fallback",
-                    list(args.keys()),
-                )
-                # If the LLM put its summary in content instead of tool args, use it
+            update = args.get("memory_update")
+            if update is None:
+                # If the LLM put its memory update in content instead of tool args,
+                # use it. Otherwise keep existing long-term memory unchanged.
                 fallback_text = (response.content or "").strip()
-                if "history_entry" not in args:
-                    if fallback_text:
-                        ts = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M")
-                        args["history_entry"] = f"[{ts}] {fallback_text[:500]}"
-                    else:
-                        # Last resort: synthesise a minimal entry from the messages
-                        ts = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M")
-                        args["history_entry"] = (
-                            f"[{ts}] Processed {len(messages)} messages "
-                            "(auto-generated — LLM did not return history_entry)"
-                        )
-                if "memory_update" not in args:
-                    # Keep existing long-term memory unchanged
-                    args["memory_update"] = current_memory or ""
+                update = fallback_text or current_memory or ""
 
-            entry = args["history_entry"]
-            update = args["memory_update"]
-
-            if entry is None or update is None:
-                logger.warning("Memory consolidation: save_memory payload contains null required fields")
-                ts = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M")
-                if entry is None:
-                    entry = (
-                        f"[{ts}] Processed {len(messages)} messages "
-                        "(auto-generated — history_entry was null)"
-                    )
-                if update is None:
-                    update = current_memory or ""
-
-            entry = _ensure_text(entry).strip()
-            if not entry:
-                logger.warning("Memory consolidation: history_entry is empty after normalization")
-                return self._fail_or_raw_archive(messages)
-
-            # Persist both layers
-            self.append_history(entry)
             update = _ensure_text(update)
             if update != current_memory:
                 self.write_long_term(update)
@@ -265,25 +240,25 @@ class MemoryStore:
 
         except Exception:
             logger.exception("Memory consolidation failed")
-            return self._fail_or_raw_archive(messages)
+            return self._fail_or_giveup()
 
-    def _fail_or_raw_archive(self, messages: list[dict]) -> bool:
-        """Increment failure count; after threshold, raw-archive messages and return True."""
+    def _fail_or_giveup(self) -> bool:
+        """Increment failure count; after threshold, give up and let caller proceed.
+
+        Previously raw-archived to HISTORY.md as a fallback, but HISTORY.md is
+        no longer written (no consumer reads it). After ``_MAX_FAILURES_BEFORE_RAW_ARCHIVE``
+        consecutive failures we simply return True so ``archive_messages`` stops
+        retrying and the candidate's processing result is preserved.
+        """
         self._consecutive_failures += 1
         if self._consecutive_failures < self._MAX_FAILURES_BEFORE_RAW_ARCHIVE:
             return False
-        self._raw_archive(messages)
         self._consecutive_failures = 0
-        return True
-
-    def _raw_archive(self, messages: list[dict]) -> None:
-        """Fallback: dump raw messages to HISTORY.md without LLM summarization."""
-        ts = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M")
-        self.append_history(
-            f"[{ts}] [RAW] {len(messages)} messages\n"
-            f"{self._format_messages(messages)}"
+        logger.warning(
+            "Memory consolidation: %d consecutive failures — giving up on this chunk.",
+            self._MAX_FAILURES_BEFORE_RAW_ARCHIVE,
         )
-        logger.warning("Memory consolidation degraded: raw-archived %d messages", len(messages))
+        return True
 
 
 # ---------------------------------------------------------------------------
@@ -405,7 +380,7 @@ class MemoryConsolidator:
 
         Unlike ``maybe_consolidate_by_tokens`` (which only fires when the context
         window is half-full), this method always archives whatever remains in the
-        session so that every processing run is captured in MEMORY.md + HISTORY.md.
+        session so that every processing run is captured in MEMORY.md.
         """
         remaining = session.messages[session.last_consolidated:]
         if not remaining:

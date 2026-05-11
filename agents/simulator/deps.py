@@ -33,11 +33,25 @@ class BatchConfig(BaseModel):
     n_candidates: int = 10
     bank_pool_size: int = 15
     filter_chunk_size: int = 5
+    filter_concurrency: int = 8
     max_revisions: int = 2
     finalize_concurrency: int = 2
     execute_concurrency: int = 2
     resample_on_collision: bool = False
     on_execute_failure: str = "continue"   # "continue" | "abort"
+
+
+_DEFAULT_SHARED_OUTPUT_ROOT = "/work/nvme/bfsv/shared_data/SensorSim_data"
+
+# engine_name → folder name under ``shared_output_root``.
+# Falls back to the engine_name itself if not listed (see ``engine_output_dir``).
+_DEFAULT_ENGINE_DIR_NAMES: dict[str, str] = {
+    "mgipsim": "CGM",
+    "pulse": "Pulse",
+    "neuromotion": "NeuroMotion",
+    "virtualhome": "Virtualhome",
+    "wimusim": "WIMUSim",
+}
 
 
 class SimulatorSettings(BaseModel):
@@ -59,10 +73,27 @@ class SimulatorSettings(BaseModel):
 
     batch: BatchConfig = Field(default_factory=BatchConfig)
 
+    # Where engine outputs + params_history are persisted. The actual layout
+    # is ``<shared_output_root>/<engine_dir>/simulator/{raw_signal,params_history}``.
+    shared_output_root: str = _DEFAULT_SHARED_OUTPUT_ROOT
+    engine_dir_names: dict[str, str] = Field(
+        default_factory=lambda: dict(_DEFAULT_ENGINE_DIR_NAMES)
+    )
+
     # ``{engine: {gate_name: {value: weight}}}``
     path_split_ratios: dict[str, dict[str, dict[Any, float]]] = Field(
         default_factory=dict
     )
+
+    def engine_output_dir(self, engine_name: str) -> Path:
+        folder = self.engine_dir_names.get(engine_name, engine_name)
+        return Path(self.shared_output_root) / folder / "simulator"
+
+    def raw_signal_dir(self, engine_name: str) -> Path:
+        return self.engine_output_dir(engine_name) / "raw_signal"
+
+    def params_history_dir(self, engine_name: str) -> Path:
+        return self.engine_output_dir(engine_name) / "params_history"
 
     @classmethod
     def from_agents_block(
@@ -73,6 +104,8 @@ class SimulatorSettings(BaseModel):
         fallback_temperature: float,
         fallback_max_tokens: int,
     ) -> "SimulatorSettings":
+        engine_dir_names = dict(_DEFAULT_ENGINE_DIR_NAMES)
+        engine_dir_names.update(block.get("engine_dir_names") or {})
         return cls(
             architecture=block.get("architecture") or "batch_sampler",
             workspace=block.get("workspace") or "agents/simulator/workspace",
@@ -88,6 +121,9 @@ class SimulatorSettings(BaseModel):
             max_tokens=dict(block.get("max_tokens") or {}),
             max_iterations=dict(block.get("max_iterations") or {}),
             batch=BatchConfig(**(block.get("batch") or {})),
+            shared_output_root=block.get("shared_output_root")
+            or _DEFAULT_SHARED_OUTPUT_ROOT,
+            engine_dir_names=engine_dir_names,
             path_split_ratios=dict(block.get("path_split_ratios") or {}),
         )
 

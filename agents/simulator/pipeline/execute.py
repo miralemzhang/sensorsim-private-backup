@@ -1,8 +1,10 @@
 """Stage 8 — execute_persist.
 
 Runs the engine on each finalized candidate and writes
-``workspace/param_history/<engine>/<timestamp>_<hash>.json`` (params only,
-plus minimal metadata — no narrative / subject_profile per the refactor plan).
+``<shared_output_root>/<engine_dir>/simulator/params_history/<timestamp>_<hash>.json``
+(params only, plus minimal metadata — no narrative / subject_profile per the
+refactor plan). The engine's signal output goes to the sibling ``raw_signal/``
+directory unless ``output_dir`` is supplied as an override.
 
 Concurrency is capped at ``batch.execute_concurrency``. Failures follow
 ``on_execute_failure`` from config: ``continue`` (default) marks the
@@ -41,7 +43,12 @@ async def run_execute_persist(
     from engines import EngineRegistry
 
     semaphore = asyncio.Semaphore(max(1, deps.settings.batch.execute_concurrency))
-    out_dir_str = output_dir or "simulated_result"
+    raw_signal_dir = (
+        Path(output_dir) if output_dir
+        else deps.settings.raw_signal_dir(bb.engine_name)
+    )
+    raw_signal_dir.mkdir(parents=True, exist_ok=True)
+    out_dir_str = str(raw_signal_dir)
 
     survivors = [c for c in bb.candidates if c.status == "finalized"]
 
@@ -74,7 +81,7 @@ async def run_execute_persist(
 
             # Persist the param record (params only + tiny metadata).
             _save_param_record(
-                workspace=Path(deps.workspace),
+                history_dir=deps.settings.params_history_dir(bb.engine_name),
                 engine_name=bb.engine_name,
                 params=params,
                 output_path=cand.output_path or "",
@@ -117,14 +124,13 @@ def _signal_summary(result: Any) -> dict[str, Any]:
 
 
 def _save_param_record(
-    *, workspace: Path, engine_name: str, params: dict[str, Any], output_path: str
+    *, history_dir: Path, engine_name: str, params: dict[str, Any], output_path: str
 ) -> Path:
-    """Write the minimal param_history record.
+    """Write the minimal params_history record.
 
     New schema (per refactor plan): only params + timestamp + engine_name +
     output_path. NO narrative / subject_profile / rationale.
     """
-    history_dir = workspace / "param_history" / engine_name
     history_dir.mkdir(parents=True, exist_ok=True)
 
     ts = datetime.now(timezone.utc)

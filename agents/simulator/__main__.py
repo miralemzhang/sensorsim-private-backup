@@ -5,8 +5,12 @@ Usage:
     uv run python -m agents.simulator generate \\
         --modality ecg_vitals \\
         --query "65yo male with moderate COPD, 6-minute walk test" \\
-        --n 10 \\
-        --output-dir simulated_result/
+        --n 10
+
+Engine output and params_history default to
+``<shared_output_root>/<engine_dir>/simulator/{raw_signal,params_history}``
+(see ``agents.simulator.shared_output_root`` in config.yaml). Pass
+``--output-dir`` to override only the raw-signal directory.
 """
 
 from __future__ import annotations
@@ -37,7 +41,8 @@ def _build_parser() -> argparse.ArgumentParser:
     gen.add_argument("--n", type=int, default=None,
                      help="Override batch.n_candidates from config.")
     gen.add_argument("--output-dir", default=None,
-                     help="Where engine output files are saved (default: simulated_result/).")
+                     help="Override raw-signal output directory. Default: "
+                          "<shared_output_root>/<engine_dir>/simulator/raw_signal/.")
     gen.add_argument("--format", choices=["json", "npz"], default="json")
     gen.add_argument("--seed", type=int, default=None,
                      help="Optional sampling RNG seed for reproducibility.")

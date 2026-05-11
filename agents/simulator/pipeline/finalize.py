@@ -14,7 +14,6 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from pathlib import Path
 
 from agents.simulator.blackboard import BatchBlackboard, Candidate
 from agents.simulator.deps import AgentDeps
@@ -85,7 +84,7 @@ def _pre_flight_engine_check(engine_name: str, params: dict) -> str | None:
 
 
 async def run_finalize(deps: AgentDeps, bb: BatchBlackboard) -> None:
-    history_hashes = load_history_hashes(Path(deps.workspace), bb.engine_name)
+    history_hashes = load_history_hashes(deps.settings.params_history_dir(bb.engine_name))
     survivor_hashes: set[str] = set()
     lock = asyncio.Lock()
 

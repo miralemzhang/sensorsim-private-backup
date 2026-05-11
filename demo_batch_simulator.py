@@ -36,22 +36,17 @@ from agents.simulator.pipeline.sample import run_sample
 from agents.simulator.tracing import TraceCollector, dump_trace, enable_tracing
 
 
-N_CANDIDATES = 5
+N_CANDIDATES = 200
 MODALITY = "cgm"
-CHANNELS = ["blood_glucose"]  # mgipsim's CGM channel
 USER_QUERY = (
-    "Generate two 24-hour CGM (continuous glucose monitor) traces from the "
-    "mgipsim glucose-insulin engine for adult T1DM patients on multiple-daily-"
-    "injection (MDI) therapy with Novolin R rapid-acting boluses pre-meal and "
-    "glargine basal in the evening. Patients should resemble subjects in the "
-    "Shanghai T1DM dataset: East Asian adults, low-to-moderate carb intake "
-    "(60-150 g/day total), HbA1c 7-8%, normal renal function, sedentary. "
-    "Vary age (35-55 yr), body weight (60-75 kg), HbA1c (7.0-8.0 %), CIR "
-    "(11-16 g/U), and bolus_multiplier (0.85-1.15) so the two traces span the "
-    "intra-cohort variability of a moderately-controlled T1DM Chinese adult."
+    "Generate 24 hours CGM (continuous glucose monitor) traces from the mgipsim "
+    "glucose-insulin engine using parameter combinations that are as diverse "
+    "as possible, so the resulting batch covers a broad spectrum of realistic "
+    "glycemic behavior. Avoid clustering around a single "
+    "archetype — the goal is maximum intra-batch diversity while keeping every "
+    "candidate physiologically plausible."
 )
 OUTPUT_DIR = REPO_ROOT / "outputs" / "cgm_batch"
-SIMULATED_DIR = OUTPUT_DIR / "simulated"
 OUTPUT_FORMAT = "json"
 
 
@@ -304,7 +299,6 @@ async def main() -> int:
     banner(f"Batch run {bb.run_id} — N={N_CANDIDATES} CGM/mgipsim candidates (full pipeline)")
     print(f"workspace      : {workspace}")
     print(f"query          : {USER_QUERY}")
-    print(f"simulated dir  : {SIMULATED_DIR}")
 
     # Stage 1
     run_resolve(bb)
@@ -336,11 +330,11 @@ async def main() -> int:
     report_finalize(bb)
 
     # Stage 8 — engine execute → simulated time-series on disk
-    SIMULATED_DIR.mkdir(parents=True, exist_ok=True)
+    # raw_signal goes to <shared_output_root>/<engine_dir>/simulator/raw_signal/
+    # (see SimulatorSettings.raw_signal_dir).
     await run_execute_persist(
         deps,
         bb,
-        output_dir=str(SIMULATED_DIR),
         output_format=OUTPUT_FORMAT,
     )
     report_execute(bb)
@@ -361,8 +355,11 @@ async def main() -> int:
     print(f"filter_rejected : {sum(1 for c in bb.candidates if c.status == 'filter_rejected')}")
     print(f"pruned_local    : {sum(1 for c in bb.candidates if c.status == 'pruned_local')}")
     print(f"invalid         : {sum(1 for c in bb.candidates if c.status == 'invalid')}")
+    raw_signal_dir = deps.settings.raw_signal_dir(bb.engine_name)
+    params_history_dir = deps.settings.params_history_dir(bb.engine_name)
     print(f"\nblackboard      : {bb.file}")
-    print(f"simulated data  : {SIMULATED_DIR}")
+    print(f"raw_signal      : {raw_signal_dir}")
+    print(f"params_history  : {params_history_dir}")
     print(f"run manifest    : {manifest_path}")
     print(f"trace           : {trace_path}")
     return 0 if executed else 1

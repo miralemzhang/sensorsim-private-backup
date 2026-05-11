@@ -5,7 +5,8 @@ Two dedup passes:
 1. **Pool-internal**: canonical hash within the current candidate pool —
    earliest occurrence keeps the slot, later duplicates marked
    ``status=pruned_local`` with reason "pool-dup".
-2. **Historical**: load every ``workspace/param_history/<engine>/*.json``
+2. **Historical**: load every
+   ``<shared_output_root>/<engine_dir>/simulator/params_history/*.json``
    record and hash its ``params`` field. Any current candidate whose hash
    matches a historical hash is marked ``status=pruned_local`` with reason
    "history-dup".
@@ -27,10 +28,9 @@ from agents.simulator.sampling.hash import params_hash
 logger = logging.getLogger(__name__)
 
 
-def load_history_hashes(workspace: Path, engine_name: str) -> set[str]:
+def load_history_hashes(history_dir: Path) -> set[str]:
     """Return the set of param-hashes already recorded on disk."""
     hashes: set[str] = set()
-    history_dir = Path(workspace) / "param_history" / engine_name
     if not history_dir.exists():
         return hashes
     for path in sorted(history_dir.glob("*.json")):
@@ -46,7 +46,7 @@ def load_history_hashes(workspace: Path, engine_name: str) -> set[str]:
 
 
 def run_prune_local(deps: AgentDeps, bb: BatchBlackboard) -> None:
-    history = load_history_hashes(Path(deps.workspace), bb.engine_name)
+    history = load_history_hashes(deps.settings.params_history_dir(bb.engine_name))
 
     seen_in_pool: set[str] = set()
     dropped_pool = 0

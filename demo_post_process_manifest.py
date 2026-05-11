@@ -73,18 +73,25 @@ async def _process_one(
     cand: dict,
     output_dir: Path,
     modality: str,
+    semaphore: asyncio.Semaphore,
 ) -> dict:
-    """Run PostProcessorAgent on one candidate. Returns a result dict."""
+    """Run PostProcessorAgent on one candidate. Returns a result dict.
+
+    Acquires ``semaphore`` for the duration of the agent call so the
+    caller can fan out N tasks without overwhelming the LLM provider.
+    """
     index = cand.get("index", -1)
-    out_path = str(output_dir / f"{modality}_{index:02d}_processed.json")
+    src_stem = Path(cand["output_path"]).stem
+    out_path = str(output_dir / f"{src_stem}_post_processed.json")
     try:
-        result = await pp_agent.process(
-            simulation_path=cand["output_path"],
-            narrative=cand.get("narrative") or "",
-            parameters=cand.get("final_params") or cand.get("sampled_params") or {},
-            session_key=f"manifest:{modality}:{index}",
-            output_path=out_path,
-        )
+        async with semaphore:
+            result = await pp_agent.process(
+                simulation_path=cand["output_path"],
+                narrative=cand.get("narrative") or "",
+                parameters=cand.get("final_params") or cand.get("sampled_params") or {},
+                session_key=f"manifest:{modality}:{index}",
+                output_path=out_path,
+            )
         return {
             "index": index,
             "pp_status": "ok",
@@ -138,6 +145,14 @@ async def main() -> int:
         "--max-candidates", type=int, default=None,
         help="Cap how many candidates to process (default: all executed).",
     )
+    parser.add_argument(
+        "--concurrency", type=int, default=8,
+        help="Max parallel PostProcessorAgent runs (default: 8).",
+    )
+    parser.add_argument(
+        "--max-tool-iterations", type=int, default=20,
+        help="Per-run tool-iteration cap for the agent (default: 20).",
+    )
     args = parser.parse_args()
 
     if args.manifest:
@@ -183,11 +198,15 @@ async def main() -> int:
         Config.from_yaml(config_path) if config_path.exists() else Config()
     )
     pp_agent = PostProcessorAgent(pp_root_config.for_agent("post_processor"))
-    pp_agent.max_iterations = max(pp_agent.max_iterations, 20)
+    pp_agent.max_iterations = args.max_tool_iterations
+
+    semaphore = asyncio.Semaphore(max(1, args.concurrency))
+    print(f"Concurrency:   {args.concurrency} (per-run max_tool_iterations={args.max_tool_iterations})")
 
     try:
         results = await asyncio.gather(*[
-            _process_one(pp_agent, cand, output_dir, modality) for cand in executed
+            _process_one(pp_agent, cand, output_dir, modality, semaphore)
+            for cand in executed
         ])
     finally:
         await pp_agent.close()

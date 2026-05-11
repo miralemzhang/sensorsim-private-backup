@@ -12,5 +12,5 @@ Pipeline (8 stages):
   5. prune_local     — Python — pool-internal + history dedup
   6. filter_realism  — LLM    — batched realism screen
   7. finalize        — LLM+Py — critic⇄reviser → narrator → post-revise dedup
-  8. execute_persist — Python — run engine, save param_history + blackboard
+  8. execute_persist — Python — run engine, save params_history + blackboard
 """
