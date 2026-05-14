@@ -27,10 +27,19 @@ uv sync
 source .venv/bin/activate
 echo "Git commit hash: $(git rev-parse HEAD)"
 
-N_BATCHES=25
+N_BATCHES=1
+# Per-batch simulator candidate count. Default (100) lives in
+# demo_batch_simulator.py. Override by either:
+#   (a) submitting with env var: `N_CANDIDATES=500 sbatch full-batch.slurm`
+#   (b) uncommenting and editing the line below.
+# export N_CANDIDATES=200
+
 PP_OUTPUT_DIR="/work/nvme/bfsv/shared_data/SensorSim_data/CGM/post_processor"
 PP_CONCURRENCY=8
-PP_MAX_ITERS=20
+# NOTE: PP_MAX_ITERS / --max-tool-iterations is a no-op after the state-machine
+# migration (no LLM Orchestrator iteration loop). Per-sub-agent iteration caps
+# live in config.yaml under agents.post_processor.max_iterations.
+# PP_MAX_ITERS=20
 
 mkdir -p "$PP_OUTPUT_DIR"
 mkdir -p /work/nvme/bfsv/shared_data/SensorSim_data/CGM/logs
@@ -60,8 +69,8 @@ for i in $(seq 1 "$N_BATCHES"); do
 
     if ! uv run python demo_post_process_manifest.py "$manifest" \
             --output-dir "$PP_OUTPUT_DIR" \
-            --concurrency "$PP_CONCURRENCY" \
-            --max-tool-iterations "$PP_MAX_ITERS"; then
+            --concurrency "$PP_CONCURRENCY"; then
+            # --max-tool-iterations "$PP_MAX_ITERS"  # no-op after state-machine migration
         echo "ERROR: post-processor failed on batch $i" >&2
         continue
     fi

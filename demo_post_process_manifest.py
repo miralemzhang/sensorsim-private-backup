@@ -149,10 +149,15 @@ async def main() -> int:
         "--concurrency", type=int, default=8,
         help="Max parallel PostProcessorAgent runs (default: 8).",
     )
-    parser.add_argument(
-        "--max-tool-iterations", type=int, default=20,
-        help="Per-run tool-iteration cap for the agent (default: 20).",
-    )
+    # NOTE: `--max-tool-iterations` is a no-op since the LLM Orchestrator was
+    # replaced by ``agent/state_machine.py`` (no LLM iteration loop). Per-
+    # sub-agent iteration caps live in ``config.yaml`` under
+    # ``agents.post_processor.max_iterations``. Kept here (commented) for
+    # historical reference / CLI back-compat awareness.
+    # parser.add_argument(
+    #     "--max-tool-iterations", type=int, default=20,
+    #     help="Per-run tool-iteration cap for the agent (default: 20).",
+    # )
     args = parser.parse_args()
 
     if args.manifest:
@@ -198,10 +203,11 @@ async def main() -> int:
         Config.from_yaml(config_path) if config_path.exists() else Config()
     )
     pp_agent = PostProcessorAgent(pp_root_config.for_agent("post_processor"))
-    pp_agent.max_iterations = args.max_tool_iterations
+    # NOTE: dead-store after state-machine migration — see argparse comment above.
+    # pp_agent.max_iterations = args.max_tool_iterations
 
     semaphore = asyncio.Semaphore(max(1, args.concurrency))
-    print(f"Concurrency:   {args.concurrency} (per-run max_tool_iterations={args.max_tool_iterations})")
+    print(f"Concurrency:   {args.concurrency}")
 
     try:
         results = await asyncio.gather(*[

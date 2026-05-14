@@ -1,14 +1,27 @@
-"""Orchestrator dispatch tools — the Orchestrator's entire tool surface.
+"""[LEGACY — not used in production]
 
-Dispatch tools are **log-append tools**, not commit tools: each validates
-arguments via ``DispatchIntent``, then appends one entry to
-``bb.dispatch_log`` and persists. The ``OrchestratorHarness`` reads
-``bb.dispatch_log[-1]`` to route the next sub-agent.
+These were the tool wrappers the LLM ``OrchestratorAgent`` called to
+write to ``bb.dispatch_log``. After the LLM Orchestrator was replaced by
+the deterministic ``agent/state_machine.py``, the harness writes to
+``dispatch_log`` directly (via ``DispatchIntent`` from ``slot_schemas.py``
+plus an inline ``bb.dispatch_log.append(...) + bb.persist()``).
 
-The dispatch-validity rules (e.g. "Profiler can only run when profile slot
-is pending") are enforced at harness level, NOT here — dispatch tools only
-enforce schema validity. This lets the harness return a structured error
-that the Orchestrator LLM can self-correct from within the same run.
+Kept in-repo for historical reference. NOT imported by
+``orchestrator_harness.py`` anymore.
+
+Original docstring:
+
+    Orchestrator dispatch tools — the Orchestrator's entire tool surface.
+
+    Dispatch tools are **log-append tools**, not commit tools: each validates
+    arguments via ``DispatchIntent``, then appends one entry to
+    ``bb.dispatch_log`` and persists. The ``OrchestratorHarness`` reads
+    ``bb.dispatch_log[-1]`` to route the next sub-agent.
+
+    The dispatch-validity rules (e.g. "Profiler can only run when profile slot
+    is pending") are enforced at harness level, NOT here — dispatch tools only
+    enforce schema validity. This lets the harness return a structured error
+    that the Orchestrator LLM can self-correct from within the same run.
 """
 
 from __future__ import annotations

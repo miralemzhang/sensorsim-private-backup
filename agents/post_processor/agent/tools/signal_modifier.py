@@ -123,7 +123,6 @@ _DYNAMICS_ALLOWED_TYPES: dict[str, set[str] | None] = {
     # or any short window, but valid for long CGM / vitals traces.
     "add_ultradian":                 {"heart_rate", "blood_pressure",
                                       "cgm", "temperature", "spo2"},
-    "add_signal_dropout":            None,
     # rescale_t_wave: morphology-aware T-wave amplitude correction.
     # Beat-segments with neurokit2 delineation, scales the deviation
     # from the local baseline ONLY inside the T-wave window. Use this
@@ -927,7 +926,7 @@ class ModifySignalDynamicsTool(Tool):
                              "add_hypoglycemic_excursions", "add_hyperglycemic_excursions",
                              "add_exercise_excursions", "add_dawn_phenomenon",
                              "add_baseline_drift",
-                             "add_rsa", "add_fatigue_emg", "add_signal_dropout",
+                             "add_rsa", "add_fatigue_emg",
                              "rescale_t_wave"],
                 },
                 "parameters": {"type": "object", "description": "Modification-specific parameters"},
@@ -989,7 +988,6 @@ class ModifySignalDynamicsTool(Tool):
             "add_baseline_drift": self._add_baseline_drift,
             "add_rsa": self._add_rsa,
             "add_fatigue_emg": self._add_fatigue_emg,
-            "add_signal_dropout": self._add_signal_dropout,
             "rescale_t_wave": self._rescale_t_wave,
         }
 
@@ -1734,28 +1732,6 @@ class ModifySignalDynamicsTool(Tool):
                     segment = result[i:end]
                     if len(segment) > 12:
                         result[i:end] = filtfilt(b, a, segment)
-
-        return result
-
-    @staticmethod
-    def _add_signal_dropout(arr: np.ndarray, fs: float, rng: np.random.Generator, params: dict, store: dict | None = None) -> np.ndarray:
-        """Realistic missing data patterns.
-
-        CGM: median 11.1% missing (Aberer et al. PMC10935383).
-        """
-        dropout_pct = params.get("dropout_pct", 11.1)
-        max_gap_samples = params.get("max_gap_samples", int(fs * 3600 * 2))  # max 2h gap
-
-        result = arr.copy().astype(float)
-        n = len(arr)
-        total_dropout = int(n * dropout_pct / 100)
-        dropped = 0
-
-        while dropped < total_dropout:
-            gap_length = rng.integers(1, max(2, min(max_gap_samples, total_dropout - dropped)))
-            start = rng.integers(0, max(1, n - gap_length))
-            result[start:start + gap_length] = np.nan
-            dropped += gap_length
 
         return result
 

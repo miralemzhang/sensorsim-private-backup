@@ -18,13 +18,25 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal
 
 from pydantic import BaseModel, Field
 
 if TYPE_CHECKING:
     from agents.post_processor.agent.memory import MemoryStore
     from agents.post_processor.providers.base import LLMProvider
+
+
+class StateMachineSettings(BaseModel):
+    """Thresholds for the deterministic ``state_machine`` orchestrator
+    (replaces the LLM ``OrchestratorAgent``). See ``agent/state_machine.py``.
+    """
+
+    in_band_threshold: float = 0.75
+    diminishing_returns_lookback: int = 2
+    tool_overstack_threshold: int = 2
+    nan_pct_threshold: float = 0.01
+    modifier_priority: Literal["severity", "fifo"] = "severity"
 
 
 class PostProcessorSettings(BaseModel):
@@ -48,6 +60,9 @@ class PostProcessorSettings(BaseModel):
     max_tokens: dict[str, int] = Field(default_factory=dict)
     max_iterations: dict[str, int] = Field(default_factory=dict)
     dispatch_caps: dict[str, int] = Field(default_factory=dict)
+    state_machine: StateMachineSettings = Field(
+        default_factory=StateMachineSettings
+    )
 
     @classmethod
     def from_agents_block(
@@ -78,6 +93,9 @@ class PostProcessorSettings(BaseModel):
             max_tokens=dict(block.get("max_tokens") or {}),
             max_iterations=dict(block.get("max_iterations") or {}),
             dispatch_caps=dict(block.get("dispatch_caps") or {}),
+            state_machine=StateMachineSettings(
+                **(block.get("state_machine") or {})
+            ),
         )
 
 

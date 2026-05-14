@@ -36,7 +36,9 @@ from agents.simulator.pipeline.sample import run_sample
 from agents.simulator.tracing import TraceCollector, dump_trace, enable_tracing
 
 
-N_CANDIDATES = 200
+import os as _os
+# Honour env-var override (e.g. set by full-batch.slurm); default 100.
+N_CANDIDATES = int(_os.environ.get("N_CANDIDATES", "100"))
 MODALITY = "cgm"
 USER_QUERY = (
     "Generate 24 hours CGM (continuous glucose monitor) traces from the mgipsim "

@@ -121,7 +121,7 @@ agents:
       orchestrator:    anthropic/claude-sonnet-4-6
       profiler:        anthropic/claude-haiku-4-5-20251001
       diagnostician:   anthropic/claude-sonnet-4-6
-      modifier:        anthropic/claude-sonnet-4-6
+      modifier:        anthropic/claude-haiku-4-5-20251001
       validator:       anthropic/claude-sonnet-4-6
       reporter:        anthropic/claude-haiku-4-5-20251001
 
@@ -141,20 +141,32 @@ agents:
       validator:       4096
       reporter:        2048
 
+  # how many LLM calls within each subagent dispatch
     max_iterations:
       orchestrator:    3
       profiler:        6
       diagnostician:   8
-      modifier:        6
+      modifier:        8
       validator:       6
       reporter:        4
 
+  # how many times each subagent can be dispatched
     dispatch_caps:
       profiler:        1
       diagnostician:   4
       modifier:       15
       validator:       5
       reporter:        1
+
+    # ── Deterministic state-machine orchestrator (replaces LLM Orchestrator) ──
+    # The state machine is a pure function over Blackboard + SignalStore.
+    # See ``agents/post_processor/agent/state_machine.py`` for the rule book.
+    state_machine:
+      in_band_threshold:          0.75   # S4 — fraction of headline metrics in [q5, q95]
+      diminishing_returns_lookback: 2    # S2 — last N modifier dispatches inspected
+      tool_overstack_threshold:   2      # S3 — same (tool, signal) called this many times → stop
+      nan_pct_threshold:          0.01   # S1 — NaN fraction tolerance per continuous signal
+      modifier_priority:          severity   # R10/R12b deficiency selection: "severity" | "fifo"
 
 # ── LLM providers ──────────────────────────────────────────────────
 # API keys are read from .env (see .env.example).

@@ -1,11 +1,25 @@
-"""Orchestrator LLM sub-agent — reads the Blackboard and picks the next sub-agent.
+"""[LEGACY — not used in production]
 
-Unlike every other sub-agent, Orchestrator has **no artifact slot**. Each
-of its tool calls appends an entry to ``bb.dispatch_log``; the
-``OrchestratorHarness`` then reads ``bb.dispatch_log[-1]`` to route.
+This module was the LLM-based Orchestrator path used until 2026-05.
+It is now superseded by ``agent/state_machine.py``, a deterministic
+state machine that covers every routing scenario the LLM Orchestrator
+handled (verified on a 101-run replay corpus).
 
-Exit detection is overridden: the base class checks ``slot.revision`` but
-OrchestratorAgent must check ``len(bb.dispatch_log)``.
+Kept in-repo as historical reference and as a possible starting point
+for future LLM-augmented routing experiments. It is NOT imported by
+``orchestrator_harness.py`` anymore. Do not re-enable without a
+corresponding feature-flag and re-validation against the replay corpus.
+
+Original docstring:
+
+    Orchestrator LLM sub-agent — reads the Blackboard and picks the next sub-agent.
+
+    Unlike every other sub-agent, Orchestrator has **no artifact slot**. Each
+    of its tool calls appends an entry to ``bb.dispatch_log``; the
+    ``OrchestratorHarness`` then reads ``bb.dispatch_log[-1]`` to route.
+
+    Exit detection is overridden: the base class checks ``slot.revision`` but
+    OrchestratorAgent must check ``len(bb.dispatch_log)``.
 """
 
 from __future__ import annotations

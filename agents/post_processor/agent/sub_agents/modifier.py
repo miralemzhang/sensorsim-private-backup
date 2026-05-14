@@ -49,24 +49,6 @@ Therefore: ONE tool call per dispatch. If your single call doesn't fully
 address the deficiency, commit what you did and let the orchestrator
 re-dispatch with a fresh diagnosis.
 
-CRITICAL — DROPOUT ORDERING: ``add_signal_dropout`` introduces NaN values
-into the signal. Several other modifier tools (``adjust_response_time``,
-``compression_low_cgm`` artifacts, certain noise paths) are NOT NaN-safe
-and will propagate the NaN mask to every sample, destroying the trace.
-Therefore:
-
-  • Apply ``add_signal_dropout`` LAST in the modification sequence — after
-    all dynamics, drift, and noise tools have committed. If you see
-    add_signal_dropout already committed in the modifications history, do
-    NOT dispatch any further tools other than ``inspect_signal`` and
-    ``commit_modification`` — the signal already contains NaN gaps and
-    further transforms will propagate them.
-  • If inspect_signal reports that the signal already contains >1% NaN
-    and ``add_signal_dropout`` has NOT been committed yet, treat that as
-    a corruption signal: STOP, document the corruption in your commit
-    summary, and do not apply your intended modification. Let the
-    orchestrator finalize.
-
 Do NOT attempt to modify ambient_* binary signals — those are pass-through
 in this revision; commit_modification will reject them.
 """

@@ -76,7 +76,6 @@ These are gated by `_DYNAMICS_ALLOWED_TYPES` in `signal_modifier.py`:
 | HR-BP coupling (baroreflex) | `modify_signal_dynamics(modification="add_baroreflex_coupling")` |
 | Beat-to-beat BP variability too low | `modify_signal_dynamics(modification="add_bpv")` |
 | SpO2 too smooth (no jitter) | `add_sensor_noise(noise_type="gaussian", snr_db=...)` |
-| SpO2 missing dropout events | `modify_signal_dynamics(modification="add_signal_dropout")` |
 | RR too regular | `modify_signal_dynamics(modification="add_brv")` |
 | Temperature drift absent | `add_signal_drift(drift_type="baseline_wander")` |
 

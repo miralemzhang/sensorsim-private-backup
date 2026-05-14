@@ -1,15 +1,21 @@
-"""Post-processor OrchestratorHarness — drives the LLM Orchestrator loop.
+"""Post-processor OrchestratorHarness — drives a deterministic state machine.
 
 Responsibilities:
-  1. Deterministic pre-LLM setup (runs_cleanup, Blackboard, SignalStore,
+  1. Deterministic pre-run setup (runs_cleanup, Blackboard, SignalStore,
      session, memory consolidation).
-  2. Dispatch loop: read the Orchestrator's intent from ``bb.dispatch_log``,
-     enforce structural rules, dispatch the named sub-agent.
+  2. Dispatch loop: call ``state_machine.choose_next_action(...)`` at every
+     iteration to pick the next sub-agent; enforce structural rules; dispatch.
   3. Enforce per-sub-agent dispatch caps and overall ``max_dispatches``.
-  4. Apply the §9 fallback routing table when the LLM misbehaves.
-  5. ``finally`` block: persist Blackboard + SignalStore, save session,
+  4. ``finally`` block: persist Blackboard + SignalStore, save session,
      consolidate memory — **unconditional** to guarantee no data loss.
-  6. Return a ``ProcessingResult`` preserving the legacy public shape.
+  5. Return a ``ProcessingResult`` preserving the legacy public shape.
+
+History: the LLM-based ``OrchestratorAgent`` previously drove this loop. It
+was replaced by ``agent/state_machine.py`` after an analysis of 101 historical
+runs showed 90.3% of LLM decisions were deterministic-state-machine-equivalent
+and the LLM picked illegal actions 9.9% of the time. The legacy module is
+still present (with a legacy-notice docstring) for historical reference but
+is not imported here.
 """
 
 from __future__ import annotations
@@ -17,14 +23,15 @@ from __future__ import annotations
 import logging
 import time
 from dataclasses import dataclass, field
+from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Any, Callable
 
+from agents.post_processor.agent import state_machine
 from agents.post_processor.agent.blackboard import Blackboard
 from agents.post_processor.agent.runs_cleanup import RunsCleanup
 from agents.post_processor.agent.signal_store import SignalStore
 from agents.post_processor.agent.sub_agents.diagnostician import DiagnosticianAgent
 from agents.post_processor.agent.sub_agents.modifier import ModifierAgent
-from agents.post_processor.agent.sub_agents.orchestrator_agent import OrchestratorAgent
 from agents.post_processor.agent.sub_agents.profiler import ProfilerAgent
 from agents.post_processor.agent.sub_agents.reporter import ReporterAgent
 from agents.post_processor.agent.sub_agents.validator import ValidatorAgent
@@ -39,14 +46,6 @@ from agents.post_processor.agent.tools.data_loader import (
     LoadSimulationTool,
 )
 from agents.post_processor.agent.tools.data_saver import ExportReportTool, SaveProcessedTool
-from agents.post_processor.agent.tools.dispatch_tools import (
-    DispatchDiagnosticianTool,
-    DispatchModifierTool,
-    DispatchProfilerTool,
-    DispatchReporterTool,
-    DispatchValidatorTool,
-    FinalizeTool,
-)
 from agents.post_processor.agent.tools.filesystem import ReadFileTool
 from agents.post_processor.agent.tools.registry import ToolRegistry
 from agents.post_processor.agent.tools.signal_analysis import (
@@ -59,7 +58,10 @@ from agents.post_processor.agent.tools.signal_modifier import (
     AddSignalDriftTool,
     ModifySignalDynamicsTool,
 )
-from agents.post_processor.agent.slot_schemas import BINARY_SIGNAL_TYPES
+from agents.post_processor.agent.slot_schemas import (
+    BINARY_SIGNAL_TYPES,
+    DispatchIntent,
+)
 
 if TYPE_CHECKING:
     from agents.post_processor.agent.deps import AgentDeps
@@ -201,10 +203,6 @@ class OrchestratorHarness:
         session: "Session",
     ) -> str | None:
         max_total = self._deps.settings.max_dispatches
-        consecutive_invalid = 0
-        max_invalid = max(
-            1, self._deps.max_iterations_for("orchestrator") or 3
-        )
 
         while True:
             total = len(bb.dispatch_log)
@@ -213,79 +211,103 @@ class OrchestratorHarness:
                 forced = self._force_close(bb)
                 if forced is None:
                     return "max_dispatches reached; forced finalize"
-                # Execute one more dispatch deterministically.
                 await self._dispatch_sub_agent(
                     forced, bb, signal_store, session, source="force_close"
                 )
                 return f"max_dispatches reached; forced {forced}"
 
-            # Ask Orchestrator for the next intent.
-            pre = len(bb.dispatch_log)
-            await self._run_orchestrator_agent(bb, session)
-            if len(bb.dispatch_log) == pre:
-                consecutive_invalid += 1
-                if consecutive_invalid >= max_invalid:
-                    fallback = self._fallback_action(bb)
-                    if fallback is None:
-                        return "orchestrator stuck — no fallback available"
-                    bb.dispatch_log.append({
-                        "action": fallback,
-                        "rationale": "harness auto-routed (orchestrator non-responsive)",
-                        "source": "fallback",
-                    })
-                    bb.persist()
-                    consecutive_invalid = 0
-                else:
-                    continue
-            else:
-                consecutive_invalid = 0
-
+            # Deterministic decision — pure-function state machine, no LLM.
+            next_action = state_machine.choose_next_action(
+                bb, signal_store, self._deps.settings,
+            )
+            self._record_state_machine_decision(bb, next_action)
             entry = bb.dispatch_log[-1]
             action = entry.get("action")
+
             if action == "finalize":
                 return None
 
-            # Translate action → sub-agent name.
             agent_name = self._agent_for_action(action)
             if agent_name is None:
                 bb.dispatch_log.append({
                     "action": "harness_error",
-                    "rationale": f"Unknown action from orchestrator: {action}",
+                    "rationale": f"Unknown action from state machine: {action}",
+                    "rule_id": entry.get("rule_id"),
                 })
                 bb.persist()
-                continue
+                return "state_machine produced unknown action (bug)"
 
-            # Structural-rule enforcement BEFORE dispatching.
+            # Structural-rule enforcement BEFORE dispatching (defense-in-depth).
             err = self._validate_dispatch(agent_name, entry, bb)
             if err is not None:
-                # Append a synthetic user-visible error to dispatch_log; the
-                # Orchestrator's next turn sees this and can self-correct.
                 bb.dispatch_log.append({
                     "action": "rule_violation",
                     "rationale": err,
                     "last_attempted": action,
+                    "rule_id": entry.get("rule_id"),
                 })
                 bb.persist()
-                continue
+                # Deterministic state machine returns the same action on
+                # identical input — looping would never resolve. Abort.
+                logger.error(
+                    "state_machine produced rule_violation: %s "
+                    "(rule_id=%s, action=%s)",
+                    err, entry.get("rule_id"), action,
+                )
+                return "state_machine produced invalid action (bug)"
 
-            # Per-sub-agent cap enforcement.
+            # Per-sub-agent cap enforcement (defense-in-depth; state machine
+            # already gates each rule on _cap_remaining).
             cap = self._deps.dispatch_cap_for(agent_name)
             used = bb.dispatch_counts.get(agent_name, 0)
             if cap is not None and used >= cap:
                 bb.dispatch_log.append({
                     "action": "cap_exhausted",
                     "rationale": (
-                        f"Per-agent cap reached: {agent_name} ({used}/{cap}). "
-                        "Pick dispatch_validator, dispatch_reporter, or finalize."
+                        f"Per-agent cap reached: {agent_name} ({used}/{cap}); "
+                        "state machine missed its own cap gate (bug)."
                     ),
+                    "rule_id": entry.get("rule_id"),
                 })
                 bb.persist()
-                continue
+                logger.error(
+                    "state_machine missed cap gate for %s (rule_id=%s)",
+                    agent_name, entry.get("rule_id"),
+                )
+                return "state_machine missed cap gate (bug)"
 
             await self._dispatch_sub_agent(
                 agent_name, bb, signal_store, session,
                 entry=entry,
             )
+
+    # ── State-machine decision recording ────────────────────────────
+
+    def _record_state_machine_decision(
+        self,
+        bb: Blackboard,
+        next_action: state_machine.NextAction,
+    ) -> None:
+        """Append the state machine's decision to ``bb.dispatch_log``.
+
+        Schema matches what ``dispatch_tools._record`` produces, plus a new
+        ``source: "state_machine"`` tag and an additive ``rule_id`` field
+        for telemetry / regression analysis.
+        """
+        intent = DispatchIntent(
+            action=next_action.action,
+            rationale=next_action.rationale,
+            target_deficiency_id=next_action.target_deficiency_id,
+            finalize_reason=next_action.finalize_reason,
+        )
+        entry: dict[str, Any] = {
+            "ts": datetime.now(timezone.utc).isoformat(),
+            **intent.model_dump(exclude_none=True),
+            "source": "state_machine",
+            "rule_id": next_action.rule_id,
+        }
+        bb.dispatch_log.append(entry)
+        bb.persist()
 
     # ── Sub-agent dispatch ──────────────────────────────────────────
 
@@ -333,21 +355,6 @@ class OrchestratorHarness:
             else f"not-committed ({slot_obj.status})"
         )
         bb.log_dispatch(agent=agent_name, phase=slot, outcome=outcome)
-
-    async def _run_orchestrator_agent(
-        self, bb: Blackboard, session: "Session"
-    ) -> None:
-        tools = self._build_orchestrator_tool_registry(bb)
-        agent = OrchestratorAgent(self._deps, bb, session, tools)
-        try:
-            await agent.run()
-        except Exception as exc:
-            logger.exception("orchestrator LLM run raised")
-            bb.log_dispatch(
-                agent="orchestrator",
-                phase="routing",
-                outcome=f"exception: {exc}",
-            )
 
     # ── Structural rules (§9) ───────────────────────────────────────
 
@@ -484,34 +491,6 @@ class OrchestratorHarness:
                 return entry.get("target_deficiency_id") == target_id
         return False
 
-    # ── Fallbacks (§9 non-responsive table) ─────────────────────────
-
-    @staticmethod
-    def _fallback_action(bb: Blackboard) -> str | None:
-        if bb.profile.status == "pending":
-            return "dispatch_profiler"
-        if bb.diagnosis.status == "pending":
-            return "dispatch_diagnostician"
-        # Pass-through or post-modifier validator
-        mods_ready = bb.modifications.status == "committed"
-        passthrough_ready = (
-            bb.diagnosis.status == "committed"
-            and bb.diagnosis.data is not None
-            and all(
-                d.category == "report_only"
-                for d in bb.diagnosis.data.deficiencies
-            )
-        )
-        if bb.validation.status == "pending" and (mods_ready or passthrough_ready):
-            return "dispatch_validator"
-        if (
-            bb.validation.data is not None
-            and bb.validation.data.verdict in ("GOOD", "IMPROVE_MORE")
-            and bb.output.status == "pending"
-        ):
-            return "dispatch_reporter"
-        return "finalize"
-
     @staticmethod
     def _force_close(bb: Blackboard) -> str | None:
         """When max_dispatches is hit: Reporter if validator acceptable, else None (→finalize)."""
@@ -524,16 +503,6 @@ class OrchestratorHarness:
         return None
 
     # ── Tool registries ─────────────────────────────────────────────
-
-    def _build_orchestrator_tool_registry(self, bb: Blackboard) -> ToolRegistry:
-        registry = ToolRegistry()
-        registry.register(DispatchProfilerTool(bb))
-        registry.register(DispatchDiagnosticianTool(bb))
-        registry.register(DispatchModifierTool(bb))
-        registry.register(DispatchValidatorTool(bb))
-        registry.register(DispatchReporterTool(bb))
-        registry.register(FinalizeTool(bb))
-        return registry
 
     def _build_tool_registry_for(
         self,

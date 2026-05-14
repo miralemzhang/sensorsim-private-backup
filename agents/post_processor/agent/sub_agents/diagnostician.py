@@ -32,7 +32,7 @@ You are the DIAGNOSTICIAN. For each channel in bb.profile.data.signals_summary:
          (dynamics|drift|noise|artifact|other), evidence (quote from
          compare_reference output), and a recommended_modification.
        • Rank by severity, then by order-of-application guidance:
-           DYNAMICS first (HRV, circadian, RSA, dropout).
+           DYNAMICS first (HRV, circadian, RSA).
            DRIFT next (baseline wander, calibration).
            NOISE/ARTIFACT last.
   3. Call commit_diagnosis with a RealismReport payload. Each Deficiency's
