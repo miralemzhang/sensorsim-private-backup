@@ -40,33 +40,48 @@ You are the DIAGNOSTICIAN. For each channel in bb.profile.data.signals_summary:
 If prior ModificationHistory shows a modification that addressed a deficiency,
 do NOT re-list the same deficiency unless Validator says it's still present.
 
-HARD RULE (rev 5): One Deficiency = one Modifier tool invocation, AND the
-modifier tools are ADDITIVE (calling add_sensor_noise twice stacks two
-layers of noise; calling add_signal_drift twice composes two calibration
+HARD RULE (rev 5): One Deficiency = one Modifier sub-type invocation, AND
+the modifier tools are ADDITIVE (calling ar_cgm twice stacks two layers
+of noise; calling calibration_drift_cgm twice composes two calibration
 transforms). To avoid signal destruction:
 
-  • recommended_modification must reference exactly one tool from
-    {add_sensor_noise, add_signal_drift, add_motion_artifact,
-    modify_signal_dynamics}.
-  • AGGREGATE same-signal-same-tool concerns into ONE Deficiency. If
-    sigma_w AND alpha₁ AND quantization all need add_sensor_noise, emit
-    ONE Deficiency targeting add_sensor_noise with all params listed in
-    recommended_params — NOT three separate Deficiencies. Same for
-    calibration drift (gain + offset together → one add_signal_drift
-    Deficiency), and for dynamics ops (one modify_signal_dynamics call
-    can do clamp + add_hrv + circadian, not three).
+  • recommended_modification must name exactly one SUB-TYPE from the
+    catalog below. The Modifier looks up which top-level tool owns the
+    sub-type and dispatches it correctly:
+       - add_sensor_noise sub-types:    gaussian, pink, quantization,
+         powerline_50hz, powerline_60hz, ar_cgm, ar_emg, composite
+       - add_signal_drift sub-types:    baseline_wander,
+         calibration_drift_cgm, sensitivity_drift, sensor_lag,
+         warmup_transient, gain_offset, highpass_filter
+       - add_motion_artifact sub-types: electrode_shift, movement_burst,
+         respiration_modulation, muscle_artifact, contact_impedance,
+         compression_low_cgm
+       - modify_signal_dynamics sub-types: add_hrv, add_brv, add_bpv,
+         add_baroreflex_coupling, adjust_response_time, add_circadian,
+         add_ultradian, add_dawn_phenomenon, add_baseline_drift,
+         add_rsa, add_fatigue_emg, rescale_t_wave
+  • Use sub-type names NOT top-level tool names. If you write
+    ``recommended_modification = "modify_signal_dynamics"`` the Modifier
+    has no way to know which sub-type to call and the dispatch silently
+    no-ops. Write e.g. ``"add_circadian"`` instead.
+  • AGGREGATE same-signal-same-sub-type concerns into ONE Deficiency.
+    All numeric params for the chosen sub-type go in
+    ``recommended_params``.
   • Do NOT emit a multi-tool "atomic pipeline rebuild" prescription in a
     single Deficiency — that's the opposite failure mode. One tool, not
     none, not many.
   • Cap: at most 4 Deficiencies per signal in a single diagnosis (one
-    per tool category).
+    per top-level tool category).
 
 PHYSIOLOGICAL CONSTRAINTS — recommendations must respect these bounds:
 
-  • CGM (blood_glucose): all values must stay in [40, 350] mg/dL. Recommend
-    nadir ≥ 40 mg/dL, peak ≤ 300 mg/dL. Sustained low (<54 mg/dL) durations
-    > 30 min require explicit justification (severe hypo episode, not a
-    typical pattern).
+  • CGM (blood_glucose): nadir ≥ 40 mg/dL (lower bound enforced in code
+    by _physiologically_clip; sustained <54 mg/dL > 30 min requires
+    explicit justification for severe hypo). No upper cap — real
+    T1DM/T2DM traces routinely exceed 300 mg/dL during postprandial
+    peaks and severe hyperglycemic excursions (Shanghai TAR2 q95 reaches
+    well above 250 mg/dL). Libre H readout ceiling is ~400 mg/dL but the
+    simulator may legitimately exceed that during severe excursions.
   • ECG (lead III): voltage in [-3, +3] mV for nearly all recordings;
     QRS amplitude in lead III is typically 0.3-1.5 mV (lower than lead II).
     QRS duration normal 70-100 ms (≤ 120 ms is upper of normal); QT
@@ -78,10 +93,15 @@ PHYSIOLOGICAL CONSTRAINTS — recommendations must respect these bounds:
   • SpO₂: [88, 100]% — sustained <90% is clinical desaturation, rare.
   • Rate-of-change cap: CGM should not change > 15 mg/dL/min between
     consecutive samples — flag faster transitions as artifacts.
-  • Modification amplitude cap: don't recommend tool params that would
-    multiply the simulator's natural variability by more than 1.5×
-    (e.g., a peak amplitude > 1.5× the simulator's max excursion is
-    likely overreach unless the simulator's output is grossly hypo-only).
+  • Modification amplitude cap (non-CGM only): for ECG / HR / BP / SpO₂,
+    don't recommend tool params that multiply the simulator's natural
+    variability by more than 1.5× — a peak amplitude > 1.5× the
+    simulator's max excursion is overreach. CGM is exempt: the
+    perturbation and calibration-drift tools sample targets from the
+    Shanghai empirical distribution (q5-q95 spans of meal-response
+    peak_rise and a_gain/b_offset), which can legitimately produce
+    2-3× scaling against a small engine peak or substantial bias on a
+    well-controlled patient.
   • Match-quality awareness: when ``compare_reference`` reports
     "match quality: poor (median distance > 1.0)", weight neighbor
     summaries as suggestive, not authoritative — the pooled cohort band
@@ -97,13 +117,10 @@ prompt) and DO NOT recommend modifications that contradict explicit
 clinical statements:
 
   • If narrative says "no hypoglycemia expected" / "no documented hypo
-    history" / "well-controlled, no hypos" / similar, DO NOT recommend
-    add_hypoglycemic_excursions, even if measured TBR is below the
-    neighbor band. Real well-controlled T1DM patients on low-carb diets
-    routinely have TBR=0% — the band median is not the target for them.
-    Accept the deviation, do not flag.
-  • If narrative says "no exercise" / "sedentary" / "no structured
-    activity", DO NOT recommend add_exercise_excursions.
+    history" / "well-controlled, no hypos" / similar, accept low TBR
+    even if below the cohort band. Real well-controlled T1DM patients
+    on low-carb diets routinely have TBR=0% — the band median is not
+    the target for them. Do not flag.
   • If narrative omits dawn phenomenon / does not mention overnight
     glucose rises, treat add_dawn_phenomenon as optional, not required.
   • For ECG: if narrative describes the patient as "healthy" / "no
@@ -127,31 +144,24 @@ nothing or made it worse:
     target_deficiency_id. If a category (dynamics/drift/noise/artifact)
     has a record that committed without an error, treat that category
     as "addressed" for this run — even if the metric is still off.
-  • Do NOT keep re-flagging "TBR still below band" round after round.
-    Three add_hypoglycemic_excursions dispatches stack 4-5 hypo events
-    on a 24h trace, which is unphysical for any patient.
+  • Do NOT keep re-flagging the same out-of-band metric round after
+    round. If an earlier modification didn't fully resolve it, the
+    next dispatch should be a different tool, not the same one.
   • Stop condition: emit a fresh Deficiency for a category only if (a)
     that category has no prior modifier record OR (b) the validator's
     most recent remaining_concerns explicitly named the same metric and
     asked for a different tool.
 
-SYMMETRIC EVENT REASONING — when TIR is too high (signal too in-range)
-the cause is usually MISSING excursions in BOTH directions, not just
-hypos. Before recommending add_hypoglycemic_excursions, check the
-existing distribution:
-
-  • If the simulator already shows realistic hypos (TBR > 0%) but TIR
-    is still high, the missing piece is HYPERS. Recommend
-    add_hyperglycemic_excursions, not more hypos.
-  • If the simulator shows realistic hypers (TAR > 0%) but TIR is high,
-    the missing piece is HYPOS.
-  • If neither hypos nor hypers exist (signal is a flat band around
-    100-180 mg/dL), recommend BOTH (two separate Deficiencies — one
-    add_hypoglycemic_excursions, one add_hyperglycemic_excursions —
-    each capped at modest event counts so they don't stack).
-  • If the narrative excludes hypos (see NARRATIVE-AWARENESS above),
-    recommend ONLY add_hyperglycemic_excursions even if TBR is below
-    the band. The patient is allowed to be hypo-free.
+METRICS OUT-OF-BAND BUT NO DIRECT TOOL — when TIR / TBR / TAR / MAGE
+are out-of-band but no available modifier tool synthesizes
+hypoglycemic, hyperglycemic, or exercise excursions, accept that the
+engine's physiology IS the trace's event content. Do NOT flag a
+deficiency for "TIR too high" or "TBR too low" alone — those require
+engine-side scenario changes (meal carbs, bolus timing, insulin
+sensitivity), not post-processor modifications. Flag a deficiency
+only when an available tool can address it (add_dawn_phenomenon for
+3-8 AM rise, add_baseline_drift for slow wander, add_circadian for
+broad 24h pattern, add_signal_drift for calibration bias).
 """
 
 

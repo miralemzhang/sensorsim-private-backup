@@ -8,9 +8,65 @@ from typing import Any
 
 import numpy as np
 
+from agents.post_processor.agent.signal_type_resolver import classify_signal
 from agents.post_processor.agent.tools.base import Tool
 
 logger = logging.getLogger(__name__)
+
+
+def _inject_cgm_sensor_noise(store: dict[str, Any]) -> list[str]:
+    """Apply ``_ar_cgm`` to every CGM channel in the store.
+
+    Real CGM sensors always emit noise on top of the underlying glucose
+    physiology; the simulator's deterministic output is unphysical
+    without it. Running the Vettoretti AR(2) model unconditionally at
+    load makes the noise floor a structural property of the loaded
+    signal, not something the diagnostician has to choose to add when
+    a trace already lands in cohort band. (Before this hook, in-band
+    traces routinely got 0 noise injection because the diagnostician
+    saw no deficiency to repair.)
+
+    Returns a list of channel names that were noise-injected, for
+    reporting. Backs up pre-noise arrays to ``original_signals`` so
+    later modifiers and the reverter see the right baseline.
+    """
+    from agents.post_processor.agent.tools.signal_modifier import (
+        AddSensorNoiseTool, _physiologically_clip, _log_modification,
+    )
+
+    signals = store.get("signals") or {}
+    if not signals:
+        return []
+
+    originals = store.setdefault("original_signals", {})
+    fs_meta = store.get("metadata", {}).get("sampling_rate")
+    fs = float(fs_meta) if fs_meta else 0.0
+    rng = np.random.default_rng()
+
+    injected: list[str] = []
+    for name, arr in list(signals.items()):
+        if not isinstance(arr, np.ndarray) or arr.ndim != 1 or arr.size == 0:
+            continue
+        if classify_signal(name) != "cgm":
+            continue
+        if name not in originals:
+            originals[name] = arr.copy()
+        try:
+            noisy = AddSensorNoiseTool._ar_cgm(arr, None, rng, fs, {})
+            noisy = _physiologically_clip(noisy, "cgm")
+            signals[name] = noisy
+            injected.append(name)
+            _log_modification(store, "add_sensor_noise", {
+                "signal_name": name, "noise_type": "ar_cgm",
+                "snr_db": None, "applied_by": "load_simulation_auto_pass",
+            }, summary=(
+                f"Auto-applied Vettoretti AR(2) sensor noise to CGM channel "
+                f"'{name}' at load time (structural, not diagnostician-driven)."
+            ))
+        except Exception:
+            logger.exception("auto AR(2) injection failed on %s", name)
+
+    return injected
 
 
 class LoadSimulationTool(Tool):
@@ -99,6 +155,14 @@ class LoadSimulationTool(Tool):
                 lines.append(f"  Metadata [{meta_key}]: {str(val)[:500]}")
 
         data.close()
+
+        injected = _inject_cgm_sensor_noise(self._store)
+        if injected:
+            lines.append("")
+            lines.append(
+                f"Auto-applied AR(2) sensor noise to CGM channel(s): "
+                f"{', '.join(injected)}  (structural — real CGM is never noise-free)"
+            )
         return "\n".join(lines)
 
     def _load_json(self, path: Any, signal_name: str | None) -> str:
@@ -196,6 +260,13 @@ class LoadSimulationTool(Tool):
             lines.append("  Warning: No signal data found in expected format.")
             lines.append(f"  Top-level keys: {list(raw.keys())}")
 
+        injected = _inject_cgm_sensor_noise(self._store)
+        if injected:
+            lines.append("")
+            lines.append(
+                f"Auto-applied AR(2) sensor noise to CGM channel(s): "
+                f"{', '.join(injected)}  (structural — real CGM is never noise-free)"
+            )
         return "\n".join(lines)
 
 

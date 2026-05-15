@@ -655,7 +655,9 @@ def _neighbor_day_distribution(subject: dict) -> dict:
         else:
             out["metrics"][k] = {
                 "q5":  float(np.quantile(arr, 0.05)),
+                "q25": float(np.quantile(arr, 0.25)),
                 "q50": float(np.quantile(arr, 0.50)),
+                "q75": float(np.quantile(arr, 0.75)),
                 "q95": float(np.quantile(arr, 0.95)),
                 "n":   int(arr.size),
             }
@@ -1626,15 +1628,21 @@ class CompareReferenceTool(Tool):
 
         tir = float(np.mean((arr_finite >= 70) & (arr_finite <= 180)) * 100)
         tbr1 = float(np.mean(arr_finite < 70) * 100)
+        tbr2 = float(np.mean(arr_finite < 54) * 100)
         tar1 = float(np.mean(arr_finite > 180) * 100)
+        tar2 = float(np.mean(arr_finite > 250) * 100)
         mean_g = float(np.mean(arr_finite))
         sd_g = float(np.std(arr_finite))
-        cv = (sd_g / mean_g * 100) if mean_g > 0 else 0.0
+        # CV is undefined when mean is zero; return NaN so downstream
+        # comparators don't read "0%" as "no variability" by mistake.
+        cv = (sd_g / mean_g * 100) if mean_g > 0 else float("nan")
         gmi = 3.31 + 0.02392 * mean_g
 
         lines.append(f"  TIR (70-180 mg/dL): {tir:.1f}% (ADA target >70%)")
         lines.append(f"  TBR Level 1 (<70): {tbr1:.1f}% (ADA target <4%)")
+        lines.append(f"  TBR Level 2 (<54): {tbr2:.1f}% (ADA target <1%; severe hypo)")
         lines.append(f"  TAR Level 1 (>180): {tar1:.1f}% (ADA target <25%)")
+        lines.append(f"  TAR Level 2 (>250): {tar2:.1f}% (ADA target <5%; severe hyper)")
         lines.append(f"  CV%: {cv:.1f}% (ADA target <=36%, preferred <33%)")
         lines.append(f"  GMI: {gmi:.2f}%")
         lines.append(f"  Mean glucose: {mean_g:.1f} mg/dL")
@@ -1644,16 +1652,25 @@ class CompareReferenceTool(Tool):
         # to the neighbor/cohort bands emitted below.
         mage_val = cgm_mage(arr_finite)
         if np.isfinite(mage_val):
-            lines.append(f"  MAGE estimate: {mage_val:.1f} mg/dL (normal ~30-40, T1D 80-150)")
+            # Shanghai T1DM patient-day quantiles for context (q25=46, q50=99,
+            # q75=149); avoid "normal ~30-40" which is the non-diabetic ref.
+            lines.append(
+                f"  MAGE estimate: {mage_val:.1f} mg/dL "
+                f"(Shanghai T1DM q25-q75: 46-149)"
+            )
 
         # Check for quantization (integer values), computed on finite samples only.
         is_integer = n_finite > 0 and np.all(arr_finite == arr_finite.astype(int))
         lines.append(f"  Quantized to integers: {'Yes' if is_integer else 'No'} (real CGMs output integers)")
 
         # Missing data — divide by total length (including NaN) so this is the
-        # raw dropout rate against the sampling grid.
+        # raw dropout rate against the sampling grid. Reported for visibility
+        # only; no modifier tool injects dropouts on synthesized traces (the
+        # legacy add_signal_dropout was removed because it propagated NaN
+        # through downstream transforms and made the simulated traces less
+        # useful for ML training than they were without it).
         nan_pct = float((arr.size - n_finite) / arr.size * 100) if arr.size > 0 else 0.0
-        lines.append(f"  Missing data: {nan_pct:.1f}% (real CGM dropout: median ~11%, Aberer 2024)")
+        lines.append(f"  Missing data: {nan_pct:.1f}% (informational — no dropout injection in this pipeline)")
 
         # Physiological-bound warnings: signal hit floor/ceiling clamps or
         # rate-of-change exceeds physiological maximum (~15 mg/dL/min for cgm).
@@ -1678,15 +1695,20 @@ class CompareReferenceTool(Tool):
                 measured = {
                     "tir_pct":    tir,
                     "tbr1_pct":   tbr1,
+                    "tbr2_pct":   tbr2,
                     "tar1_pct":   tar1,
+                    "tar2_pct":   tar2,
                     "cv_pct":     cv,
                     "gmi_pct":    gmi,
                     "mean_mgdl":  mean_g,
+                    "mage_mgdl":  mage_val if np.isfinite(mage_val) else None,
                 }
                 _LABELS = (
                     ("tir_pct",   "TIR"),
                     ("tbr1_pct",  "TBR<70"),
+                    ("tbr2_pct",  "TBR<54"),
                     ("tar1_pct",  "TAR>180"),
+                    ("tar2_pct",  "TAR>250"),
                     ("cv_pct",    "CV"),
                     ("gmi_pct",   "GMI"),
                     ("mean_mgdl", "Mean"),
@@ -1704,8 +1726,12 @@ class CompareReferenceTool(Tool):
                         continue
                     q25 = q.get("q25", q.get("q5", float("nan")))
                     q75 = q.get("q75", q.get("q95", float("nan")))
-                    if key in measured:
-                        v = measured[key]
+                    v = measured.get(key) if key in measured else None
+                    # When v is non-numeric (NaN cv on a zero-mean trace, or
+                    # MAGE that the algorithm couldn't compute), fall through
+                    # to the band-only display rather than crashing the
+                    # comparison.
+                    if isinstance(v, (int, float)) and np.isfinite(v):
                         in_band = q25 <= v <= q75
                         flag = "in-band" if in_band else "OUT-OF-BAND"
                         lines.append(
@@ -1768,8 +1794,8 @@ class CompareReferenceTool(Tool):
                             float(np.quantile(vals, 0.75)),
                             float(np.quantile(vals, 0.95)),
                         )
-                        if key in measured:
-                            v = measured[key]
+                        v = measured.get(key) if key in measured else None
+                        if isinstance(v, (int, float)) and np.isfinite(v):
                             in_band = v_q25 <= v <= v_q75
                             flag = "in-band" if in_band else "OUT-OF-BAND"
                             lines.append(
@@ -1832,16 +1858,15 @@ class CompareReferenceTool(Tool):
                             return "?"
                         if "value" in q:
                             return f"{q['value']:.1f} (n=1)"
-                        # Use existing q5/q50/q95 from helper but compute
-                        # q25/q75 by interpolating against the underlying
-                        # distribution would require the raw values; we
-                        # approximate the typical-day range by the closer
-                        # half of q5–q95: (q5 + q50) / 2 → effective q25.
-                        # When the helper carries q5/q95 we display the
-                        # q5–q95 range as a wider context too.
+                        # q25/q75 emitted by _neighbor_day_distribution since
+                        # schema v4.1; fall back to q5/q95 for older priors
+                        # files. Display matches the section header's
+                        # "q25–q75 typical-day range" claim.
+                        q25 = q.get("q25", q.get("q5"))
+                        q75 = q.get("q75", q.get("q95"))
                         return (
                             f"{q['q50']:.1f} "
-                            f"[{q['q5']:.0f}–{q['q95']:.0f}, n={q['n']}]"
+                            f"[{q25:.0f}–{q75:.0f}, n={q['n']}]"
                         )
 
                     for sid, dist, chosen in neighbor_profiles:

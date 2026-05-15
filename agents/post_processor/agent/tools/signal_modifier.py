@@ -9,6 +9,8 @@ from __future__ import annotations
 import json
 import logging
 from datetime import datetime, timezone
+from functools import lru_cache
+from pathlib import Path
 from typing import Any
 
 import numpy as np
@@ -98,6 +100,80 @@ def physiological_warnings(arr: np.ndarray, signal_type: str, fs: float) -> list
     return out
 
 
+# Per-sub-type signal-type gates for the four top-level tools.
+# ``None`` = sub-type works on any signal_type (e.g., generic ``gaussian``
+# noise is signal-agnostic). A non-None set restricts dispatch to those
+# signal types — calling outside the set returns an error rather than
+# silently producing a meaningless transform on the wrong channel.
+#
+# Bug history: prior to gating, the LLM could route ``ar_cgm`` to an EMG
+# channel (Vettoretti coefficients α₁=1.30, α₂=−0.42 are physiologically
+# meaningless there) or ``powerline_50hz`` to a slow numeric channel like
+# CGM (CGM is post-ADC; mains hum is filtered out before the sample reaches
+# the API). Each Modifier dispatch is expensive (LLM round-trip + tool
+# call); failing fast at the gate avoids wasting one on an impossible
+# combination.
+
+_NOISE_ALLOWED_TYPES: dict[str, set[str] | None] = {
+    # Generic broadband white noise — works on any continuous channel.
+    "gaussian":        None,
+    # Pink (1/f²) noise is realistic for biopotential channels (ECG
+    # baseline wander has a 1/f component, EMG broadband residuals) but
+    # NOT for slow numeric outputs like CGM/HR/BP/SpO2 — those don't have
+    # 1/f spectral structure and applying it produces unphysical visual
+    # jaggedness. Restricted to ECG/EMG.
+    "pink":            {"ecg", "emg"},
+    "quantization":    None,
+    # Mains hum lives on biopotential channels only (ECG, EMG). CGM/HR/BP
+    # are computed numerics downstream of any analog interference.
+    "powerline_50hz":  {"ecg", "emg"},
+    "powerline_60hz":  {"ecg", "emg"},
+    # AR(2) Vettoretti / Shanghai-fit — CGM-specific.
+    "ar_cgm":          {"cgm"},
+    # Signal-dependent EMG noise (Shin 2017) — EMG-specific.
+    "ar_emg":          {"emg"},
+    # Composite pink+mains+harmonics, calibrated to GRABMyo EMG floor —
+    # EMG-specific by default. The ``preset='ecg'`` branch is gated below
+    # at dispatch time (preset key) so we allow ecg+emg here.
+    "composite":       {"ecg", "emg"},
+}
+
+_DRIFT_ALLOWED_TYPES: dict[str, set[str] | None] = {
+    # baseline_wander: slow sinusoid + Gaussian wander. ECG diagnostic
+    # convention (respiratory wander 0.15-0.5 Hz). Reasonable for any
+    # continuous signal that has a "baseline" concept.
+    "baseline_wander":         None,
+    # CGM-specific Vettoretti calibration. Already gated explicitly in
+    # AddSignalDriftTool.execute, kept here for consistency.
+    "calibration_drift_cgm":   {"cgm"},
+    # sensitivity_drift: simple linear gain ramp; signal-agnostic.
+    "sensitivity_drift":       None,
+    # sensor_lag: first-order low-pass. Meaningful for slow signals where
+    # the time constant is interpretable (CGM, HR, BP, temp). Applying it
+    # to ECG would flatten QRS morphology — gate it out.
+    "sensor_lag":              {"cgm", "heart_rate", "blood_pressure",
+                                "spo2", "temperature", "respiration"},
+    # gain_offset: constant a·x + b. Signal-agnostic.
+    "gain_offset":             None,
+    # highpass_filter: removes slow content. Useful for ECG (strip baseline
+    # wander), useless or harmful for CGM (would strip dawn / drift / meal
+    # responses, all of which are slow real physiology).
+    "highpass_filter":         {"ecg", "emg"},
+}
+
+_ARTIFACT_ALLOWED_TYPES: dict[str, set[str] | None] = {
+    # Surface-electrode artifacts: ECG / EMG only. CGM has no electrodes
+    # at the skin surface; HR/BP are downstream numerics.
+    "electrode_shift":         {"ecg", "emg"},
+    "movement_burst":          {"ecg", "emg"},
+    "muscle_artifact":         {"ecg", "emg"},
+    "contact_impedance":       {"ecg", "emg"},
+    # Respiration modulation: respiration-driven baseline ripple — ECG
+    # (RSA already separate), respiration signal itself, or capnography.
+    "respiration_modulation":  {"ecg", "respiration"},
+}
+
+
 _DYNAMICS_ALLOWED_TYPES: dict[str, set[str] | None] = {
     "add_hrv":                       {"heart_rate"},
     "add_brv":                       {"respiration"},
@@ -106,9 +182,6 @@ _DYNAMICS_ALLOWED_TYPES: dict[str, set[str] | None] = {
     "add_rsa":                       {"heart_rate"},
     "add_fatigue_emg":               {"emg"},
     "add_circadian":                 {"temperature", "heart_rate", "spo2", "cgm"},
-    "add_hypoglycemic_excursions":   {"cgm"},
-    "add_hyperglycemic_excursions":  {"cgm"},
-    "add_exercise_excursions":       {"cgm"},
     "add_dawn_phenomenon":           {"cgm"},
     "add_baseline_drift":            {"cgm"},
     # adjust_response_time is a low-pass smoothing filter (tau in seconds).
@@ -119,10 +192,6 @@ _DYNAMICS_ALLOWED_TYPES: dict[str, set[str] | None] = {
     "adjust_response_time":          {"heart_rate", "blood_pressure",
                                       "cgm", "temperature", "spo2",
                                       "respiration"},
-    # ultradian cycles are 90-120 min — meaningless on a 10s ECG strip
-    # or any short window, but valid for long CGM / vitals traces.
-    "add_ultradian":                 {"heart_rate", "blood_pressure",
-                                      "cgm", "temperature", "spo2"},
     # rescale_t_wave: morphology-aware T-wave amplitude correction.
     # Beat-segments with neurokit2 delineation, scales the deviation
     # from the local baseline ONLY inside the T-wave window. Use this
@@ -132,6 +201,73 @@ _DYNAMICS_ALLOWED_TYPES: dict[str, set[str] | None] = {
 }
 
 logger = logging.getLogger(__name__)
+
+
+def _check_subtype_gate(
+    tool_label: str,
+    param_label: str,
+    subtype: str,
+    allowed_map: dict[str, set[str] | None],
+    signal_name: str,
+    signal_type: str,
+) -> str | None:
+    """Return an error message if ``subtype`` is not allowed for ``signal_type``;
+    return ``None`` when the call should proceed.
+
+    ``tool_label`` and ``param_label`` are used to construct a helpful error
+    (e.g., "add_sensor_noise / noise_type='powerline_50hz' is not
+    applicable to signal 'blood_glucose' (signal_type='cgm'). Allowed:
+    {'ecg', 'emg'}").
+    """
+    allowed = allowed_map.get(subtype)
+    if allowed is None:
+        return None  # sub-type works on any signal_type
+    if signal_type in allowed:
+        return None
+    return (
+        f"Error: {tool_label} {param_label}={subtype!r} is not applicable "
+        f"to signal {signal_name!r} (signal_type={signal_type!r}). "
+        f"Allowed signal_types: {sorted(allowed)}."
+    )
+
+
+@lru_cache(maxsize=1)
+def _cgm_calibration_priors() -> dict | None:
+    """Return ``sensor_priors.calibration_drift`` from cgm_priors.json, or
+    None when the file is missing or the block is absent.
+
+    Cached for process lifetime. Used by ``_calibration_drift_cgm`` to draw
+    Shanghai Libre H calibration coefficients per trace.
+    """
+    try:
+        priors_path = (
+            Path(__file__).resolve().parents[2]
+            / "skills" / "cgm_realism" / "cgm_priors.json"
+        )
+        if not priors_path.is_file():
+            return None
+        p = json.loads(priors_path.read_text(encoding="utf-8"))
+        return (p.get("sensor_priors") or {}).get("calibration_drift")
+    except Exception:
+        return None
+
+
+def _sample_quantile(rng: np.random.Generator, q: dict | None) -> float | None:
+    """Linear-interp sample from a q5/q25/q50/q75/q95 dict.
+
+    Returns None when the band is missing or malformed. The caller decides
+    the fallback. Linear interp preserves the empirical skew when the
+    quantile spacing is asymmetric (e.g., Shanghai's a_gain band has a
+    long lower tail from small-sample OLS fits).
+    """
+    if not q:
+        return None
+    qs = (0.05, 0.25, 0.50, 0.75, 0.95)
+    vs = (q.get("q5"), q.get("q25"), q.get("q50"), q.get("q75"), q.get("q95"))
+    if any(v is None for v in vs):
+        return None
+    u = float(rng.uniform(0.0, 1.0))
+    return float(np.interp(u, qs, vs))
 
 
 def _log_modification(store: dict, tool_name: str, params: dict, summary: str, seed: int | None = None) -> None:
@@ -214,6 +350,15 @@ class AddSensorNoiseTool(Tool):
 
     async def execute(self, signal_name: str, noise_type: str, snr_db: float | None = None,
                       parameters: dict | None = None, **_: Any) -> str:
+        # Defensive coercion: the JSON schema declares snr_db as number but
+        # some LLM responses pass it as a string literal (e.g. "15"). The
+        # registry's type cast can miss this in nested tool-call args.
+        if isinstance(snr_db, str):
+            try:
+                snr_db = float(snr_db)
+            except ValueError:
+                return f"Error: snr_db must be numeric, got string '{snr_db}'"
+
         signals = self._store.get("signals", {})
         if signal_name not in signals:
             return f"Error: Signal '{signal_name}' not found."
@@ -251,6 +396,14 @@ class AddSensorNoiseTool(Tool):
         func = dispatch.get(noise_type)
         if not func:
             return f"Error: Unknown noise type '{noise_type}'"
+
+        gate_err = _check_subtype_gate(
+            "add_sensor_noise", "noise_type", noise_type,
+            _NOISE_ALLOWED_TYPES,
+            signal_name, classify_signal(signal_name),
+        )
+        if gate_err:
+            return gate_err
 
         modified = func(arr, snr_db, rng, fs, params)
         modified = _physiologically_clip(modified, classify_signal(signal_name))
@@ -442,7 +595,7 @@ class AddSignalDriftTool(Tool):
                 "drift_type": {
                     "type": "string",
                     "enum": ["baseline_wander", "calibration_drift_cgm", "sensitivity_drift",
-                             "sensor_lag", "warmup_transient", "gain_offset",
+                             "sensor_lag", "gain_offset",
                              "highpass_filter"],
                 },
                 "parameters": {
@@ -495,28 +648,21 @@ class AddSignalDriftTool(Tool):
             "calibration_drift_cgm": self._calibration_drift_cgm,
             "sensitivity_drift": self._sensitivity_drift,
             "sensor_lag": self._sensor_lag,
-            "warmup_transient": self._warmup_transient,
             "gain_offset": self._gain_offset,
             "highpass_filter": self._highpass_filter,
         }
 
-        # Guard against the LLM picking the CGM-only calibration model on a
-        # non-CGM channel (it has random ~0.95 default a0 that ignores the
-        # gain/offset params the LLM tends to pass, silently producing the
-        # wrong transform and burning a Modifier dispatch).
-        if drift_type == "calibration_drift_cgm" and \
-                classify_signal(signal_name) != "cgm":
-            return (
-                f"Error: drift_type 'calibration_drift_cgm' is for CGM only. "
-                f"For other signals (ECG, EMG, etc.), use 'gain_offset' "
-                f"(constant gain + offset) or 'sensitivity_drift' "
-                f"(time-varying gain). Signal '{signal_name}' "
-                f"classified as '{classify_signal(signal_name)}'."
-            )
-
         func = dispatch.get(drift_type)
         if not func:
             return f"Error: Unknown drift type '{drift_type}'"
+
+        gate_err = _check_subtype_gate(
+            "add_signal_drift", "drift_type", drift_type,
+            _DRIFT_ALLOWED_TYPES,
+            signal_name, classify_signal(signal_name),
+        )
+        if gate_err:
+            return gate_err
 
         original_mean = arr.mean()
         modified = func(arr, fs, rng, params, self._store)
@@ -563,23 +709,55 @@ class AddSignalDriftTool(Tool):
 
     @staticmethod
     def _calibration_drift_cgm(arr: np.ndarray, fs: float, rng: np.random.Generator, params: dict, store: dict | None = None) -> np.ndarray:
-        """CGM calibration drift (Vettoretti et al. 2019, Sensors).
+        """CGM calibration bias — static per-trace ``a0 * IG + b0``.
 
-        IGs(t) = (a0 + a1*t + a2*t^2) * IG_filtered(t) + b0
+        Originally a polynomial in t (Vettoretti's a0 + a1·t + a2·t²)
+        modeling drift across a 14-day sensor wear period. We dropped the
+        polynomial because:
+          • Our simulated traces are 1 day, so a1·t and a2·t² contribute
+            < 1 mg/dL over the trace — below the AR(2) noise floor.
+          • The Shanghai dataset has no day-since-insert metadata, so the
+            a1/a2 distributions can't be refit empirically anyway.
+
+        Defaults are device-conditional:
+          • When ``cgm_priors.json`` has ``sensor_priors.calibration_drift``
+            (Shanghai FreeStyle Libre H, OLS fit on CGM/CBG paired samples
+            across 85 patients), sample a0 and b0 from those quantile
+            bands. This matches the target device our cohort priors come
+            from.
+          • Otherwise fall back to Vettoretti 2019 medians (Dexcom G6,
+            a0=0.95, b0=+6.35 mg/dL) — published literature reference.
+
+        Shanghai-fit samples are clamped to physiologically plausible
+        bounds before use:
+          • a0 ∈ [0.85, 1.15] — gain within ±15% of unity
+          • b0 ∈ [-15, +20] mg/dL — offset within real-sensor envelope
+
+        The raw Shanghai band has a wide artefactual tail (q5 a_gain ≈ 0.41)
+        driven by small-sample OLS fits with a noisy fingerstick reference;
+        the clamp filters those without losing the legitimate per-patient
+        spread. Explicit user-supplied a0/b0 bypass the clamp so test
+        scenarios can exercise edge cases.
         """
-        # Defaults from Vettoretti 2019 median values
-        a0 = params.get("a0", rng.normal(0.95, 0.08))  # gain
-        a1 = params.get("a1", rng.normal(0.004, 0.033))  # linear drift day^-1
-        a2 = params.get("a2", rng.normal(0.0, 0.003))  # quadratic drift day^-2
-        b0 = params.get("b0", rng.normal(6.35, 4.07))  # offset mg/dL
+        priors = _cgm_calibration_priors()
+        if priors:
+            a0_sample = _sample_quantile(rng, priors.get("a_gain"))
+            b0_sample = _sample_quantile(rng, priors.get("b_offset_mgdl"))
+        else:
+            a0_sample = None
+            b0_sample = None
+        # Vettoretti Dexcom G6 medians as the literature fallback.
+        if a0_sample is None:
+            a0_sample = 0.95
+        if b0_sample is None:
+            b0_sample = 6.35
+        # Clamp Shanghai draws to the physiologically plausible envelope.
+        a0_sample = float(np.clip(a0_sample, 0.85, 1.15))
+        b0_sample = float(np.clip(b0_sample, -15.0, 20.0))
 
-        n = len(arr)
-        # Convert sample index to days (assuming 5-min CGM sampling)
-        sample_interval_days = 1.0 / (fs * 86400) if fs > 0 else 5.0 / 1440
-        t_days = np.arange(n) * sample_interval_days
-
-        gain = a0 + a1 * t_days + a2 * t_days ** 2
-        return gain * arr + b0
+        a0 = float(params.get("a0", a0_sample))
+        b0 = float(params.get("b0", b0_sample))
+        return a0 * arr + b0
 
     @staticmethod
     def _sensitivity_drift(arr: np.ndarray, fs: float, rng: np.random.Generator, params: dict, store: dict | None = None) -> np.ndarray:
@@ -646,28 +824,6 @@ class AddSignalDriftTool(Tool):
         offset = float(params.get("offset", 0.0))
         return arr * gain + offset
 
-    @staticmethod
-    def _warmup_transient(arr: np.ndarray, fs: float, rng: np.random.Generator, params: dict, store: dict | None = None) -> np.ndarray:
-        """Initial sensor instability period.
-
-        CGM Dexcom G7: Day 1 MARD 11.9% vs Day 4 MARD 7.2%.
-        """
-        warmup_hours = params.get("warmup_hours", 2.0)
-        noise_multiplier = params.get("noise_multiplier", 2.0)
-        decay_hours = params.get("decay_hours", 12.0)
-
-        n = len(arr)
-        hours = np.arange(n) / (fs * 3600) if fs > 0 else np.arange(n) / 12.0  # assume 5-min if fs=0
-
-        # Exponential decay of extra noise
-        extra_noise_scale = np.ones(n)
-        mask = hours < warmup_hours + decay_hours
-        extra_noise_scale[mask] = 1 + (noise_multiplier - 1) * np.exp(-hours[mask] / (warmup_hours / 2))
-
-        noise = rng.normal(0, arr.std() * 0.05, n) * extra_noise_scale
-        return arr + noise
-
-
 # ═══════════════════════════════════════════════════════
 # 3. ADD MOTION ARTIFACT
 # ═══════════════════════════════════════════════════════
@@ -690,7 +846,7 @@ class AddMotionArtifactTool(Tool):
                 "artifact_type": {
                     "type": "string",
                     "enum": ["electrode_shift", "movement_burst", "respiration_modulation",
-                             "muscle_artifact", "contact_impedance", "compression_low_cgm"],
+                             "muscle_artifact", "contact_impedance"],
                 },
                 "severity": {"type": "number", "description": "Artifact severity 0.0-1.0 (default: 0.3)"},
                 "frequency": {"type": "number", "description": "Events per minute (for event-based artifacts)"},
@@ -726,12 +882,19 @@ class AddMotionArtifactTool(Tool):
             "respiration_modulation": self._respiration_modulation,
             "muscle_artifact": self._muscle_artifact,
             "contact_impedance": self._contact_impedance,
-            "compression_low_cgm": self._compression_low_cgm,
         }
 
         func = dispatch.get(artifact_type)
         if not func:
             return f"Error: Unknown artifact type '{artifact_type}'"
+
+        gate_err = _check_subtype_gate(
+            "add_motion_artifact", "artifact_type", artifact_type,
+            _ARTIFACT_ALLOWED_TYPES,
+            signal_name, classify_signal(signal_name),
+        )
+        if gate_err:
+            return gate_err
 
         modified = func(arr, fs, rng, severity, frequency, self._store)
         modified = _physiologically_clip(modified, classify_signal(signal_name))
@@ -857,48 +1020,6 @@ class AddMotionArtifactTool(Tool):
 
         return arr * impedance_var + noise
 
-    @staticmethod
-    def _compression_low_cgm(arr: np.ndarray, fs: float, rng: np.random.Generator,
-                              severity: float, freq: float | None, store: dict | None = None) -> np.ndarray:
-        """Pressure-induced false lows in CGM (Helton et al. 2013, PMC3879750).
-
-        V-shaped drop, 25-60 mg/dL below true, 30-90 min duration.
-        Events restricted to nighttime window (23:00-05:00).
-        """
-        n = len(arr)
-        # Sampling at 5-min intervals typically
-        samples_per_hour = fs * 3600 if fs > 0.01 else 12
-
-        # ~25% probability per night, concentrated 23:00-05:00
-        n_events = max(0, rng.poisson(severity * 2))
-        result = arr.copy()
-
-        # Use actual time to restrict events to nighttime
-        hours = _get_time_hours(store, n) if store else (np.arange(n) / (fs * 3600) if fs > 0.01 else np.arange(n) / 12.0)
-        hours_of_day = hours % 24
-        night_mask = (hours_of_day >= 23) | (hours_of_day <= 5)
-        night_indices = np.where(night_mask)[0]
-
-        for _ in range(n_events):
-            if len(night_indices) == 0:
-                break  # No nighttime in this data
-            # Restrict onset to nighttime window
-            onset = rng.choice(night_indices)
-            depth = rng.uniform(25, 60)
-            duration_samples = int(rng.uniform(0.5, 1.5) * samples_per_hour)
-            tau_drop = rng.uniform(5, 10) * (samples_per_hour / 60)  # samples
-            tau_recover = rng.uniform(10, 15) * (samples_per_hour / 60)
-
-            for i in range(min(duration_samples, n - onset)):
-                midpoint = duration_samples // 2
-                if i < midpoint:
-                    drop = depth * (1 - np.exp(-i / max(1, tau_drop)))
-                else:
-                    drop = depth * np.exp(-(i - midpoint) / max(1, tau_recover))
-                result[onset + i] -= drop
-
-        return result
-
 
 # ═══════════════════════════════════════════════════════
 # 4. MODIFY SIGNAL DYNAMICS
@@ -922,9 +1043,8 @@ class ModifySignalDynamicsTool(Tool):
                 "modification": {
                     "type": "string",
                     "enum": ["add_hrv", "add_brv", "add_bpv", "add_baroreflex_coupling",
-                             "adjust_response_time", "add_circadian", "add_ultradian",
-                             "add_hypoglycemic_excursions", "add_hyperglycemic_excursions",
-                             "add_exercise_excursions", "add_dawn_phenomenon",
+                             "adjust_response_time", "add_circadian",
+                             "add_dawn_phenomenon",
                              "add_baseline_drift",
                              "add_rsa", "add_fatigue_emg",
                              "rescale_t_wave"],
@@ -980,10 +1100,6 @@ class ModifySignalDynamicsTool(Tool):
             "add_baroreflex_coupling": self._add_baroreflex,
             "adjust_response_time": self._adjust_response_time,
             "add_circadian": self._add_circadian,
-            "add_ultradian": self._add_ultradian,
-            "add_hypoglycemic_excursions": self._add_hypo_excursions,
-            "add_hyperglycemic_excursions": self._add_hyper_excursions,
-            "add_exercise_excursions": self._add_exercise_excursions,
             "add_dawn_phenomenon": self._add_dawn_phenomenon,
             "add_baseline_drift": self._add_baseline_drift,
             "add_rsa": self._add_rsa,
@@ -1198,139 +1314,14 @@ class ModifySignalDynamicsTool(Tool):
             # ~0.8% lower overnight
             return arr + circadian * 0.4
         elif signal_type == "cgm":
-            # Dawn phenomenon: 3-6 AM glucose rise
-            dawn = np.zeros(n)
-            dawn_mask = (hours % 24 >= 3) & (hours % 24 <= 6)
-            dawn[dawn_mask] = amplitude * 20  # ~20 mg/dL rise
-            return arr + circadian + dawn
+            # Smooth circadian modulation only — no dawn step. Use the
+            # dedicated `add_dawn_phenomenon` sub-type for the focal 3-8 AM
+            # cortisol/GH rise; combining both here used to produce a
+            # rectangular +amplitude·20 mg/dL plateau (unphysical) on top
+            # of the cosine.
+            return arr + circadian
         else:
             return arr + circadian
-
-    @staticmethod
-    def _add_hypo_excursions(arr: np.ndarray, fs: float, rng: np.random.Generator,
-                             params: dict, store: dict | None = None) -> np.ndarray:
-        """Inject T1DM-style hypoglycemic excursions into a CGM trace.
-
-        Each event is asymmetric: a fast linear descent (~30–60 min) from
-        the local baseline down to a sampled nadir in ``nadir_range_mgdl``,
-        followed by an exponential recovery toward baseline with time
-        constant ``recovery_tau_min``. Number of events is Poisson with
-        rate ``frequency_per_day`` over the trace duration.
-
-        Defaults reflect Shanghai T1DM neighbor-band observations: nadir
-        50–70 mg/dL, ~1.5 events/day, slow (post-bolus / nocturnal)
-        recovery. Events preferentially placed in nocturnal (02:00–05:00)
-        and early-postprandial (13:00–16:00) windows.
-
-        Params:
-          nadir_range_mgdl:       [low, high] glucose at the trough (default [50, 70])
-          frequency_per_day:      Poisson rate of events per 24h (default 1.5)
-          drop_duration_range_min: [min, max] descent time (default [30, 60])
-          recovery_tau_min:       exponential recovery time constant (default 60)
-          floor_mgdl:             clamp the trace at this minimum (default 35)
-          baseline_min_mgdl:      do not trigger an event if current baseline
-                                  is already below this (default 90, avoids
-                                  double-stacking onto an existing low)
-          preferred_hours:        list of (start_h, end_h) windows to bias
-                                  event placement (default nocturnal +
-                                  post-meal); ``None`` for uniform.
-        """
-        nadir_lo, nadir_hi = params.get("nadir_range_mgdl", [50.0, 70.0])
-        freq_per_day = float(params.get("frequency_per_day", 1.5))
-        drop_lo, drop_hi = params.get("drop_duration_range_min", [30.0, 60.0])
-        tau_min = float(params.get("recovery_tau_min", 60.0))
-        floor_mgdl = float(params.get("floor_mgdl", 35.0))
-        baseline_min = float(params.get("baseline_min_mgdl", 90.0))
-        preferred_hours = params.get(
-            "preferred_hours",
-            [(2, 5), (13, 16), (22, 24)],
-        )
-
-        n = len(arr)
-        if n == 0 or not (fs and fs > 0):
-            return arr.copy()
-
-        result = arr.astype(float, copy=True)
-        duration_s = n / fs
-        duration_d = duration_s / 86400.0
-        if duration_d <= 0:
-            return result
-
-        n_events = int(rng.poisson(freq_per_day * duration_d))
-        if n_events == 0:
-            return result
-
-        hours = _get_time_hours(store, n) if store else (
-            np.arange(n) / (fs * 3600.0)
-        )
-
-        # Build a per-sample weight: 1.0 inside any preferred window, else 0.2.
-        if preferred_hours:
-            in_window = np.zeros(n, dtype=bool)
-            hod = hours % 24.0
-            for lo, hi in preferred_hours:
-                if lo <= hi:
-                    in_window |= (hod >= lo) & (hod < hi)
-                else:  # wraparound
-                    in_window |= (hod >= lo) | (hod < hi)
-            weights = np.where(in_window, 1.0, 0.2)
-        else:
-            weights = np.ones(n, dtype=float)
-        # Don't pick centers near the array edges (need room for descent + recovery)
-        margin = int(max(1, (drop_hi + 5 * tau_min) * 60.0 * fs))
-        if margin * 2 < n:
-            weights[:margin] = 0
-            weights[-margin:] = 0
-        weight_sum = weights.sum()
-        if weight_sum <= 0:
-            return result
-        weights /= weight_sum
-
-        for _ in range(n_events):
-            center = int(rng.choice(n, p=weights))
-            # Use a 30-min local median as the trend baseline so a noisy spike
-            # at `center` doesn't blow up the event amplitude.
-            half = max(1, int(15.0 * 60.0 * fs))
-            window = result[max(0, center - half): min(n, center + half + 1)]
-            window_finite = window[np.isfinite(window)]
-            if window_finite.size == 0:
-                continue
-            baseline = float(np.median(window_finite))
-            if baseline < baseline_min:
-                continue
-            nadir = float(rng.uniform(nadir_lo, nadir_hi))
-            if nadir >= baseline:
-                continue
-            delta_max = nadir - baseline  # negative
-
-            drop_min = float(rng.uniform(drop_lo, drop_hi))
-            drop_samples = max(1, int(drop_min * 60.0 * fs))
-            recovery_samples = max(drop_samples, int(5.0 * tau_min * 60.0 * fs))
-
-            # Additive descent: ramp delta from 0 → delta_max over drop_samples
-            # ending at `center`. Adding (rather than replacing) preserves any
-            # AR(2) sensor noise / drift content that was already in the trace.
-            d_start = max(0, center - drop_samples)
-            descent_len = max(1, center - d_start)
-            for i in range(d_start, center + 1):
-                if not np.isfinite(result[i]):
-                    continue
-                frac = (i - d_start) / descent_len
-                result[i] += delta_max * frac
-
-            # Additive exponential recovery: delta = delta_max * exp(-step/tau).
-            r_end = min(n, center + recovery_samples)
-            tau_samples = max(1.0, tau_min * 60.0 * fs)
-            for i in range(center + 1, r_end):
-                if not np.isfinite(result[i]):
-                    continue
-                step = i - center
-                result[i] += delta_max * np.exp(-step / tau_samples)
-
-        # Clamp to physiological floor (only after additive deltas applied)
-        finite = np.isfinite(result)
-        result[finite] = np.maximum(result[finite], floor_mgdl)
-        return result
 
     @staticmethod
     def _add_baseline_drift(arr: np.ndarray, fs: float, rng: np.random.Generator,
@@ -1374,118 +1365,6 @@ class ModifySignalDynamicsTool(Tool):
         finite = np.isfinite(result)
         result[finite] = result[finite] + drift[finite]
         result[finite] = np.clip(result[finite], floor_mgdl, ceiling_mgdl)
-        return result
-
-    @staticmethod
-    def _add_exercise_excursions(arr: np.ndarray, fs: float, rng: np.random.Generator,
-                                  params: dict, store: dict | None = None) -> np.ndarray:
-        """Inject exercise-induced glucose drops (slower than hypos, optional rebound).
-
-        Distinct from :meth:`_add_hypo_excursions`: exercise causes a
-        gradual 30-60 mg/dL drop over 60-120 min that often does NOT
-        reach hypoglycemic range, optionally followed by a delayed
-        post-exercise rebound 4-6h later (insulin resistance from
-        glycogen replenishment).
-
-        Params:
-          magnitude_range_mgdl:    [low, high] drop amount from baseline (default [30, 60])
-          frequency_per_day:       Poisson rate of exercise events (default 0.5)
-          duration_range_min:      [low, high] event duration (default [60, 180])
-          rebound_chance:          probability of post-exercise rebound (default 0.3)
-          rebound_magnitude_mgdl:  magnitude of rebound rise (default 25)
-          rebound_delay_range_min: [low, high] delay before rebound peak (default [180, 360])
-          preferred_hours:         (start, end) windows for exercise (default morning + evening)
-          floor_mgdl:              clamp at this minimum (default 60 — exercise rarely causes hypo)
-        """
-        mag_lo, mag_hi = params.get("magnitude_range_mgdl", [30.0, 60.0])
-        freq_per_day = float(params.get("frequency_per_day", 0.5))
-        dur_lo, dur_hi = params.get("duration_range_min", [60.0, 180.0])
-        rebound_chance = float(params.get("rebound_chance", 0.3))
-        rebound_mag = float(params.get("rebound_magnitude_mgdl", 25.0))
-        rebound_lo, rebound_hi = params.get("rebound_delay_range_min", [180.0, 360.0])
-        preferred_hours = params.get(
-            "preferred_hours",
-            [(6, 9), (16, 20)],
-        )
-        floor_mgdl = float(params.get("floor_mgdl", 60.0))
-
-        n = len(arr)
-        if n == 0 or not (fs and fs > 0):
-            return arr.copy()
-        result = arr.astype(float, copy=True)
-        duration_d = (n / fs) / 86400.0
-        if duration_d <= 0:
-            return result
-
-        n_events = int(rng.poisson(freq_per_day * duration_d))
-        if n_events == 0:
-            return result
-
-        hours = _get_time_hours(store, n) if store else (
-            np.arange(n) / (fs * 3600.0)
-        )
-
-        if preferred_hours:
-            in_window = np.zeros(n, dtype=bool)
-            hod = hours % 24.0
-            for lo, hi in preferred_hours:
-                if lo <= hi:
-                    in_window |= (hod >= lo) & (hod < hi)
-                else:
-                    in_window |= (hod >= lo) | (hod < hi)
-            weights = np.where(in_window, 1.0, 0.15)
-        else:
-            weights = np.ones(n, dtype=float)
-        margin = int(max(1, dur_hi * 60.0 * fs))
-        if margin * 2 < n:
-            weights[:margin] = 0
-            weights[-margin:] = 0
-        weight_sum = weights.sum()
-        if weight_sum <= 0:
-            return result
-        weights /= weight_sum
-
-        for _ in range(n_events):
-            start_idx = int(rng.choice(n, p=weights))
-            half = max(1, int(15.0 * 60.0 * fs))
-            window = result[max(0, start_idx - half): min(n, start_idx + half + 1)]
-            window_finite = window[np.isfinite(window)]
-            if window_finite.size == 0:
-                continue
-            baseline = float(np.median(window_finite))
-            magnitude = float(rng.uniform(mag_lo, mag_hi))
-            duration_min = float(rng.uniform(dur_lo, dur_hi))
-            duration_samples = max(2, int(duration_min * 60.0 * fs))
-
-            # Symmetric-ish curve: gradual descent over ~half duration, gradual return.
-            # Half-cosine kernel produces smooth physiological shape.
-            for j in range(duration_samples):
-                i = start_idx + j
-                if i >= n or not np.isfinite(result[i]):
-                    continue
-                # 1 - cos(πt/T) gives 0 at endpoints, 2 at midpoint → normalize to [0, 1]
-                phase = j / duration_samples
-                kernel = 0.5 * (1.0 - np.cos(2.0 * np.pi * phase))  # peaks at midpoint
-                # Use only the descent half (phase < 0.5) to descent, recovery on phase > 0.5
-                # Actually 1-cos(2πt/T) gives a full cycle, peaking at t=T/2 — we want a dip
-                # so subtract magnitude * kernel from baseline.
-                result[i] -= magnitude * kernel
-
-            # Optional delayed post-exercise rebound (Somogyi-like).
-            if rng.uniform(0, 1) < rebound_chance:
-                rebound_delay = int(rng.uniform(rebound_lo, rebound_hi) * 60.0 * fs)
-                rebound_center = start_idx + (duration_samples // 2) + rebound_delay
-                rebound_duration = duration_samples  # similar duration to exercise event
-                for j in range(rebound_duration):
-                    i = rebound_center + j - rebound_duration // 2
-                    if i < 0 or i >= n or not np.isfinite(result[i]):
-                        continue
-                    phase = (j) / rebound_duration
-                    kernel = 0.5 * (1.0 - np.cos(2.0 * np.pi * phase))
-                    result[i] += rebound_mag * kernel
-
-        finite = np.isfinite(result)
-        result[finite] = np.maximum(result[finite], floor_mgdl)
         return result
 
     @staticmethod
@@ -1554,131 +1433,6 @@ class ModifySignalDynamicsTool(Tool):
         finite = np.isfinite(result)
         result[finite] = np.minimum(result[finite], ceiling_mgdl)
         return result
-
-    @staticmethod
-    def _add_hyper_excursions(arr: np.ndarray, fs: float, rng: np.random.Generator,
-                              params: dict, store: dict | None = None) -> np.ndarray:
-        """Inject T1DM-style postprandial hyperglycemic excursions into a CGM trace.
-
-        Mirror of :meth:`_add_hypo_excursions`: each event is asymmetric
-        (fast rise, slow decay) representing a meal-driven peak. Defaults
-        place events around typical Chinese mealtimes (07:00–09:00,
-        11:00–13:00, 17:00–20:00) with peak in 200–300 mg/dL — matching
-        the Shanghai T1DM neighbor-band exemplars.
-
-        Params:
-          peak_range_mgdl:        [low, high] glucose at the apex (default [200, 300])
-          frequency_per_day:      Poisson rate of events per 24h (default 3.0, ~one per meal)
-          rise_duration_range_min: [min, max] ascent time (default [45, 90])
-          decay_tau_min:          exponential decay time constant (default 90)
-          ceiling_mgdl:           clamp the trace at this maximum (default ∞ — no upper clamp)
-          baseline_max_mgdl:      do not trigger if current baseline already above this
-                                  (default 220, avoids stacking onto an existing peak)
-          preferred_hours:        list of (start_h, end_h) windows (default mealtimes)
-        """
-        peak_lo, peak_hi = params.get("peak_range_mgdl", [200.0, 300.0])
-        freq_per_day = float(params.get("frequency_per_day", 3.0))
-        rise_lo, rise_hi = params.get("rise_duration_range_min", [45.0, 90.0])
-        tau_min = float(params.get("decay_tau_min", 90.0))
-        ceiling_mgdl = float(params.get("ceiling_mgdl", float("inf")))
-        baseline_max = float(params.get("baseline_max_mgdl", 220.0))
-        preferred_hours = params.get(
-            "preferred_hours",
-            [(7, 9), (11, 13), (17, 20)],
-        )
-
-        n = len(arr)
-        if n == 0 or not (fs and fs > 0):
-            return arr.copy()
-
-        result = arr.astype(float, copy=True)
-        duration_d = (n / fs) / 86400.0
-        if duration_d <= 0:
-            return result
-
-        n_events = int(rng.poisson(freq_per_day * duration_d))
-        if n_events == 0:
-            return result
-
-        hours = _get_time_hours(store, n) if store else (
-            np.arange(n) / (fs * 3600.0)
-        )
-
-        if preferred_hours:
-            in_window = np.zeros(n, dtype=bool)
-            hod = hours % 24.0
-            for lo, hi in preferred_hours:
-                if lo <= hi:
-                    in_window |= (hod >= lo) & (hod < hi)
-                else:
-                    in_window |= (hod >= lo) | (hod < hi)
-            weights = np.where(in_window, 1.0, 0.2)
-        else:
-            weights = np.ones(n, dtype=float)
-        margin = int(max(1, (rise_hi + 5 * tau_min) * 60.0 * fs))
-        if margin * 2 < n:
-            weights[:margin] = 0
-            weights[-margin:] = 0
-        weight_sum = weights.sum()
-        if weight_sum <= 0:
-            return result
-        weights /= weight_sum
-
-        for _ in range(n_events):
-            apex = int(rng.choice(n, p=weights))
-            half = max(1, int(15.0 * 60.0 * fs))
-            window = result[max(0, apex - half): min(n, apex + half + 1)]
-            window_finite = window[np.isfinite(window)]
-            if window_finite.size == 0:
-                continue
-            baseline = float(np.median(window_finite))
-            if baseline > baseline_max:
-                continue
-            peak = float(rng.uniform(peak_lo, peak_hi))
-            if peak <= baseline:
-                continue
-            delta_max = peak - baseline  # positive
-
-            rise_min = float(rng.uniform(rise_lo, rise_hi))
-            rise_samples = max(1, int(rise_min * 60.0 * fs))
-            decay_samples = max(rise_samples, int(5.0 * tau_min * 60.0 * fs))
-
-            # Additive ascent (preserves any AR(2) noise content underneath).
-            r_start = max(0, apex - rise_samples)
-            ascent_len = max(1, apex - r_start)
-            for i in range(r_start, apex + 1):
-                if not np.isfinite(result[i]):
-                    continue
-                frac = (i - r_start) / ascent_len
-                result[i] += delta_max * frac
-
-            # Additive exponential decay back toward 0.
-            d_end = min(n, apex + decay_samples)
-            tau_samples = max(1.0, tau_min * 60.0 * fs)
-            for i in range(apex + 1, d_end):
-                if not np.isfinite(result[i]):
-                    continue
-                step = i - apex
-                result[i] += delta_max * np.exp(-step / tau_samples)
-
-        finite = np.isfinite(result)
-        result[finite] = np.minimum(result[finite], ceiling_mgdl)
-        return result
-
-    @staticmethod
-    def _add_ultradian(arr: np.ndarray, fs: float, rng: np.random.Generator, params: dict, store: dict | None = None) -> np.ndarray:
-        """Sub-circadian rhythms (1-2 hour stochastic oscillations)."""
-        amplitude = params.get("amplitude", arr.std() * 0.3)
-        period_hours = params.get("period_hours", rng.uniform(1.0, 2.0))
-
-        n = len(arr)
-        t = _get_time_hours(store, n) if store else (np.arange(n) / (fs * 3600) if fs > 0 else np.arange(n) / 12.0)
-
-        # Stochastic oscillation (not precisely periodic)
-        phase_drift = np.cumsum(rng.normal(0, 0.01, n))
-        oscillation = amplitude * np.sin(2 * np.pi * t / period_hours + phase_drift)
-
-        return arr + oscillation
 
     @staticmethod
     def _add_rsa(arr: np.ndarray, fs: float, rng: np.random.Generator, params: dict, store: dict | None = None) -> np.ndarray:

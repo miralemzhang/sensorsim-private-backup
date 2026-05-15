@@ -150,7 +150,7 @@ Flag a deficiency **only when measured falls outside the neighbor band** (or poo
 
 ## I. Sensor-level priors (FreeStyle Libre H, pooled n=112)
 
-Sensor noise / calibration drift / dropout are **device properties**, not disease properties — so the comparator pools T1DM + T2DM Shanghai subjects (n=112). Each prior corresponds to **exactly one** modifier tool. Treat each as an independent realism check.
+Sensor noise and calibration drift are **device properties**, not disease properties — so the comparator pools T1DM + T2DM Shanghai subjects (n=112). Each prior corresponds to **exactly one** modifier tool. Treat each as an independent realism check. **Dropout is intentionally NOT modeled**: the legacy `add_signal_dropout` tool was removed because injecting NaNs into the trace propagated through downstream sensor-noise/calibration transforms and degraded the simulated signal more than it added realism for ML training data. Real-CGM missingness statistics are reported for informational visibility only — do not flag low/zero missing-data as a deficiency.
 
 | Prior | Maps to tool | Empirical median (Libre H) | Replaces literature value |
 |---|---|---|---|

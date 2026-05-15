@@ -31,12 +31,27 @@ For each listed signal:
      or unchanged.
 
 Final verdict (exactly one):
-  GOOD          — ≥80% of flagged deficiencies resolved, no new severe issues.
-  IMPROVE_MORE  — progress made but ≥1 moderate/severe deficiency remains.
-  FAIL          — physiologically impossible result or signal destroyed.
+  GOOD          — ≥80% of flagged deficiencies resolved by post-processor
+                  tools, no new severe issues, AND any remaining out-of-band
+                  metrics are engine-side issues (mean glucose, GMI, TIR
+                  driven by simulator scenario parameters) that no available
+                  modifier tool can address.
+  IMPROVE_MORE  — progress made but ≥1 moderate/severe deficiency remains
+                  AND a post-processor tool exists that could plausibly
+                  address it (i.e., the modifier just didn't pick the right
+                  tool or parameters this round).
+  FAIL          — physiologically impossible result (NaN, infinite, sustained
+                  values outside [35, 600] mg/dL for CGM, etc.) or signal
+                  destroyed by modifications. Mismatched scenario semantics
+                  (e.g., "HbA1c 7% narrative + GMI 10% trace") is NOT a FAIL
+                  — that's an engine-side / scenario-side mismatch the
+                  post-processor cannot fix. Return GOOD with the mismatch
+                  documented in remaining_concerns.
 
 Populate remaining_concerns with specific evidence strings for anything not
-resolved. If modifications were good, return GOOD. Do not invent concerns.
+resolved. If modifications were good, return GOOD even if some cohort-band
+deviations remain — those are real engine-output characteristics, not
+post-processor failures. Do not invent concerns.
 """
 
 

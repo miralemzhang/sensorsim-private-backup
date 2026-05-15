@@ -23,16 +23,58 @@ The user prompt names the single target deficiency — its id, signal,
 severity, category, evidence, and a recommended modification. Follow these
 steps:
 
-1. Choose the appropriate modifier tool (add_sensor_noise, add_signal_drift,
-   add_motion_artifact, or modify_signal_dynamics). Prefer the recommendation
-   unless you have a strong reason to deviate (document it in the summary).
-2. Call the tool ONCE — exactly one tool invocation per dispatch. Pass ALL
-   relevant params on that single call (sigma_w + alpha1 + alpha2 +
-   quantization → one add_sensor_noise call; gain_a + offset_b →
-   one add_signal_drift call; clamp + add_hrv + circadian →
-   one modify_signal_dynamics call). The tools accept multiple params per
-   call; do not split related params across calls.
+1. Map ``recommended_modification`` (a SUB-TYPE name) to the correct
+   top-level tool + dispatch kwarg using the table below:
+
+   ┌────────────────────────────────┬──────────────────────────────────┬────────────────────┐
+   │ sub-type name                  │ top-level tool                   │ dispatch kwarg     │
+   ├────────────────────────────────┼──────────────────────────────────┼────────────────────┤
+   │ gaussian, pink, quantization,  │ add_sensor_noise                 │ noise_type=<name>  │
+   │ powerline_50hz, powerline_60hz,│                                  │                    │
+   │ ar_cgm, ar_emg, composite      │                                  │                    │
+   ├────────────────────────────────┼──────────────────────────────────┼────────────────────┤
+   │ baseline_wander,               │ add_signal_drift                 │ drift_type=<name>  │
+   │ calibration_drift_cgm,         │                                  │                    │
+   │ sensitivity_drift, sensor_lag, │                                  │                    │
+   │ warmup_transient, gain_offset, │                                  │                    │
+   │ highpass_filter                │                                  │                    │
+   ├────────────────────────────────┼──────────────────────────────────┼────────────────────┤
+   │ electrode_shift,               │ add_motion_artifact              │ artifact_type=<n>  │
+   │ movement_burst,                │                                  │                    │
+   │ respiration_modulation,        │                                  │                    │
+   │ muscle_artifact,               │                                  │                    │
+   │ contact_impedance,             │                                  │                    │
+   │ compression_low_cgm            │                                  │                    │
+   ├────────────────────────────────┼──────────────────────────────────┼────────────────────┤
+   │ add_hrv, add_brv, add_bpv,     │ modify_signal_dynamics           │ modification=<n>   │
+   │ add_baroreflex_coupling,       │                                  │                    │
+   │ adjust_response_time,          │                                  │                    │
+   │ add_circadian, add_ultradian,  │                                  │                    │
+   │ add_dawn_phenomenon,           │                                  │                    │
+   │ add_baseline_drift,            │                                  │                    │
+   │ add_rsa, add_fatigue_emg,      │                                  │                    │
+   │ rescale_t_wave                 │                                  │                    │
+   └────────────────────────────────┴──────────────────────────────────┴────────────────────┘
+
+   Example: recommended_modification="add_circadian" → call
+   ``modify_signal_dynamics(signal_name=..., modification="add_circadian",
+   parameters={...})``. The ``modification`` / ``noise_type`` /
+   ``drift_type`` / ``artifact_type`` kwarg is REQUIRED — without it the
+   tool errors silently and the trace is not modified.
+
+   If recommended_modification doesn't match any sub-type above, it may
+   already be a top-level tool name (e.g. "add_sensor_noise"); in that
+   case you must still choose a sub-type yourself based on the evidence
+   and pass it as the appropriate kwarg.
+
+2. Call the tool ONCE — exactly one tool invocation per dispatch. Pass
+   ALL relevant params on that single call (sigma_w + alpha1 + alpha2 →
+   one add_sensor_noise call; gain + offset → one add_signal_drift
+   call). The tools accept multiple params per call; do not split
+   related params across calls.
+
 3. Optionally call inspect_signal to verify the change is in the right direction.
+
 4. Call commit_modification with a ModificationRecord payload whose
    target_deficiency_id exactly equals the Deficiency ID you were given.
 
