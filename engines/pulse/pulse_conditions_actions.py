@@ -265,18 +265,28 @@ class ImpairedAlveolarExchange(BaseCondition):
     Impaired alveolar gas exchange.
 
     Args:
-        severity: Overall severity (0.0-1.0)
-        impaired_fraction: Fraction of alveoli impaired (0.0-1.0)
+        severity: Overall severity (0.0-1.0). Routed to ``impaired_fraction``
+            inside ``to_pulse`` to avoid a Pulse SDK serializer bug — see note.
+        impaired_fraction: Fraction of alveoli impaired (0.0-1.0). Takes
+            precedence over ``severity`` when both are provided.
     """
     severity: Optional[float] = 0.5
     impaired_fraction: Optional[float] = None
 
     def to_pulse(self, condition_manager):
         iae = condition_manager.get_impaired_alveolar_exchange()
-        if self.severity is not None:
-            iae.get_severity().set_value(self.severity)
-        if self.impaired_fraction is not None:
-            iae.get_impaired_fraction().set_value(self.impaired_fraction)
+        # Pulse SDK bug: pulse/cdm/io/patient_conditions.py:118 calls
+        # serialize_scalar_area_to_bind(get_severity(), dst.Severity), but
+        # Severity is Scalar0To1 (not ScalarArea), causing
+        # ``AttributeError: ScalarArea`` at engine init. SEImpairedAlveolarExchange
+        # treats severity / impaired_fraction interchangeably (is_valid() = OR
+        # of all three fields), so route severity → impaired_fraction whenever
+        # impaired_fraction is unset.
+        fraction = self.impaired_fraction
+        if fraction is None and self.severity is not None:
+            fraction = self.severity
+        if fraction is not None:
+            iae.get_impaired_fraction().set_value(fraction)
         if self.comment:
             iae.set_comment(self.comment)
 
@@ -664,6 +674,7 @@ class SubstanceBolus(BaseAction):
     def to_pulse(self):
         from pulse.cdm.patient_actions import SESubstanceBolus, eSubstance_Administration
         from pulse.cdm.scalars import VolumeUnit, MassPerVolumeUnit
+        _check_substance_installed(self.substance)
         action = SESubstanceBolus()
         action.set_substance(self.substance)
         action.get_dose().set_value(self.dose_mL, VolumeUnit.mL)
@@ -713,6 +724,7 @@ class SubstanceInfusion(BaseAction):
     def to_pulse(self):
         from pulse.cdm.patient_actions import SESubstanceInfusion
         from pulse.cdm.scalars import VolumePerTimeUnit, MassPerVolumeUnit
+        _check_substance_installed(self.substance)
         action = SESubstanceInfusion()
         action.set_substance(self.substance)
         action.get_concentration().set_value(self.concentration_mg_per_mL, MassPerVolumeUnit.mg_Per_mL)
@@ -739,6 +751,7 @@ class SubstanceCompoundInfusion(BaseAction):
     def to_pulse(self):
         from pulse.cdm.patient_actions import SESubstanceCompoundInfusion
         from pulse.cdm.scalars import VolumeUnit, VolumePerTimeUnit
+        _check_compound_installed(self.compound)
         action = SESubstanceCompoundInfusion()
         action.set_compound(self.compound)
         action.get_bag_volume().set_value(self.bag_volume_mL, VolumeUnit.mL)
@@ -840,34 +853,71 @@ def process_action(engine, action: BaseAction):
 
 
 # ============================================================================
-# Available substances list
+# Available substances list — MUST match install/bin/substances/ on disk.
+# Pulse C++ SIGSEGVs (after printing "Unknown substance X") when given a name
+# that isn't installed; do not add unverified entries.
 # ============================================================================
 
 AVAILABLE_SUBSTANCES = [
+    "Albuterol",
     "Epinephrine",
-    "Norepinephrine",
-    "Morphine",
     "Fentanyl",
+    "Furosemide",
     "Ketamine",
     "Midazolam",
+    "Morphine",
+    "Naloxone",
+    "Norepinephrine",
+    "Phenylephrine",
+    "Pralidoxime",
+    "Prednisone",
     "Propofol",
     "Rocuronium",
     "Succinylcholine",
-    "Albuterol",
-    "Furosemide",
-    "Vasopressin",
-    "Pralidoxime",
-    "TranexamicAcid",
-    "Naloxone",
-    "Atropine",
-    "Dopamine",
-    "Dobutamine",
 ]
 
+# install/bin/substances/compounds/ on disk: Blood, PackedRBC, Saline, Sweat.
+# Sweat is not a clinical infusion compound; PackedRBC is a transfusion product.
+# Keep only the two infusion-relevant ones.
 AVAILABLE_COMPOUNDS = [
-    "Saline",
     "Blood",
-    "RingersLactate",
-    "Antibiotic",
-    "PlasmaExpander",
+    "Saline",
 ]
+
+
+def _check_substance_installed(name: str) -> None:
+    """Raise ValueError if ``name`` isn't an installed Pulse substance.
+
+    Pulse C++ segfaults when given an unknown substance/compound (after
+    printing "Unknown substance X"), so we must reject in Python before
+    crossing the boundary. Cheap path-existence check; fail-open if the
+    install dir is unexpectedly absent (rare, environment-specific).
+    """
+    if name in AVAILABLE_SUBSTANCES:
+        return
+    sub_dir = os.path.join(PULSE_INSTALL_BIN, "substances")
+    if not os.path.isdir(sub_dir):
+        return
+    path = os.path.join(sub_dir, f"{name}.json")
+    if not os.path.isfile(path):
+        raise ValueError(
+            f"Unknown Pulse substance {name!r}: not in AVAILABLE_SUBSTANCES "
+            f"and {path} does not exist. Pulse C++ would segfault on this; "
+            f"available: {sorted(AVAILABLE_SUBSTANCES)}"
+        )
+
+
+def _check_compound_installed(name: str) -> None:
+    """Raise ValueError if ``name`` isn't an installed Pulse compound."""
+    if name in AVAILABLE_COMPOUNDS:
+        return
+    comp_dir = os.path.join(PULSE_INSTALL_BIN, "substances", "compounds")
+    if not os.path.isdir(comp_dir):
+        return
+    path = os.path.join(comp_dir, f"{name}.json")
+    if not os.path.isfile(path):
+        raise ValueError(
+            f"Unknown Pulse compound {name!r}: not in AVAILABLE_COMPOUNDS "
+            f"and {path} does not exist. Pulse C++ would segfault on this; "
+            f"available: {sorted(AVAILABLE_COMPOUNDS)}"
+        )

@@ -9,6 +9,11 @@ directory unless ``output_dir`` is supplied as an override.
 Concurrency is capped at ``batch.execute_concurrency``. Failures follow
 ``on_execute_failure`` from config: ``continue`` (default) marks the
 candidate ``status=execute_failed`` and moves on, ``abort`` raises.
+
+Engines whose native code is not thread-safe (``requires_subprocess_isolation``
+True — e.g. Pulse with its shared PyPulse C++ state) are routed through a
+ProcessPoolExecutor with ``max_tasks_per_child=1`` so a segfault in one
+candidate cannot poison sibling candidates or the parent process.
 """
 
 from __future__ import annotations
@@ -16,8 +21,10 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import multiprocessing as mp
 import os
 import traceback
+from concurrent.futures import ProcessPoolExecutor
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -33,6 +40,55 @@ class ExecuteAborted(RuntimeError):
     """Raised when ``on_execute_failure == 'abort'`` and an engine call fails."""
 
 
+def _resolve_subprocess_runner(engine_name: str):
+    """Return the picklable top-level callable for subprocess execution,
+    or None if the engine doesn't need (or doesn't support) isolation."""
+    if engine_name == "pulse":
+        from engines.pulse.runner import run_pulse_in_subprocess
+        return run_pulse_in_subprocess
+    return None
+
+
+# Module-level so it's importable for tests and unambiguous in tracebacks.
+_SPAWN_CTX = mp.get_context("spawn")
+
+# Thread caps for spawned children. With ``execute_concurrency`` ≫ 1 and
+# default BLAS thread-pool sizes (~64 per process), 16 subprocesses ×
+# 64 threads ≈ 1024 pthreads, which hits per-user OS limits on shared
+# clusters and breaks every numpy import inside the children. Pulse's
+# C++ simulator is single-threaded and doesn't need any BLAS
+# parallelism, so we cap these for the children. Setting via
+# ``os.environ.setdefault`` only affects spawn-context children
+# (already-imported numpy in the parent keeps its current pool size)
+# and leaves explicit user overrides alone.
+_CHILD_THREAD_CAPS = {
+    "OPENBLAS_NUM_THREADS": "1",
+    "OMP_NUM_THREADS": "1",
+    "MKL_NUM_THREADS": "1",
+    "NUMEXPR_NUM_THREADS": "1",
+    "VECLIB_MAXIMUM_THREADS": "1",
+}
+for _key, _val in _CHILD_THREAD_CAPS.items():
+    os.environ.setdefault(_key, _val)
+
+
+def _run_isolated_sync(runner, params, output_dir, output_format, extra_metadata):
+    """Run ``runner`` in a brand-new single-worker subprocess pool.
+
+    The pool is created and torn down per call. A worker SIGSEGV
+    therefore corrupts only this pool — the parent's other in-flight
+    candidates each own a separate pool and are unaffected.
+
+    Spawned with ``mp_context=spawn`` so the child gets a fresh
+    interpreter and re-imports PyPulse cleanly. Forking after the
+    parent has touched the C++ engine module could copy a half-baked
+    state into the child.
+    """
+    with ProcessPoolExecutor(max_workers=1, mp_context=_SPAWN_CTX) as pool:
+        future = pool.submit(runner, params, output_dir, output_format, extra_metadata)
+        return future.result()
+
+
 async def run_execute_persist(
     deps: AgentDeps,
     bb: BatchBlackboard,
@@ -42,7 +98,6 @@ async def run_execute_persist(
 ) -> None:
     from engines import EngineRegistry
 
-    semaphore = asyncio.Semaphore(max(1, deps.settings.batch.execute_concurrency))
     raw_signal_dir = (
         Path(output_dir) if output_dir
         else deps.settings.raw_signal_dir(bb.engine_name)
@@ -52,18 +107,75 @@ async def run_execute_persist(
 
     survivors = [c for c in bb.candidates if c.status == "finalized"]
 
+    # Decide thread vs subprocess routing based on the engine's
+    # thread-safety declaration. Engines that don't need isolation stay
+    # on cheap in-process threads (asyncio.to_thread).
+    requires_isolation = False
+    subprocess_runner = None
+    try:
+        engine_cls = EngineRegistry._engines.get(bb.engine_name)
+        if engine_cls is not None:
+            requires_isolation = bool(
+                getattr(engine_cls, "requires_subprocess_isolation", False)
+            )
+            if requires_isolation:
+                subprocess_runner = _resolve_subprocess_runner(bb.engine_name)
+                if subprocess_runner is None:
+                    logger.warning(
+                        "execute: engine %s declares requires_subprocess_isolation "
+                        "but no subprocess runner is registered; falling back to threads.",
+                        bb.engine_name,
+                    )
+                    requires_isolation = False
+    except Exception as exc:  # pragma: no cover - defensive
+        logger.warning("execute: could not resolve engine class for %s: %s",
+                       bb.engine_name, exc)
+
+    concurrency = max(1, deps.settings.batch.execute_concurrency)
+    if requires_isolation and survivors:
+        logger.info(
+            "execute: routing %s through per-task subprocess pools "
+            "(concurrency=%d) for SIGSEGV isolation",
+            bb.engine_name, concurrency,
+        )
+
+    semaphore = asyncio.Semaphore(concurrency)
+
     async def _run_one(cand: Candidate) -> None:
         async with semaphore:
             params = cand.final_params or cand.sampled_params
+            extra = {"narrative": cand.narrative} if cand.narrative else None
             try:
-                result = await asyncio.to_thread(
-                    EngineRegistry.run,
-                    bb.engine_name,
-                    params,
-                    output_dir=out_dir_str,
-                    output_format=output_format,
-                    extra_metadata={"narrative": cand.narrative} if cand.narrative else None,
-                )
+                if requires_isolation and subprocess_runner is not None:
+                    # Each candidate gets its OWN one-shot
+                    # ProcessPoolExecutor (max_workers=1). A long-lived
+                    # shared pool would mark itself BrokenProcessPool the
+                    # moment any worker SIGSEGVs, poisoning sibling tasks
+                    # even with max_tasks_per_child=1. Per-task pools
+                    # cap blast radius at exactly one candidate.
+                    summary_dict = await asyncio.to_thread(
+                        _run_isolated_sync,
+                        subprocess_runner,
+                        params,
+                        out_dir_str,
+                        output_format,
+                        extra,
+                    )
+                    cand.output_path = summary_dict.get("output_path")
+                    cand.signal_summary = summary_dict.get("signal_summary") or {}
+                else:
+                    result = await asyncio.to_thread(
+                        EngineRegistry.run,
+                        bb.engine_name,
+                        params,
+                        output_dir=out_dir_str,
+                        output_format=output_format,
+                        extra_metadata=extra,
+                    )
+                    # BaseEngine.run() now sets result.output_path to the exact file
+                    # it wrote — no more racy glob+mtime heuristic.
+                    cand.output_path = result.output_path
+                    cand.signal_summary = _signal_summary(result)
             except Exception as exc:
                 tb = traceback.format_exc()
                 logger.error("execute: engine %s failed: %s\n%s", bb.engine_name, exc, tb)
@@ -73,10 +185,6 @@ async def run_execute_persist(
                     raise ExecuteAborted(str(exc)) from exc
                 return
 
-            # BaseEngine.run() now sets result.output_path to the exact file
-            # it wrote — no more racy glob+mtime heuristic.
-            cand.output_path = result.output_path
-            cand.signal_summary = _signal_summary(result)
             cand.status = "executed"
 
             # Persist the param record (params only + tiny metadata).
@@ -93,6 +201,7 @@ async def run_execute_persist(
         "attempted": len(survivors),
         "succeeded": sum(1 for c in bb.candidates if c.status == "executed"),
         "failed": sum(1 for c in bb.candidates if c.status == "execute_failed"),
+        "subprocess_isolation": requires_isolation,
     }
     bb.record_stage("stage8_execute_persist")
     bb.persist()

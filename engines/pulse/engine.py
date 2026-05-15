@@ -196,6 +196,13 @@ def _build_action(action_dict: dict):
 class PulseSimEngine(BaseEngine):
     """Pulse Physiology Engine wrapper for multi-channel vital signs simulation."""
 
+    # PyPulse C++ engine is not thread-safe (shared global state +
+    # os.chdir into install/bin). Concurrent in-process execution
+    # SIGSEGVs the interpreter. The batch executor routes us through
+    # ProcessPoolExecutor with max_tasks_per_child=1 so each candidate
+    # gets a fresh subprocess.
+    requires_subprocess_isolation: bool = True
+
     @property
     def name(self) -> str:
         return "pulse"

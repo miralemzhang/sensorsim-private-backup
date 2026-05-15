@@ -88,9 +88,9 @@
     },
     "height_cm": {
       "type": "float",
-      "description": "Patient height. Pulse's hard validation range is 137-214 cm (4.5-7.0 ft); values outside cause init failure.",
+      "description": "Patient height. Pulse's hard validation range is 4.5-7.0 ft (137.16-213.36 cm); use [140, 210] cm for safety margin to avoid edge-case rejection.",
       "default": 177,
-      "range": [137, 214],
+      "range": [140.0, 210.0],
       "unit": "cm",
       "group": "patient",
       "priority": "advanced",
@@ -145,7 +145,7 @@
     },
     "diastolic_pressure_mmhg": {
       "type": "float",
-      "description": "Baseline diastolic blood pressure. Pulse's hard healthy range is [60, 80] mmHg; hypotension/hypertension scenarios require explicit conditions rather than out-of-range baseline.",
+      "description": "Baseline diastolic blood pressure. Pulse's hard healthy range is [60, 80] mmHg; additionally Pulse rejects baselines where dbp/sbp >= 0.75 (pulse pressure too narrow). The pipeline jointly redraws dbp from systolic_pressure_mmhg at sample-time to keep the ratio under 0.74; out-of-band pairs are flagged invalid.",
       "default": 73.5,
       "range": [60, 80],
       "unit": "mmHg",
@@ -256,18 +256,18 @@
             "injury_type": {"type": "string", "options": ["Diffuse", "LeftFocal", "RightFocal"], "default": "Diffuse"}
           },
           "SubstanceBolus": {
-            "substance": {"type": "string", "options": ["Epinephrine", "Norepinephrine", "Morphine", "Fentanyl", "Ketamine", "Midazolam", "Propofol", "Rocuronium", "Succinylcholine", "Albuterol", "Furosemide", "Vasopressin", "Pralidoxime", "TranexamicAcid", "Naloxone", "Atropine", "Dopamine", "Dobutamine"], "default": "Epinephrine"},
+            "substance": {"type": "string", "options": ["Albuterol", "Epinephrine", "Fentanyl", "Furosemide", "Ketamine", "Midazolam", "Morphine", "Naloxone", "Norepinephrine", "Phenylephrine", "Pralidoxime", "Prednisone", "Propofol", "Rocuronium", "Succinylcholine"], "default": "Epinephrine"},
             "dose_mL": {"type": "float", "default": 1.0, "unit": "mL"},
             "concentration_mg_per_mL": {"type": "float", "default": 1.0, "unit": "mg/mL"},
             "admin_route": {"type": "string", "options": ["Intravenous", "Epidural", "Intraosseous", "Intraarterial", "Intracardiac", "Intracerebral", "Intracerebroventricular", "Intradermal", "Intramuscular", "Subcutaneous"], "default": "Intravenous"}
           },
           "SubstanceInfusion": {
-            "substance": {"type": "string", "description": "Drug name (see SubstanceBolus.substance for the supported list).", "default": "Saline"},
+            "substance": {"type": "string", "options": ["Albuterol", "Epinephrine", "Fentanyl", "Furosemide", "Ketamine", "Midazolam", "Morphine", "Naloxone", "Norepinephrine", "Phenylephrine", "Pralidoxime", "Prednisone", "Propofol", "Rocuronium", "Succinylcholine"], "default": "Epinephrine", "description": "Pulse-installed substance name; SDK SIGSEGVs on unknown names so other drugs are not allowed."},
             "concentration_mg_per_mL": {"type": "float", "default": 0.0, "unit": "mg/mL"},
             "rate_mL_per_min": {"type": "float", "default": 100.0, "unit": "mL/min"}
           },
           "SubstanceCompoundInfusion": {
-            "compound": {"type": "string", "options": ["Saline", "Blood", "RingersLactate", "Antibiotic", "PlasmaExpander"], "default": "Saline"},
+            "compound": {"type": "string", "options": ["Saline", "Blood"], "default": "Saline", "description": "Only Saline and Blood are installed as Pulse compounds; RingersLactate / Antibiotic / PlasmaExpander would SIGSEGV the C++ engine."},
             "bag_volume_mL": {"type": "float", "default": 500.0, "unit": "mL"},
             "rate_mL_per_min": {"type": "float", "default": 100.0, "unit": "mL/min"}
           },

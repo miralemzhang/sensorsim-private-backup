@@ -122,6 +122,14 @@ class SimulationResult:
 class BaseEngine(ABC):
     """Abstract base class for all simulation engines."""
 
+    # When True, the batch executor must run each candidate in its own
+    # subprocess (ProcessPoolExecutor) instead of asyncio.to_thread. Set
+    # this for engines whose native code is not thread-safe — e.g. shared
+    # C++ state, os.chdir on a global working dir, or non-reentrant
+    # library globals. Defaults False so pure-Python engines keep cheap
+    # in-process concurrency.
+    requires_subprocess_isolation: bool = False
+
     @property
     @abstractmethod
     def name(self) -> str:

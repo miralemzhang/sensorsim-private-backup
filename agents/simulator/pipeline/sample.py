@@ -57,6 +57,7 @@ def run_sample(deps: AgentDeps, bb: BatchBlackboard, *, seed: int | None = None)
         _apply_poses_durations_pool(sampled, poses_durations_pool, seed=seed)
     elif bb.engine_name == "pulse":
         _enforce_pulse_bmi_band(sampled, schema, rng=random.Random(seed))
+        _enforce_pulse_pressure_band(sampled, schema, rng=random.Random(seed))
     elif bb.engine_name == "wimusim" and placement_perturbation_pool:
         _apply_placement_perturbation_pool(
             sampled, placement_perturbation_pool, seed=seed
@@ -85,6 +86,11 @@ def run_sample(deps: AgentDeps, bb: BatchBlackboard, *, seed: int | None = None)
             if bmi_reason is not None:
                 status = "invalid"
                 prune_reason = bmi_reason
+            else:
+                pp_reason = _validate_pulse_pulse_pressure(params)
+                if pp_reason is not None:
+                    status = "invalid"
+                    prune_reason = pp_reason
         bb.candidates.append(
             Candidate(
                 index=i,
@@ -273,6 +279,63 @@ def _enforce_pulse_bmi_band(
         w_hi = min(w_hi_schema, BMI_HI * h_m2)
         if w_lo <= w_hi:
             params["weight_kg"] = rng.uniform(w_lo, w_hi)
+
+
+def _enforce_pulse_pressure_band(
+    candidates: list[dict],
+    schema,
+    *,
+    rng: random.Random,
+) -> None:
+    """For ``use_custom_patient=True`` candidates, redraw ``diastolic_pressure_mmhg``
+    conditional on ``systolic_pressure_mmhg`` so dbp/sbp stays under Pulse's
+    ``narrowestPulseFactor = 0.75`` (SetupPatient.cpp:519). Mirrors
+    ``_enforce_pulse_bmi_band``: independent uniform sampling of (sbp, dbp) over
+    their schema ranges leaves ~30% of pairs above the 0.75 ratio (e.g. sbp=90
+    + dbp=80 ⇒ 0.89). Joint construction makes the band hit by construction.
+
+    Uses 0.74 as the upper factor (one tick under 0.75) to leave a small margin
+    against floating-point edge cases at the Pulse C++ boundary.
+    """
+    PP_FACTOR = 0.74
+    d_spec = schema.parameters.get("diastolic_pressure_mmhg")
+    d_lo_schema, d_hi_schema = (
+        d_spec.range if d_spec and d_spec.range else (60.0, 80.0)
+    )
+    for params in candidates:
+        if not params.get("use_custom_patient"):
+            continue
+        sbp = params.get("systolic_pressure_mmhg")
+        if not isinstance(sbp, (int, float)) or sbp <= 0:
+            continue
+        d_hi = min(d_hi_schema, PP_FACTOR * sbp)
+        if d_lo_schema <= d_hi:
+            params["diastolic_pressure_mmhg"] = rng.uniform(d_lo_schema, d_hi)
+
+
+def _validate_pulse_pulse_pressure(params: dict) -> str | None:
+    """Pulse-pressure coherence check for use_custom_patient=true.
+
+    Pulse hard-rejects when dbp >= 0.75 * sbp (SetupPatient.cpp:519,
+    "abnormally narrow"). This invariant couples systolic and diastolic
+    baselines so it cannot be expressed by static per-field ``range`` arrays.
+    Reject violators at sample-time so they never reach Pulse's stabilization
+    step. Mirrors ``_validate_pulse_patient_bmi``.
+    """
+    if not params.get("use_custom_patient"):
+        return None
+    sbp = params.get("systolic_pressure_mmhg")
+    dbp = params.get("diastolic_pressure_mmhg")
+    if not (isinstance(sbp, (int, float)) and isinstance(dbp, (int, float))):
+        return None
+    if sbp <= 0:
+        return None
+    if dbp >= 0.75 * sbp:
+        return (
+            f"custom-patient pulse pressure too narrow: dbp/sbp={dbp/sbp:.3f} "
+            f">= 0.75 (sbp={sbp}, dbp={dbp})"
+        )
+    return None
 
 
 def _validate_pulse_patient_bmi(params: dict) -> str | None:
