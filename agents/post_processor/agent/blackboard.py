@@ -16,12 +16,15 @@ survive across dispatches within the same run.
 from __future__ import annotations
 
 import json
+import logging
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable, Generic, Literal, TypeVar
 
 from pydantic import BaseModel, ConfigDict, Field
+
+logger = logging.getLogger(__name__)
 
 from agents.post_processor.agent.slot_schemas import (
     DataProfile,
@@ -78,6 +81,7 @@ class Blackboard(BaseModel):
     tool_budgets:    dict[str, int]   = Field(default_factory=dict)   # "{agent}:{tool}" → remaining
     dispatch_counts: dict[str, int]   = Field(default_factory=dict)   # per sub-agent
     metrics:         dict[str, float] = Field(default_factory=dict)
+    agent_models:    dict[str, str]   = Field(default_factory=dict)  # agent → served model
     started_at:      str              = Field(
         default_factory=lambda: datetime.now(timezone.utc).isoformat()
     )
@@ -196,6 +200,100 @@ class Blackboard(BaseModel):
         for k, v in kv.items():
             self.metrics[k] = float(v)
         self.persist()
+
+    # ── Cost reporting ──────────────────────────────────────────────
+
+    def cost_summary(self, prices: dict[str, dict[str, float]]) -> dict:
+        """Per-agent cost breakdown using the ACTUAL served model per agent.
+
+        ``counterfactual_no_cache_usd`` is a SINGLE-PASS counterfactual ("what
+        would this same set of tokens have cost without caching?"). It is NOT
+        the A/B comparison metric — for that, use :meth:`ab_diff`.
+
+        ``prices`` schema (all in $/MTok):
+            {"anthropic/claude-sonnet-4-...": {
+                "input": 3.0, "output": 15.0,
+                "cache_write_5m": 3.75,
+                "cache_write_1h": 6.0,
+                "cache_read": 0.30,
+            }, ...}
+        """
+        out: dict[str, dict] = {}
+        for agent, model in self.agent_models.items():
+            p = prices.get(model)
+            if p is None:
+                logger.warning("no price entry for model %s (agent %s) — skipping", model, agent)
+                continue
+            m = self.metrics
+            prompt     = m.get(f"{agent}.prompt_tokens", 0)
+            cwrite     = m.get(f"{agent}.cache_creation_input_tokens", 0)
+            cwrite_5m  = m.get(f"{agent}.cache_creation_5m_input_tokens", 0)
+            cwrite_1h  = m.get(f"{agent}.cache_creation_1h_input_tokens", 0)
+            cread      = m.get(f"{agent}.cache_read_input_tokens", 0)
+            completion = m.get(f"{agent}.completion_tokens", 0)
+
+            # If split fields are 0 but total is non-zero (older Anthropic responses
+            # without the per-TTL breakdown, or no mixed-TTL request), treat all
+            # writes as 5m.
+            if cwrite and not (cwrite_5m + cwrite_1h):
+                cwrite_5m = cwrite
+
+            non_cached = prompt - cwrite - cread
+            if non_cached < 0:
+                logger.warning(
+                    "%s: prompt_tokens (%d) < cache_creation (%d) + cache_read (%d). "
+                    "Assuming LiteLLM 'prompt_tokens = non-cached only' semantics.",
+                    agent, prompt, cwrite, cread,
+                )
+                non_cached = prompt
+
+            per_M = lambda n, rate: (n / 1_000_000) * rate
+            base  = per_M(non_cached, p["input"])
+            w5m   = per_M(cwrite_5m,  p["cache_write_5m"])
+            w1h   = per_M(cwrite_1h,  p["cache_write_1h"])
+            rd    = per_M(cread,      p["cache_read"])
+            out_c = per_M(completion, p["output"])
+
+            baseline_no_cache = per_M(non_cached + cwrite + cread, p["input"]) + out_c
+            net = base + w5m + w1h + rd + out_c
+            out[agent] = {
+                "model": model,
+                "non_cached_tokens":           non_cached,
+                "cache_write_5m_tokens":       cwrite_5m,
+                "cache_write_1h_tokens":       cwrite_1h,
+                "cache_read_tokens":           cread,
+                "completion_tokens":           completion,
+                "counterfactual_no_cache_usd": baseline_no_cache,
+                "net_cost_usd":                net,
+            }
+
+        out["__total__"] = {
+            "counterfactual_no_cache_usd": sum(
+                v["counterfactual_no_cache_usd"] for v in out.values()
+            ),
+            "net_cost_usd": sum(v["net_cost_usd"] for v in out.values()),
+        }
+        return out
+
+    @staticmethod
+    def ab_diff(pass_a: dict, pass_b: dict) -> dict:
+        """Real A/B comparison: ``net_cost(A)`` vs ``net_cost(B)`` per agent + total.
+
+        ``pass_a`` and ``pass_b`` are ``cost_summary()`` outputs from two runs on
+        the same input. This is the acceptance metric — NOT cost_summary's
+        single-pass counterfactual.
+        """
+        diff: dict[str, dict] = {}
+        for agent in set(pass_a) | set(pass_b):
+            a = pass_a.get(agent, {}).get("net_cost_usd", 0.0)
+            b = pass_b.get(agent, {}).get("net_cost_usd", 0.0)
+            diff[agent] = {
+                "pass_a_net_usd": a,
+                "pass_b_net_usd": b,
+                "saved_usd":      a - b,
+                "saved_pct":      (a - b) / a * 100 if a else 0.0,
+            }
+        return diff
 
     # ── Budget / dispatch-count API ─────────────────────────────────
 

@@ -23,6 +23,7 @@ from agents.post_processor.agent.orchestrator_harness import (
     ProcessingResult,
 )
 from agents.post_processor.agent.runs_cleanup import RunsCleanup
+from agents.post_processor.agent.sub_agents._skill_loader import preload_all_skills
 from agents.post_processor.agent.tools.mcp import connect_mcp_servers
 from agents.post_processor.agent.tools.registry import ToolRegistry
 from agents.post_processor.config.schema import Config
@@ -98,11 +99,16 @@ class PostProcessorAgent:
             fallback_temperature=self._config.agents.defaults.temperature,
             fallback_max_tokens=self._config.agents.defaults.max_tokens,
         )
+        # Inject 1-hour cache TTL setting into the provider (LiteLLMProvider
+        # honors `_cache_long_ttl` inside `_apply_cache_control`).
+        if hasattr(self.provider, "_cache_long_ttl"):
+            self.provider._cache_long_ttl = settings.cache_long_ttl
         deps = AgentDeps(
             provider=self.provider,
             workspace=self.workspace,
             memory_store=self.context.memory,
             settings=settings,
+            skills_cache=preload_all_skills(),
         )
         self._deps = deps
         self._harness = OrchestratorHarness(

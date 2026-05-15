@@ -49,6 +49,7 @@ class LLMResponse:
     usage: dict[str, int] = field(default_factory=dict)
     reasoning_content: str | None = None
     thinking_blocks: list[dict] | None = None
+    model: str = ""
 
     @property
     def has_tool_calls(self) -> bool:

@@ -68,6 +68,16 @@ class SubAgentBase(ABC):
     @abstractmethod
     def build_user_prompt(self) -> str: ...
 
+    def build_system_blocks(self) -> list[str]:
+        """Return the system prompt as ordered, individually cacheable blocks.
+
+        Default: wraps ``build_system_prompt()`` in a single-block list. Override
+        in sub-agents that have a static prefix followed by a separately-stable
+        suffix (e.g. instructions + skill markdown) to enable a finer-grained
+        cache breakpoint on the terminal block.
+        """
+        return [self.build_system_prompt()]
+
     # ── Driver loop ─────────────────────────────────────────────────
 
     async def run(self) -> None:
@@ -75,7 +85,7 @@ class SubAgentBase(ABC):
         pre_revision = getattr(self._bb, self.slot).revision
 
         messages = self._assemble_messages()
-        tool_defs = self._tools.get_definitions()
+        tool_defs = self._tools.get_definitions(allowed=self.allowed_tools)
         max_iter = self._deps.max_iterations_for(self.name)
 
         for _iteration in range(max_iter):
@@ -94,6 +104,8 @@ class SubAgentBase(ABC):
                 )
                 self._save_tagged_turns(messages)
                 return
+
+            self._record_usage(response)
 
             if response.has_tool_calls:
                 assistant_msg: dict[str, Any] = {"role": "assistant"}
@@ -125,7 +137,7 @@ class SubAgentBase(ABC):
                 break
 
         self._save_tagged_turns(messages)
-        self._write_dispatch_log(messages)
+        self._write_dispatch_log(messages, tool_defs=tool_defs)
 
         final = getattr(self._bb, self.slot)
         if final.revision == pre_revision and final.status != "failed":
@@ -141,18 +153,57 @@ class SubAgentBase(ABC):
     # ── Helpers ─────────────────────────────────────────────────────
 
     def _assemble_messages(self) -> list[dict]:
+        sys_blocks = self.build_system_blocks()
+        if len(sys_blocks) == 1:
+            sys_content: Any = sys_blocks[0]
+        else:
+            sys_content = [{"type": "text", "text": b} for b in sys_blocks]
         return [
-            {"role": "system", "content": self.build_system_prompt()},
+            {"role": "system", "content": sys_content},
             {"role": "user", "content": self.build_user_prompt()},
         ]
 
-    def _write_dispatch_log(self, messages: list[dict]) -> None:
+    def _record_usage(self, response: Any) -> None:
+        """Accumulate per-agent token counters in ONE batched record_metrics call.
+
+        Blackboard.persist() runs on every record_metrics(), so we must batch all
+        keys into a single call to avoid 6× write amplification per chat turn.
+        Also registers the actually-served model on first hit per agent.
+        """
+        u = response.usage or {}
+        if not u:
+            return
+        keys = (
+            "prompt_tokens",
+            "completion_tokens",
+            "cache_creation_input_tokens",
+            "cache_read_input_tokens",
+            "cache_creation_5m_input_tokens",
+            "cache_creation_1h_input_tokens",
+        )
+        new_metrics: dict[str, float] = {}
+        for k in keys:
+            metric_key = f"{self.name}.{k}"
+            new_metrics[metric_key] = self._bb.metrics.get(metric_key, 0) + u.get(k, 0)
+        self._bb.record_metrics(**new_metrics)
+        served_model = getattr(response, "model", "") or ""
+        if served_model and self.name not in self._bb.agent_models:
+            self._bb.agent_models[self.name] = served_model
+            self._bb.persist()
+
+    def _write_dispatch_log(
+        self,
+        messages: list[dict],
+        *,
+        tool_defs: list[dict] | None = None,
+    ) -> None:
         """Write this dispatch's messages to a per-run, per-agent JSONL file.
 
         Each file at ``{run_dir}/logs/{agent}_NNN.jsonl`` contains the full
         message history (system + user + assistant + tool calls) for one
-        dispatch. Easier to grep and tail than the global session log when
-        debugging a specific sub-agent's reasoning.
+        dispatch. If ``tool_defs`` is provided, also writes a sibling
+        ``{agent}_NNN.tools.json`` so replay tests can reconstruct the exact
+        request without polluting the JSONL "one message per line" contract.
         """
         workspace = getattr(self._bb, "workspace_run_dir", None)
         if not workspace:
@@ -160,7 +211,10 @@ class SubAgentBase(ABC):
         try:
             log_dir = os.path.join(str(workspace), "logs")
             os.makedirs(log_dir, exist_ok=True)
-            existing = [f for f in os.listdir(log_dir) if f.startswith(f"{self.name}_")]
+            existing = [
+                f for f in os.listdir(log_dir)
+                if f.startswith(f"{self.name}_") and f.endswith(".jsonl")
+            ]
             seq = len(existing) + 1
             out_path = os.path.join(log_dir, f"{self.name}_{seq:03d}.jsonl")
             with open(out_path, "w", encoding="utf-8") as f:
@@ -173,6 +227,11 @@ class SubAgentBase(ABC):
                             ensure_ascii=False,
                         )
                     f.write(line + "\n")
+
+            if tool_defs:
+                tools_path = os.path.join(log_dir, f"{self.name}_{seq:03d}.tools.json")
+                with open(tools_path, "w", encoding="utf-8") as f:
+                    json.dump(tool_defs, f, default=str, ensure_ascii=False, indent=2)
         except Exception as exc:
             logger.warning("Failed to write dispatch log for %s: %s", self.name, exc)
 

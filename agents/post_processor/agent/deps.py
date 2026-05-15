@@ -16,7 +16,7 @@ Phase 4.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
 
@@ -49,6 +49,7 @@ class PostProcessorSettings(BaseModel):
 
     max_dispatches: int = 30
     runs_retention: int = 100
+    cache_long_ttl: bool = False  # use 1-hour cache_control TTL for system+tools
 
     default_model: str
     default_temperature: float = 0.3
@@ -82,6 +83,7 @@ class PostProcessorSettings(BaseModel):
         return cls(
             max_dispatches=int(block.get("max_dispatches", 30)),
             runs_retention=int(block.get("runs_retention", 100)),
+            cache_long_ttl=bool(block.get("cache_long_ttl", False)),
             default_model=block.get("default_model") or fallback_model,
             default_temperature=float(
                 block.get("default_temperature", fallback_temperature)
@@ -112,6 +114,10 @@ class AgentDeps:
     workspace: Path
     memory_store: "MemoryStore"
     settings: PostProcessorSettings
+    # Pre-loaded SKILL.md contents, keyed by skill_name (e.g. "cgm_realism").
+    # Populated once at run start to give sub-agents byte-stable skill text
+    # across the entire run (required for prompt-cache stability).
+    skills_cache: dict[str, str] = field(default_factory=dict)
 
     def model_for(self, agent_name: str) -> str:
         return self.settings.models.get(agent_name, self.settings.default_model)

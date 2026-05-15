@@ -37,10 +37,13 @@ class LiteLLMProvider(LLMProvider):
         vertex_project: str | None = None,
         vertex_location: str | None = None,
         vertex_credentials: str | None = None,
+        # Prompt caching: 1-hour TTL on system+tools breakpoints (vs default 5min)
+        cache_long_ttl: bool = False,
     ):
         self._default_model = default_model
         self._extra_headers = extra_headers or {}
         self._provider_name = provider_name
+        self._cache_long_ttl = cache_long_ttl
 
         # Store cloud credentials for passing to litellm at call time
         self._aws_access_key_id = aws_access_key_id
@@ -105,6 +108,12 @@ class LiteLLMProvider(LLMProvider):
         messages: list[dict[str, Any]],
         tools: list[dict[str, Any]] | None,
     ) -> tuple[list[dict[str, Any]], list[dict[str, Any]] | None]:
+        # 1-hour TTL applies to system + tools (stable prefix); tool-result
+        # tail breakpoints stay at 5min since they're the most volatile of the
+        # four and would re-write anyway as the loop advances.
+        long_cc = {"type": "ephemeral", "ttl": "1h"} if self._cache_long_ttl else {"type": "ephemeral"}
+        short_cc = {"type": "ephemeral"}
+
         msgs = []
         for msg in messages:
             m = dict(msg)
@@ -112,8 +121,18 @@ class LiteLLMProvider(LLMProvider):
                 content = m.get("content", "")
                 if isinstance(content, str):
                     m["content"] = [
-                        {"type": "text", "text": content, "cache_control": {"type": "ephemeral"}}
+                        {"type": "text", "text": content, "cache_control": dict(long_cc)}
                     ]
+                elif isinstance(content, list):
+                    # Multi-block system content (e.g. [instructions, skill]).
+                    # Cache the TERMINAL block only — that's the cache prefix
+                    # boundary. Copy each block dict so we don't alias the
+                    # caller's inner structures.
+                    blocks = [dict(b) for b in content]
+                    for b in blocks[:-1]:
+                        b.pop("cache_control", None)
+                    blocks[-1]["cache_control"] = dict(long_cc)
+                    m["content"] = blocks
             msgs.append(m)
 
         cached_tools = None
@@ -122,9 +141,35 @@ class LiteLLMProvider(LLMProvider):
             if cached_tools:
                 last = dict(cached_tools[-1])
                 fn = dict(last.get("function", {}))
-                fn["cache_control"] = {"type": "ephemeral"}
+                fn["cache_control"] = dict(long_cc)
                 last["function"] = fn
                 cached_tools[-1] = last
+
+        # Decorate the last K=2 tool-result messages with cache_control to use
+        # all 4 of Anthropic's allowed breakpoints (1 system + 1 tools + 2
+        # tool-result-tail = 4 max). This implements the "incremental cache"
+        # pattern: as the tool loop grows, the deepest breakpoint moves forward.
+        #
+        # CRITICAL: deep-copy the inner content list/dicts so we never mutate
+        # caller's `messages`. The shallow `dict(msg)` in the loop above does
+        # NOT cover the inner `content` list.
+        tool_positions = [i for i, m in enumerate(msgs) if m.get("role") == "tool"]
+        for i in tool_positions[-2:]:
+            m = msgs[i]
+            content = m.get("content")
+            if isinstance(content, str):
+                # OpenAI string content → Anthropic-native tool_result block list.
+                m["content"] = [{
+                    "type": "tool_result",
+                    "tool_use_id": m.get("tool_call_id"),
+                    "content": content,
+                    "cache_control": dict(short_cc),
+                }]
+            elif isinstance(content, list):
+                new_content = [dict(b) if isinstance(b, dict) else b for b in content]
+                if new_content and isinstance(new_content[-1], dict):
+                    new_content[-1]["cache_control"] = dict(short_cc)
+                m["content"] = new_content
 
         return msgs, cached_tools
 
@@ -231,10 +276,28 @@ class LiteLLMProvider(LLMProvider):
         usage = {}
         if hasattr(response, "usage") and response.usage:
             u = response.usage
+            top_read = getattr(u, "cache_read_input_tokens", 0) or 0
+            details = getattr(u, "prompt_tokens_details", None)
+            nested_read = (getattr(details, "cached_tokens", 0) or 0) if details else 0
+            if top_read and nested_read and top_read != nested_read:
+                logger.warning(
+                    "cache_read_input_tokens mismatch: top=%d nested=%d (taking max)",
+                    top_read, nested_read,
+                )
+            cache_read = max(top_read, nested_read)
+
+            cc = getattr(u, "cache_creation", None)
+            w5m = int(getattr(cc, "ephemeral_5m_input_tokens", 0) or 0) if cc else 0
+            w1h = int(getattr(cc, "ephemeral_1h_input_tokens", 0) or 0) if cc else 0
+
             usage = {
                 "prompt_tokens": getattr(u, "prompt_tokens", 0) or 0,
                 "completion_tokens": getattr(u, "completion_tokens", 0) or 0,
                 "total_tokens": getattr(u, "total_tokens", 0) or 0,
+                "cache_creation_input_tokens": getattr(u, "cache_creation_input_tokens", 0) or 0,
+                "cache_read_input_tokens": cache_read,
+                "cache_creation_5m_input_tokens": w5m,
+                "cache_creation_1h_input_tokens": w1h,
             }
 
         return LLMResponse(
@@ -244,4 +307,5 @@ class LiteLLMProvider(LLMProvider):
             usage=usage,
             reasoning_content=reasoning,
             thinking_blocks=thinking,
+            model=getattr(response, "model", "") or "",
         )

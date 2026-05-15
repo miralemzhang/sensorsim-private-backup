@@ -33,9 +33,23 @@ class ToolRegistry:
     def tool_names(self) -> list[str]:
         return list(self._tools.keys())
 
-    def get_definitions(self) -> list[dict[str, Any]]:
-        """All tool definitions in OpenAI function-calling format."""
-        return [t.to_schema() for t in self._tools.values()]
+    def get_definitions(
+        self,
+        allowed: frozenset[str] | None = None,
+    ) -> list[dict[str, Any]]:
+        """Tool definitions in OpenAI function-calling format.
+
+        If ``allowed`` is provided, only tools whose name is in the set are
+        returned. Output is sorted by name for byte-deterministic ordering —
+        critical for prompt caching, where any drift in the tool block
+        invalidates the cache.
+        """
+        if allowed is None:
+            items = list(self._tools.values())
+        else:
+            items = [t for t in self._tools.values() if t.name in allowed]
+        items.sort(key=lambda t: t.name)
+        return [t.to_schema() for t in items]
 
     async def execute(self, name: str, params: dict[str, Any]) -> str:
         """Execute a tool by name with the given params."""

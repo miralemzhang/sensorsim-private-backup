@@ -51,12 +51,12 @@ agents:
     #     is cheap so this can be high; Pulse simulations are slower.
     batch:
       n_candidates: 10                 # N candidates per invocation (overridden by demo script)
-      bank_pool_size: 15               # per-param pool from bank_synth
+      bank_pool_size: 25               # per-param pool from bank_synth
       filter_chunk_size: 10            # candidates per FilterAgent prompt
       filter_concurrency: 8            # parallel FilterAgent chunks (added for large-N batches)
       max_revisions: 2                 # critic ⇄ reviser cap
-      finalize_concurrency: 6          # parallel critic/reviser/narrator chains
-      execute_concurrency: 8           # parallel engine.simulate calls (mgipsim is fast)
+      finalize_concurrency: 8          # parallel critic/reviser/narrator chains
+      execute_concurrency: 16           # parallel engine.simulate calls (mgipsim is fast)
       resample_on_collision: false
       on_execute_failure: continue     # continue (default) | abort
 
