@@ -712,11 +712,21 @@ def _neighbor_day_distribution(subject: dict) -> dict:
 # Feature SDs computed once per process from the loaded subjects array.
 @lru_cache(maxsize=1)
 def _feature_scales() -> dict[str, float]:
-    """Per-feature SD across all T1DM subjects, used to standardize distances."""
+    """Per-feature SD across all T1DM subjects, used to standardize distances.
+
+    The CGM kNN feature set deliberately excludes age and sex — mgipsim's
+    physiology equations do not consume either field (the ``age`` /
+    ``gender`` attributes that exist in ``HCL0/DataContainer`` are dead
+    storage, never read by the ODE solver), so the simulator can't supply
+    age/sex-conditional priors that the matcher could exploit. Listing
+    them here used to produce silent no-op slots that the comparator
+    skipped at runtime; matching now happens on the 3 fields mgipsim
+    actually parameterizes.
+    """
     priors = _load_cgm_priors() or {}
     subjects = priors.get("subjects", [])
     t1 = [s for s in subjects if s.get("cohort") == "t1dm"]
-    keys = ("hba1c_pct_ngsp", "bmi", "weight_kg", "age_yr")
+    keys = ("hba1c_pct_ngsp", "bmi", "weight_kg")
     out: dict[str, float] = {}
     for k in keys:
         vals = [s["features"].get(k) for s in t1 if k in s.get("features", {})]
