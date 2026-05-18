@@ -216,47 +216,56 @@ def compute_metrics_for(signal_type: str, arr: np.ndarray, fs: float,
 
 
 # Per-channel metric label mapping for downstream display
+# Trimmed to the metrics that are *valid* given Pulse's 50 Hz / typical
+# 30-180 s window. Three classes excluded:
+#   - Redundant variability variants (CV given SD, RMSSD given SD, pNN5
+#     given SD all carry roughly the same information for flagging
+#     purposes — one signal per channel is enough)
+#   - Metrics that demand multi-hour data and produce wildly noisy
+#     estimates on short Pulse runs: `spo2_odi_per_hour`,
+#     `tv_sigh_per_hour`
+#   - `sbp_mayer_power_mmhg2`: Pulse's cardiovascular model has no
+#     baroreflex resonance loop, so the 0.1 Hz Mayer band is empty
+#     regardless of injected variability — the metric would
+#     systematically flag OUT-OF-BAND for an unfixable reason
+#
+# What remains:
+#   - One mean per channel (always valid)
+#   - One SD per channel — these *intentionally* flag low on raw Pulse
+#     (deterministic engine output) so the diagnostician knows to apply
+#     `add_hrv` / `add_bpv` / `add_brv` etc.
+#   - SpO2's threshold-crossing helpers (min, below_94_pct)
+#   - HR minute-drift and temperature drift_range, both of which
+#     self-gate at adequate window durations
 METRIC_LABELS: dict[str, list[tuple[str, str]]] = {
     "heart_rate": [
         ("hr_mean_bpm",            "HR mean (bpm)"),
         ("hr_sd_bpm",              "HR SD (bpm)"),
-        ("hr_cv_pct",              "HR CV (%)"),
-        ("hr_rmssd_bpm",           "HR RMSSD (bpm)"),
-        ("hr_pNN5_pct",            "pNN5 (%)"),
-        ("hr_minute_drift_sd_bpm", "minute-mean drift SD (bpm)"),
     ],
     "blood_pressure_sbp": [
         ("sbp_mean_mmhg",          "SBP mean (mmHg)"),
         ("sbp_sd_mmhg",            "SBP SD (mmHg)"),
-        ("sbp_rmssd_mmhg",         "SBP RMSSD (mmHg)"),
-        ("sbp_mayer_power_mmhg2",  "Mayer-band power (mmHg²)"),
     ],
     "blood_pressure_dbp": [
         ("dbp_mean_mmhg",          "DBP mean (mmHg)"),
         ("dbp_sd_mmhg",            "DBP SD (mmHg)"),
-        ("dbp_rmssd_mmhg",         "DBP RMSSD (mmHg)"),
     ],
     "spo2": [
         ("spo2_mean_pct",          "SpO2 mean (%)"),
         ("spo2_min_pct",           "SpO2 min (%)"),
         ("spo2_sd_pct",            "SpO2 SD (%)"),
         ("spo2_below_94_pct",      "% time below 94"),
-        ("spo2_odi_per_hour",      "ODI (/h)"),
     ],
     "respiration": [
         ("rr_mean_bpm",            "RR mean (breaths/min)"),
         ("rr_sd_bpm",              "RR SD (breaths/min)"),
-        ("rr_cv_pct",              "RR CV (%)"),
     ],
     "tidal_volume": [
         ("tv_mean_ml",             "TV mean (mL)"),
         ("tv_sd_ml",               "TV SD (mL)"),
-        ("tv_cv_pct",              "TV CV (%)"),
-        ("tv_sigh_per_hour",       "sighs/h"),
     ],
     "temperature": [
         ("temp_mean_c",            "Temp mean (°C)"),
         ("temp_sd_c",              "Temp SD (°C)"),
-        ("temp_drift_range_c",     "30-min drift range (°C)"),
     ],
 }

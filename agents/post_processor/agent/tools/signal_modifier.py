@@ -117,15 +117,24 @@ def physiological_warnings(arr: np.ndarray, signal_type: str, fs: float) -> list
 _NOISE_ALLOWED_TYPES: dict[str, set[str] | None] = {
     # Generic broadband white noise — works on any continuous channel.
     "gaussian":        None,
-    # Pink (1/f²) noise is realistic for biopotential channels (ECG
-    # baseline wander has a 1/f component, EMG broadband residuals) but
-    # NOT for slow numeric outputs like CGM/HR/BP/SpO2 — those don't have
-    # 1/f spectral structure and applying it produces unphysical visual
-    # jaggedness. Restricted to ECG/EMG.
-    "pink":            {"ecg", "emg"},
-    "quantization":    None,
-    # Mains hum lives on biopotential channels only (ECG, EMG). CGM/HR/BP
-    # are computed numerics downstream of any analog interference.
+    # Pink (1/f²) noise — gated to EMG only. ECG was previously eligible
+    # but Pulse's only ECG source is 50 Hz, where the 1/f shape is below
+    # Nyquist and the modifier produces unphysical jaggedness rather than
+    # realistic flicker. If/when a higher-cadence ECG source is added,
+    # re-include "ecg".
+    "pink":            {"emg"},
+    # ADC quantization — gated to EMG only. Pulse ECG is float64 at 50 Hz
+    # and the engine already quantizes at display resolution; re-quantizing
+    # buries below the Gaussian noise floor.
+    "quantization":    {"emg"},
+    # Mains hum at the named source frequency. The implementation injects
+    # a literal sin(2π·f·t) tone at the named frequency, but ``_powerline``
+    # runtime-gates this at fs >= 250 Hz: real clinical pipelines notch-
+    # filter mains BEFORE sampling, so a low-rate recording (Pulse's
+    # 50 Hz ECG) shows no mains hum at all. With the gate in place,
+    # injection only fires on high-rate channels (EMG @ 2048 Hz) where
+    # the tone stays below Nyquist and is genuinely the literal mains
+    # frequency — never aliased.
     "powerline_50hz":  {"ecg", "emg"},
     "powerline_60hz":  {"ecg", "emg"},
     # AR(2) Vettoretti / Shanghai-fit — CGM-specific.
@@ -133,9 +142,9 @@ _NOISE_ALLOWED_TYPES: dict[str, set[str] | None] = {
     # Signal-dependent EMG noise (Shin 2017) — EMG-specific.
     "ar_emg":          {"emg"},
     # Composite pink+mains+harmonics, calibrated to GRABMyo EMG floor —
-    # EMG-specific by default. The ``preset='ecg'`` branch is gated below
-    # at dispatch time (preset key) so we allow ecg+emg here.
-    "composite":       {"ecg", "emg"},
+    # EMG-specific. The preset routes through 1/f + mains harmonics, none
+    # of which survive Pulse's 50 Hz ECG cadence.
+    "composite":       {"emg"},
 }
 
 _DRIFT_ALLOWED_TYPES: dict[str, set[str] | None] = {
@@ -146,42 +155,63 @@ _DRIFT_ALLOWED_TYPES: dict[str, set[str] | None] = {
     # CGM-specific Vettoretti calibration. Already gated explicitly in
     # AddSignalDriftTool.execute, kept here for consistency.
     "calibration_drift_cgm":   {"cgm"},
-    # sensitivity_drift: simple linear gain ramp; signal-agnostic.
-    "sensitivity_drift":       None,
-    # sensor_lag: first-order low-pass. Meaningful for slow signals where
-    # the time constant is interpretable (CGM, HR, BP, temp). Applying it
-    # to ECG would flatten QRS morphology — gate it out.
-    "sensor_lag":              {"cgm", "heart_rate", "blood_pressure",
-                                "spo2", "temperature", "respiration"},
+    # sensitivity_drift: linear gain ramp over the trace — gated to CGM
+    # where multi-day sensor lifetime gain decay is real. On Pulse's
+    # 30-90 s window the ramp is invisible; ``gain_offset`` is the simpler
+    # static-affine alternative if calibration correction is needed.
+    "sensitivity_drift":       {"cgm"},
+    # sensor_lag: first-order low-pass with CGM-tuned default tau (3.78 min,
+    # Vettoretti interstitial-vs-plasma diffusion). Pulse's engine already
+    # models HR/BP/SpO2 response physiology, so applying sensor_lag would
+    # double-count. Gated to CGM only.
+    "sensor_lag":              {"cgm"},
     # gain_offset: constant a·x + b. Signal-agnostic.
     "gain_offset":             None,
-    # highpass_filter: removes slow content. Useful for ECG (strip baseline
-    # wander), useless or harmful for CGM (would strip dawn / drift / meal
-    # responses, all of which are slow real physiology).
-    "highpass_filter":         {"ecg", "emg"},
 }
 
 _ARTIFACT_ALLOWED_TYPES: dict[str, set[str] | None] = {
     # Surface-electrode artifacts: ECG / EMG only. CGM has no electrodes
     # at the skin surface; HR/BP are downstream numerics.
     "electrode_shift":         {"ecg", "emg"},
-    "movement_burst":          {"ecg", "emg"},
-    "muscle_artifact":         {"ecg", "emg"},
-    "contact_impedance":       {"ecg", "emg"},
-    # Respiration modulation: respiration-driven baseline ripple — ECG
-    # (RSA already separate), respiration signal itself, or capnography.
-    "respiration_modulation":  {"ecg", "respiration"},
+    # Motion drives spurious HR spikes (motion miscounted as beats), BP
+    # wobble (NIBP cuff / invasive line whip), SpO2 dropouts (the
+    # dominant pulse-ox artifact in real wearable / ICU data — finger
+    # motion breaks the optical path), and RR transients (chest wall
+    # motion during cough). Generalized beyond ECG/EMG accordingly.
+    "movement_burst":          {"ecg", "emg", "heart_rate", "blood_pressure",
+                                "spo2", "respiration"},
+    # muscle_artifact: EMG-burst spectrum (50-150 Hz). On Pulse 50 Hz ECG
+    # this aliases out of the relevant band; the morphology is EMG-specific
+    # anyway. Gated to EMG only.
+    "muscle_artifact":         {"emg"},
+    # contact_impedance: high-frequency gain wobble (5-30 Hz). Aliases
+    # heavily at Pulse's 50 Hz ECG fs. Gated to EMG only.
+    "contact_impedance":       {"emg"},
+    # Respiration modulation: 0.15-0.5 Hz amplitude ripple from breath
+    # cycle. Real on ECG (R-amplitude modulation by lung volume changes
+    # the cardiac axis). NOT meaningful on the respiration channel
+    # itself — the RR/TV scalar IS the breath; "modulate it by breath
+    # cycle" would be a category error (and overlap with `add_brv`).
+    "respiration_modulation":  {"ecg"},
 }
 
 
 _DYNAMICS_ALLOWED_TYPES: dict[str, set[str] | None] = {
     "add_hrv":                       {"heart_rate"},
     "add_brv":                       {"respiration"},
-    "add_bpv":                       {"blood_pressure"},
+    # Renamed from add_bpv. Standard BPV literature includes both LF
+    # (0.04-0.15 Hz, Mayer) and HF (0.15-0.5 Hz, respiratory) bands.
+    # We carved the LF Mayer band out to `add_baroreflex_coupling`, so
+    # what this tool injects is specifically the HF respiratory-band
+    # variability — the name reflects the band restriction.
+    "add_bp_hf_variability":         {"blood_pressure"},
     "add_baroreflex_coupling":       {"heart_rate", "blood_pressure"},
     "add_rsa":                       {"heart_rate"},
     "add_fatigue_emg":               {"emg"},
-    "add_circadian":                 {"temperature", "heart_rate", "spo2", "cgm"},
+    # 24-h cosinor — only meaningful on multi-hour CGM traces. On Pulse's
+    # 30-90 s window the cosine contributes <0.1% amplitude change, so
+    # gated to CGM only.
+    "add_circadian":                 {"cgm"},
     "add_dawn_phenomenon":           {"cgm"},
     "add_baseline_drift":            {"cgm"},
     # adjust_response_time is a low-pass smoothing filter (tau in seconds).
@@ -192,12 +222,13 @@ _DYNAMICS_ALLOWED_TYPES: dict[str, set[str] | None] = {
     "adjust_response_time":          {"heart_rate", "blood_pressure",
                                       "cgm", "temperature", "spo2",
                                       "respiration"},
-    # rescale_t_wave: morphology-aware T-wave amplitude correction.
-    # Beat-segments with neurokit2 delineation, scales the deviation
-    # from the local baseline ONLY inside the T-wave window. Use this
-    # when the global gain (gain_offset) brings R-amp into band but
-    # T-amp is still high or the T:R ratio is wrong.
-    "rescale_t_wave":                {"ecg"},
+    # rescale_t_wave: morphology-aware T-wave amplitude correction via
+    # neurokit2 R/T delineation. Requires fs >= 250 Hz to reliably locate
+    # the T-wave window. Pulse's only ECG source is 50 Hz, where the
+    # T-wave is ~7 samples and the delineation is unreliable. Gated to
+    # an empty set so it can't be selected; restore "ecg" if/when a
+    # higher-cadence ECG source is added.
+    "rescale_t_wave":                set(),
 }
 
 logger = logging.getLogger(__name__)
@@ -338,7 +369,8 @@ class AddSensorNoiseTool(Tool):
                 "signal_name": {"type": "string", "description": "Signal to modify"},
                 "noise_type": {
                     "type": "string",
-                    "enum": ["gaussian", "pink", "quantization", "powerline_50hz", "powerline_60hz",
+                    "enum": ["gaussian", "pink", "quantization",
+                             "powerline_50hz", "powerline_60hz",
                              "ar_cgm", "ar_emg", "composite"],
                     "description": "Type of noise to add",
                 },
@@ -467,7 +499,25 @@ class AddSensorNoiseTool(Tool):
     @staticmethod
     def _powerline(arr: np.ndarray, snr_db: float | None, rng: np.random.Generator,
                    fs: float, params: dict, freq: float = 50.0) -> np.ndarray:
-        """Mains interference at 50/60 Hz with harmonics."""
+        """Mains interference at 50/60 Hz with harmonics.
+
+        Gated at fs >= 250 Hz: real clinical pipelines apply a 50/60 Hz
+        notch filter BEFORE sampling, so a low-rate recording (e.g.
+        Pulse's 50 Hz ECG) shows no mains hum at all. Injecting an
+        aliased tone (60 Hz → 10 Hz at fs=50, sitting in the QRS / T-wave
+        band) would teach a downstream encoder a spurious "this is
+        synthetic" signature. Below the threshold we return the array
+        unchanged and emit a warning.
+        """
+        if fs < 250.0:
+            logger.warning(
+                "_powerline skipped: fs=%.1f Hz < 250 Hz threshold. "
+                "Real clinical pipelines notch-filter mains before "
+                "sampling, so low-rate ECG has no mains hum to model.",
+                fs,
+            )
+            return arr.copy()
+
         amplitude = params.get("amplitude", 0.1)  # mV p-p
         t = np.arange(len(arr)) / fs
 
@@ -595,8 +645,7 @@ class AddSignalDriftTool(Tool):
                 "drift_type": {
                     "type": "string",
                     "enum": ["baseline_wander", "calibration_drift_cgm", "sensitivity_drift",
-                             "sensor_lag", "gain_offset",
-                             "highpass_filter"],
+                             "sensor_lag", "gain_offset"],
                 },
                 "parameters": {
                     "type": "object",
@@ -606,13 +655,7 @@ class AddSignalDriftTool(Tool):
                         "multiplicative), offset: float (default 0.0, "
                         "additive in signal's native units)} — use this to "
                         "rescale ECG R-amplitude or apply a constant DC "
-                        "shift. For 'highpass_filter' (any continuous "
-                        "signal): {cutoff_hz: float (default 0.05, AHA "
-                        "diagnostic standard)} — removes slow electrode "
-                        "drift while preserving respiratory baseline "
-                        "wander (use 0.5 Hz only if you intend to strip "
-                        "respiratory wander entirely and re-inject it). "
-                        "For "
+                        "shift. For "
                         "'calibration_drift_cgm' (CGM only): {a0, a1, a2, "
                         "b0} per Vettoretti 2019."
                     ),
@@ -649,7 +692,6 @@ class AddSignalDriftTool(Tool):
             "sensitivity_drift": self._sensitivity_drift,
             "sensor_lag": self._sensor_lag,
             "gain_offset": self._gain_offset,
-            "highpass_filter": self._highpass_filter,
         }
 
         func = dispatch.get(drift_type)
@@ -784,31 +826,6 @@ class AddSignalDriftTool(Tool):
         for i in range(1, len(arr)):
             lagged[i] = (1 - alpha) * lagged[i - 1] + alpha * arr[i]
         return lagged
-
-    @staticmethod
-    def _highpass_filter(arr: np.ndarray, fs: float, rng: np.random.Generator, params: dict, store: dict | None = None) -> np.ndarray:
-        """High-pass filter to remove slow drift / baseline wander.
-
-        Default cutoff 0.05 Hz matches AHA/ACC/HRS diagnostic ECG
-        standard — strips ultra-slow electrode/sensor drift while
-        preserving respiratory baseline wander (0.15–0.5 Hz) which is
-        a real, expected component of clinical ECG. Use a higher
-        cutoff (e.g. 0.5 Hz, IEC 60601-2-47 ambulatory) only when you
-        intend to remove respiratory wander entirely and re-inject a
-        controlled component via ``baseline_wander``.
-
-        This is the only modifier that *removes* rather than *adds*
-        signal content. Order-2 zero-phase Butterworth.
-        """
-        cutoff_hz = float(params.get("cutoff_hz", 0.05))
-        if fs <= 2 * cutoff_hz or arr.size < 8:
-            return arr
-        from scipy.signal import butter, filtfilt
-        try:
-            b, a = butter(2, cutoff_hz / (fs / 2), btype="high")
-            return filtfilt(b, a, arr).astype(arr.dtype, copy=False)
-        except Exception:
-            return arr
 
     @staticmethod
     def _gain_offset(arr: np.ndarray, fs: float, rng: np.random.Generator, params: dict, store: dict | None = None) -> np.ndarray:
@@ -1042,7 +1059,8 @@ class ModifySignalDynamicsTool(Tool):
                 "signal_name": {"type": "string"},
                 "modification": {
                     "type": "string",
-                    "enum": ["add_hrv", "add_brv", "add_bpv", "add_baroreflex_coupling",
+                    "enum": ["add_hrv", "add_brv", "add_bp_hf_variability",
+                             "add_baroreflex_coupling",
                              "adjust_response_time", "add_circadian",
                              "add_dawn_phenomenon",
                              "add_baseline_drift",
@@ -1096,7 +1114,7 @@ class ModifySignalDynamicsTool(Tool):
         dispatch = {
             "add_hrv": self._add_hrv,
             "add_brv": self._add_brv,
-            "add_bpv": self._add_bpv,
+            "add_bp_hf_variability": self._add_bp_hf_variability,
             "add_baroreflex_coupling": self._add_baroreflex,
             "adjust_response_time": self._adjust_response_time,
             "add_circadian": self._add_circadian,
@@ -1185,6 +1203,17 @@ class ModifySignalDynamicsTool(Tool):
         """Breath-to-breath respiration variability.
 
         Tidal volume CV 19-34% (Loveridge et al. 1984).
+
+        NOTE: Strictly, BRV is *rate* variability (driven by respiratory
+        timing). Real tidal-volume variability (TVV) is a distinct
+        physiological quantity driven by chemoreflex / arousal / sigh
+        events, not by breath timing. We currently overload this single
+        modifier for both RR and TV channels — adequate for v1 cohort
+        comparisons, but the sigh-event injection at the tail is what
+        makes it usable on TV. If you start caring about within-breath
+        TV structure (CO2-driven depth modulation, anesthesia-induced
+        tidal volume drift), split this into ``add_brv`` (RR only) and
+        ``add_tvv`` (TV-specific, chemoreflex-driven).
         """
         target_cv = params.get("cv_pct", 26.0) / 100
         sigh_freq_per_hour = params.get("sigh_freq", 12)
@@ -1220,34 +1249,46 @@ class ModifySignalDynamicsTool(Tool):
         return result
 
     @staticmethod
-    def _add_bpv(arr: np.ndarray, fs: float, rng: np.random.Generator, params: dict, store: dict | None = None) -> np.ndarray:
-        """Beat-to-beat blood pressure variability.
+    def _add_bp_hf_variability(arr: np.ndarray, fs: float, rng: np.random.Generator, params: dict, store: dict | None = None) -> np.ndarray:
+        """Blood pressure HF-band variability (0.15–0.5 Hz).
 
-        SBP SD: 15.2+/-3.5 mmHg (Pstras et al.).
-        Mayer waves at ~0.1 Hz.
+        Renamed from ``_add_bpv`` to make the band restriction explicit.
+        Standard BPV literature covers both LF (0.04–0.15 Hz, Mayer)
+        and HF (0.15–0.5 Hz, respiratory) bands. The LF Mayer band is
+        owned by ``add_baroreflex_coupling`` (which models it as an
+        anti-correlated HR↔BP loop), so this tool injects only HF
+        respiratory-coupled and faster beat-to-beat variability.
+        Splitting prevents stacking the two modifiers from
+        double-injecting Mayer power.
+
+        Reference: SBP SD ~5-10 mmHg in the 0.15-0.5 Hz band for the
+        intra-op surgical cohort (VitalDB priors).
         """
-        target_sd = params.get("sd_mmhg", 15.2)
-        mayer_amp = params.get("mayer_amplitude_mmhg", 5.0)
+        target_sd = float(params.get("sd_mmhg", 6.0))
 
         n = len(arr)
-        t = np.arange(n) / fs
+        if n < 4 or fs <= 0:
+            return arr.copy()
 
-        # Mayer waves (~0.1 Hz)
-        mayer = mayer_amp * np.sin(2 * np.pi * 0.1 * t + rng.uniform(0, 2 * np.pi))
-
-        # Random variability
-        noise = rng.normal(0, target_sd * 0.5, n)
-        if fs > 2:
+        # Generate broadband noise then bandpass to (0.15 Hz, min(0.5, fs/4) Hz).
+        # The lower edge excludes the Mayer band (~0.1 Hz); the upper edge is
+        # capped at fs/4 to stay well below Nyquist on any cadence.
+        noise = rng.normal(0, 1, n)
+        if fs > 2 * 0.15:
             from scipy.signal import butter, filtfilt
-            b, a = butter(2, min(0.5, fs / 4) / (fs / 2), btype="low")
-            noise = filtfilt(b, a, noise)
+            lo_norm = 0.15 / (fs / 2)
+            hi_norm = min(0.5, fs / 4) / (fs / 2)
+            if 0 < lo_norm < hi_norm < 1:
+                try:
+                    b, a = butter(2, [lo_norm, hi_norm], btype="band")
+                    noise = filtfilt(b, a, noise)
+                except Exception:
+                    pass
 
-        combined = mayer + noise
-        # Scale to target SD
-        if combined.std() > 1e-10:
-            combined = combined / combined.std() * target_sd
+        if noise.std() > 1e-10:
+            noise = noise / noise.std() * target_sd
 
-        return arr + combined
+        return arr + noise
 
     @staticmethod
     def _add_baroreflex(arr: np.ndarray, fs: float, rng: np.random.Generator, params: dict, store: dict | None = None) -> np.ndarray:

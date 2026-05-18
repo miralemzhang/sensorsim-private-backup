@@ -1460,6 +1460,11 @@ class CompareReferenceTool(Tool):
         elif signal_type == "heart_rate":
             lines.extend(self._analyze_hr(arr, fs))
             lines.extend(self._vitals_priors_block("heart_rate", signal_name, arr, fs))
+            # Cross-channel coupling rules (HR:RR, HR consistency, SpO2-HR
+            # compensation) anchored on the heart_rate channel — emits both
+            # literature gates and the neighbor-band test against the same
+            # 5 VitalDB cases used by the per-channel kNN.
+            lines.extend(self._inter_channel_coupled(arr, fs))
         elif signal_type == "ecg":
             lines.extend(self._analyze_ecg(arr, fs))
         elif signal_type == "emg":
@@ -1619,6 +1624,183 @@ class CompareReferenceTool(Tool):
                         f"    Match quality: poor (median distance "
                         f"{median_d:.2f}). Treat neighbor band with caution."
                     )
+        return out
+
+    def _inter_channel_coupled(self, hr_arr: np.ndarray, fs: float) -> list[str]:
+        """Cross-channel coupling checks against the same 5 VitalDB neighbors
+        the per-channel kNN already selected. Anchored on the heart_rate
+        channel — emitted once per run (from ``_analyze_hr``'s dispatch)
+        rather than per channel.
+
+        Three rules, each comparing the sim against BOTH a wide literature
+        gate (sanity) AND the 5-neighbor empirical band (cohort coherence):
+
+          1. HR:RR ratio. Literature: Loveridge 1984 (3–6:1). Neighbor:
+             empirical q5/q95 of ``hr_mean_bpm / rr_mean_bpm`` across the
+             5 selected VitalDB cases.
+
+          2. HR-consistency between vitals_HR and ECG-derived HR.
+             Literature: ≤ 5 bpm tolerance (same patient, two estimators).
+             Neighbor: empirical q95 of ``|hr_mean_bpm - hr_bpm|`` across
+             the 5 cases (where hr_mean_bpm is the vitals-track mean and
+             hr_bpm is the ECG-derived rate, both stored at build time).
+
+          3. SpO2-HR compensation. Sustained desat (< 88%) should drive
+             tachycardia. Literature-only because VitalDB doesn't store
+             per-case desat-episode HR-max pairs; would need a different
+             prior shape to be neighbor-coupled.
+        """
+        out: list[str] = []
+        signals = self._store.get("signals") or {}
+        finite_hr = hr_arr[np.isfinite(hr_arr)]
+        if finite_hr.size == 0:
+            return []
+        hr_mean = float(finite_hr.mean())
+        if hr_mean <= 0:
+            return []
+
+        # Locate sibling channels by signal_type
+        rr_arr = None
+        ecg_arr = None
+        spo2_arr = None
+        for name, sig in signals.items():
+            if not isinstance(sig, np.ndarray) or sig.size == 0:
+                continue
+            t = _resolve_signal_type(self._bb, name)
+            if t == "respiration" and rr_arr is None:
+                rr_arr = sig
+            elif t == "ecg" and ecg_arr is None:
+                ecg_arr = sig
+            elif t == "spo2" and spo2_arr is None:
+                spo2_arr = sig
+
+        if rr_arr is None and ecg_arr is None and spo2_arr is None:
+            return []
+
+        # Pull the same kNN neighbors the rest of the run uses
+        priors = _load_vitals_priors()
+        neighbors: list[dict] = []
+        if priors:
+            sim = _vitals_features_from_bb(self._bb)
+            subjects = priors.get("subjects") or []
+            if sim and subjects:
+                neighbors = _knn_neighbors(
+                    sim, subjects, cohort_filter=None, k=5,
+                    scales=_vitals_feature_scales(),
+                    same_class_key="department",
+                )
+
+        nbrs_id_str = ", ".join(str(n["subject"]["id"]) for n in neighbors)
+        out.append(
+            f"\n  Inter-channel coupling "
+            f"(vs same {len(neighbors)} VitalDB neighbors"
+            f"{': ' + nbrs_id_str if nbrs_id_str else ''}):"
+        )
+
+        # ── Rule 1: HR:RR ratio ─────────────────────────────────────────
+        if rr_arr is not None:
+            finite_rr = rr_arr[np.isfinite(rr_arr)]
+            if finite_rr.size:
+                rr_mean = float(finite_rr.mean())
+                if rr_mean > 0:
+                    sim_ratio = hr_mean / rr_mean
+                    lit_ok = 3.0 <= sim_ratio <= 6.0
+                    out.append(
+                        f"  HR:RR ratio: {sim_ratio:.1f}:1  "
+                        f"(HR={hr_mean:.1f} / RR={rr_mean:.1f})"
+                    )
+                    out.append(
+                        f"    literature [3.0, 6.0] (Loveridge 1984) → "
+                        f"{'OK' if lit_ok else 'OUT-OF-RANGE'}"
+                    )
+                    ratios: list[float] = []
+                    for n in neighbors:
+                        m = n["subject"].get("metrics", {})
+                        h, r = m.get("hr_mean_bpm"), m.get("rr_mean_bpm")
+                        if (isinstance(h, (int, float))
+                            and isinstance(r, (int, float)) and r > 0):
+                            ratios.append(h / r)
+                    if len(ratios) >= 3:
+                        q5, q50, q95 = (
+                            float(np.quantile(ratios, 0.05)),
+                            float(np.quantile(ratios, 0.50)),
+                            float(np.quantile(ratios, 0.95)),
+                        )
+                        in_nbr = q5 <= sim_ratio <= q95
+                        out.append(
+                            f"    neighbors  [{q5:.1f}, {q50:.1f}, {q95:.1f}] "
+                            f"(n={len(ratios)}) → "
+                            f"{'in-band' if in_nbr else 'OUT-OF-BAND'}"
+                        )
+
+        # ── Rule 2: HR consistency (vitals_HR vs ECG_HR) ────────────────
+        if ecg_arr is not None:
+            ecg_hr: float | None = None
+            try:
+                from agents.post_processor.skills.ecg_realism.metrics import (
+                    compute_ecg_metrics,
+                )
+                ecg_metrics = compute_ecg_metrics(ecg_arr, fs)
+                ecg_hr = ecg_metrics.get("hr_bpm")
+            except Exception:
+                ecg_hr = None
+            if isinstance(ecg_hr, (int, float)) and ecg_hr > 0:
+                sim_delta = abs(ecg_hr - hr_mean)
+                lit_ok = sim_delta <= 5.0
+                out.append(
+                    f"  HR consistency: vitals_HR={hr_mean:.1f} bpm vs "
+                    f"ECG_HR={ecg_hr:.1f} bpm  (Δ={sim_delta:.1f})"
+                )
+                out.append(
+                    f"    literature ≤5 bpm → "
+                    f"{'OK' if lit_ok else 'INCONSISTENT'}"
+                )
+                deltas: list[float] = []
+                for n in neighbors:
+                    m = n["subject"].get("metrics", {})
+                    h, e = m.get("hr_mean_bpm"), m.get("hr_bpm")
+                    if (isinstance(h, (int, float))
+                        and isinstance(e, (int, float))):
+                        deltas.append(abs(h - e))
+                if len(deltas) >= 3:
+                    q95 = float(np.quantile(deltas, 0.95))
+                    in_nbr = sim_delta <= q95
+                    out.append(
+                        f"    neighbors  |Δ| q95={q95:.1f}  "
+                        f"(n={len(deltas)}) → "
+                        f"{'in-band' if in_nbr else 'OUT-OF-BAND'}"
+                    )
+
+        # ── Rule 3: SpO2-HR compensation (literature-only) ──────────────
+        if spo2_arr is not None:
+            finite_spo2 = spo2_arr[np.isfinite(spo2_arr)]
+            if finite_spo2.size:
+                if float(finite_spo2.max()) <= 1.0:
+                    finite_spo2 = finite_spo2 * 100.0
+                spo2_min = float(finite_spo2.min())
+                hr_max = float(finite_hr.max())
+                if spo2_min < 88.0:
+                    if hr_max < 90.0:
+                        out.append(
+                            f"  SpO2-HR compensation: SpO2 min {spo2_min:.0f}% "
+                            f"< 88% but HR max {hr_max:.1f} bpm < 90"
+                        )
+                        out.append(
+                            "    literature: severe desat should drive "
+                            "tachycardia → MISSING"
+                        )
+                    else:
+                        out.append(
+                            f"  SpO2-HR compensation: SpO2 min {spo2_min:.0f}% "
+                            f"< 88%, HR max {hr_max:.1f} bpm — tachycardia "
+                            f"present → OK"
+                        )
+                else:
+                    out.append(
+                        f"  SpO2-HR compensation: SpO2 min {spo2_min:.1f}% "
+                        f"> 88% → skipped (no sustained desat)"
+                    )
+
         return out
 
     def _analyze_cgm(self, arr: np.ndarray) -> list[str]:
@@ -2019,17 +2201,24 @@ class CompareReferenceTool(Tool):
             for w in warnings:
                 lines.append(f"    ⚠ {w}")
 
-        # Empirical priors — quantile bands from the matching PTB-XL Lead III
-        # cohort. PTB-XL records 12-lead ECG and we extract Lead III to match
-        # what Pulse emits, so amplitudes here are directly comparable.
-        priors = _load_ecg_priors()
+        # Empirical priors — quantile bands from the VitalDB cohort. VitalDB
+        # records Lead II (SNUADC/ECG_II) which is approximated to Lead III by
+        # a 0.5× amplitude calibration applied at build time (see
+        # vitals_realism/build_priors.py). All 8 Pulse channels (ECG +
+        # 7 vitals) share the same VitalDB cohort priors, so a per-channel
+        # flag reads as "this patient-day's ECG looks like / doesn't look
+        # like the same patient's vitals" — the coupling that motivated
+        # the unified source.
+        priors = _load_vitals_priors()
         if priors:
-            cohort_key = _select_ecg_cohort(self._bb, priors)
+            cohort_key = _select_vitals_cohort(self._bb, priors)
             cohort = (priors.get("cohorts") or {}).get(cohort_key) or {}
-            cohort_metrics = cohort.get("metrics") or {}
+            # VitalDB nests ECG metrics under the 'ecg' channel key (vs the
+            # flat per-cohort layout PTB-XL used).
+            cohort_metrics = (cohort.get("metrics") or {}).get("ecg") or {}
             if cohort_metrics:
                 lines.append(
-                    f"\n  Empirical priors — PTB-XL Lead III cohort "
+                    f"\n  Empirical priors — VitalDB Lead II×0.5 cohort "
                     f"'{cohort_key}' (n={cohort.get('n')}):"
                 )
                 for key, label in ECG_METRIC_LABELS:
@@ -2051,16 +2240,20 @@ class CompareReferenceTool(Tool):
                             f"q50={q['q50']:.2f}, q95={q['q95']:.2f}] (n={q['n']})"
                         )
 
-            # Phenotype-conditional priors via k-NN over per-subject records.
-            sim = _ecg_features_from_bb(self._bb)
+            # k-NN over VitalDB subjects (same neighbor pool as the 7 vitals
+            # channels, so a Pulse run's ECG and HR / BP / etc. are all
+            # compared against the SAME 5 case-id neighbors).
+            sim = _vitals_features_from_bb(self._bb)
             subjects = priors.get("subjects") or []
             if sim and subjects:
                 neighbors = _knn_neighbors(
                     sim, subjects,
                     cohort_filter=None,
                     k=5,
-                    scales=_ecg_feature_scales(),
-                    same_class_key="scp_superclass",
+                    scales=_vitals_feature_scales(),
+                    same_class_key="department",  # surgical context (Pulse
+                                                  # rarely sets it; falls
+                                                  # back to demographic match)
                 )
                 if neighbors:
                     feat_str = ", ".join(
@@ -2118,60 +2311,6 @@ class CompareReferenceTool(Tool):
                             f"    Match quality: poor (median distance "
                             f"{median_d:.2f}). Treat neighbor band with caution; "
                             f"prefer pooled cohort band above when in doubt."
-                        )
-
-                # Per-neighbor LLM-derived prose summaries (built by
-                # ecg_realism/build_priors.py from real PTB-XL strips).
-                summaries = [
-                    (n["subject"]["id"], n["subject"].get("summary"))
-                    for n in neighbors
-                    if isinstance(n["subject"].get("summary"), dict)
-                       and n["subject"].get("summary")
-                ]
-                if summaries:
-                    lines.append(
-                        "\n  Neighbor exemplar summaries "
-                        "(LLM-derived from real PTB-XL strips):"
-                    )
-                    for sid, summ in summaries:
-                        lines.append(f"    [{sid}]")
-                        for k in (
-                            "qrs_morphology", "rhythm_pattern",
-                            "t_p_wave_features", "noise_character",
-                            "anomalies_observed", "realism_signature",
-                        ):
-                            v = summ.get(k)
-                            if v:
-                                lines.append(f"      {k}: {v}")
-
-            # Sensor-level priors — pooled across all PTB-XL strips.
-            sp = priors.get("sensor_priors") or {}
-            if sp:
-                bw = sp.get("baseline_wander_mv_pp") or {}
-                pl50 = sp.get("powerline_50hz_mv_rms") or {}
-                snr_q = sp.get("snr_db") or {}
-                if bw or pl50 or snr_q:
-                    lines.append(
-                        f"\n  Sensor-level priors — {sp.get('device','?')} "
-                        f"(pooled n_strips={sp.get('n_strips_pooled')}):"
-                    )
-                    def _fmt(q: dict, key: str, fmt: str = ".3f") -> str:
-                        v = q.get(key)
-                        return format(v, fmt) if isinstance(v, (int, float)) else "?"
-                    if bw:
-                        lines.append(
-                            f"    Baseline wander pp: q50={_fmt(bw,'q50')} mV "
-                            f"(IQR {_fmt(bw,'q25')}-{_fmt(bw,'q75')})"
-                        )
-                    if pl50:
-                        lines.append(
-                            f"    50 Hz powerline RMS: q50={_fmt(pl50,'q50','.4f')} mV "
-                            f"(IQR {_fmt(pl50,'q25','.4f')}-{_fmt(pl50,'q75','.4f')})"
-                        )
-                    if snr_q:
-                        lines.append(
-                            f"    SNR (dB): q50={_fmt(snr_q,'q50','.1f')} "
-                            f"(IQR {_fmt(snr_q,'q25','.1f')}-{_fmt(snr_q,'q75','.1f')})"
                         )
 
         return lines

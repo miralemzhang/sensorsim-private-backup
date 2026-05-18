@@ -102,6 +102,34 @@ def _clip(arr: np.ndarray, lo: float, hi: float) -> np.ndarray:
     return out
 
 
+def _slice_mid_case(col: np.ndarray, fs: float,
+                    window_s: float = 60.0,
+                    target_offset_s: float = 30 * 60) -> np.ndarray:
+    """Return a fixed *window_s*-second slice from *col*, centered on the
+    30-min mid-case mark (post-induction, stable intra-op).
+
+    Falls back to the last *window_s* seconds if the case is shorter
+    than (target_offset + window) or if the chosen window has > 5% NaN.
+
+    Applied to all 8 channels at priors-build time so every per-case
+    metric (HR, BP, SpO2, RR, TV, temp, ECG) describes the same temporal
+    snapshot. Without this, the 7 numeric tracks would average over the
+    full case (often hours) while ECG would use a 60-s slice — different
+    physiological time-scales producing inconsistent cohort bands.
+    """
+    total = col.size
+    want = int(window_s * fs)
+    if total <= want:
+        return col
+    start = min(int(target_offset_s * fs), max(0, total - want))
+    end = start + want
+    slice_ = col[start:end]
+    if slice_.size and np.isfinite(slice_).mean() < 0.95:
+        start = max(0, total - want)
+        slice_ = col[start:]
+    return slice_
+
+
 def _process_case(caseid: int, demographics: dict, *, max_duration_s: int = None,
                   include_ecg: bool = True) -> CaseMetrics | None:
     import vitaldb
@@ -116,13 +144,16 @@ def _process_case(caseid: int, demographics: dict, *, max_duration_s: int = None
     if max_duration_s is not None and arr.shape[0] > max_duration_s:
         arr = arr[:max_duration_s]
 
-    # Compute per-channel metrics
+    # Compute per-channel metrics on the same 60-s mid-case slice that
+    # ECG uses, so all 8 channels' priors describe the same temporal
+    # snapshot of each surgical case.
     out_metrics: dict[str, dict[str, float]] = {}
     for channel, track in TRACK_MAP.items():
         col_idx = tracks_to_pull.index(track)
         col = arr[:, col_idx]
         lo, hi = CLIP_RANGES[channel]
         col = _clip(col, lo, hi)
+        col = _slice_mid_case(col, fs=1.0)
         if channel == "heart_rate":
             m = compute_hr_metrics(col, fs=1.0)
         elif channel == "sbp":
@@ -141,32 +172,20 @@ def _process_case(caseid: int, demographics: dict, *, max_duration_s: int = None
             m = {}
         out_metrics[channel] = m
 
-    # ECG II — pull a 60-sec slice mid-case and compute morphology metrics.
-    # Per-second numerics don't capture per-beat morphology; we need the
-    # native 500-Hz waveform here.
+    # ECG II — pull native-rate waveform and slice with the same mid-case
+    # rule used for the 7 numeric channels above. All 8 channels' metrics
+    # now describe the same 60-s temporal snapshot per case.
     if include_ecg:
         try:
             from agents.post_processor.skills.ecg_realism.metrics import compute_ecg_metrics
             ecg_arr = vitaldb.load_case(caseid, [ECG_TRACK], interval=1.0/ECG_SAMPLE_FS_HZ)
             if ecg_arr is not None and ecg_arr.size > 0:
-                ecg_col = ecg_arr[:, 0]
-                # Mid-case 60-sec window, post-induction (~30 min in or
-                # later half of case if case is shorter).
-                total = ecg_col.size
-                want = int(ECG_SAMPLE_DURATION_S * ECG_SAMPLE_FS_HZ)
-                start = min(int(30 * 60 * ECG_SAMPLE_FS_HZ), max(0, total - want))
-                end = start + want
-                if end <= total:
-                    slice_ = ecg_col[start:end]
-                    finite_pct = float(np.mean(np.isfinite(slice_)))
-                    if finite_pct > 0.95:
-                        out_metrics["ecg"] = compute_ecg_metrics(slice_, ECG_SAMPLE_FS_HZ)
-                    else:
-                        # Try the latter half as fallback
-                        start2 = max(0, total - want)
-                        slice2 = ecg_col[start2:]
-                        if np.mean(np.isfinite(slice2)) > 0.95:
-                            out_metrics["ecg"] = compute_ecg_metrics(slice2, ECG_SAMPLE_FS_HZ)
+                slice_ = _slice_mid_case(
+                    ecg_arr[:, 0], fs=ECG_SAMPLE_FS_HZ,
+                    window_s=ECG_SAMPLE_DURATION_S,
+                )
+                if np.isfinite(slice_).mean() > 0.95:
+                    out_metrics["ecg"] = compute_ecg_metrics(slice_, ECG_SAMPLE_FS_HZ)
         except Exception:
             logger.warning("case %s: ECG II extraction failed", caseid, exc_info=True)
 
@@ -238,19 +257,50 @@ def _quantiles(values: Iterable[float]) -> dict | None:
     }
 
 
+def _keep_keys_per_channel() -> dict[str, set[str]]:
+    """Whitelist of metric keys to retain per channel, mirroring the
+    trimmed runtime label tables. Anything not listed is dropped at
+    build time so the priors JSON stays compact and the build doesn't
+    persist quantile bands no consumer reads.
+    """
+    from agents.post_processor.skills.vitals_realism.metrics import METRIC_LABELS
+    from agents.post_processor.skills.ecg_realism.metrics import ECG_METRIC_LABELS
+    keep: dict[str, set[str]] = {}
+    # Vitals: blood_pressure_sbp and _dbp both map to 'sbp' / 'dbp'
+    # channel keys in the priors JSON; merge them onto the channel name.
+    label_to_channel = {
+        "heart_rate":          "heart_rate",
+        "blood_pressure_sbp":  "sbp",
+        "blood_pressure_dbp":  "dbp",
+        "spo2":                "spo2",
+        "respiration":         "respiration",
+        "tidal_volume":        "tidal_volume",
+        "temperature":         "temperature",
+    }
+    for label_key, labels in METRIC_LABELS.items():
+        ch = label_to_channel.get(label_key, label_key)
+        keep.setdefault(ch, set()).update(k for k, _ in labels)
+    keep["ecg"] = {k for k, _ in ECG_METRIC_LABELS}
+    return keep
+
+
 def _build_cohort(cases: list[CaseMetrics], *, label: str) -> dict | None:
     if not cases:
         return None
     cohort_metrics: dict[str, dict[str, dict]] = {}
+    keep = _keep_keys_per_channel()
     # ECG is the 8th channel — included as "ecg" alongside the 7 vitals
     all_channels = list(TRACK_MAP.keys()) + ["ecg"]
     for channel in all_channels:
+        wanted = keep.get(channel, set())
         # Collect every metric key seen across cases, build quantile bands
         all_keys: set[str] = set()
         for c in cases:
             all_keys.update((c.metrics.get(channel) or {}).keys())
         per_channel: dict[str, dict] = {}
         for k in sorted(all_keys):
+            if wanted and k not in wanted:
+                continue
             band = _quantiles((c.metrics.get(channel) or {}).get(k) for c in cases)
             if band is not None:
                 per_channel[k] = band
@@ -265,6 +315,13 @@ def _build_cohort(cases: list[CaseMetrics], *, label: str) -> dict | None:
 
 def _build_subjects(cases: list[CaseMetrics]) -> list[dict]:
     """Per-case records for k-NN matching."""
+    keep = _keep_keys_per_channel()
+    # Union of all retained metric names across channels — the flat
+    # ``subjects[*].metrics`` dict is consulted by name, not by channel,
+    # so this is what the kNN side actually needs.
+    keep_flat: set[str] = set()
+    for s in keep.values():
+        keep_flat.update(s)
     out = []
     for c in cases:
         feat: dict = {"age_yr": c.age, "sex": 1 if c.sex == "M" else 0}
@@ -273,10 +330,13 @@ def _build_subjects(cases: list[CaseMetrics]) -> list[dict]:
         if c.weight_kg is not None: feat["weight_kg"] = c.weight_kg
         if "heart_rate" in c.metrics and "hr_mean_bpm" in c.metrics["heart_rate"]:
             feat["baseline_hr_bpm"] = c.metrics["heart_rate"]["hr_mean_bpm"]
-        # Metrics: flatten one level — channel.metric_name
+        # Metrics: flatten one level — channel.metric_name. Drop keys the
+        # runtime no longer flags so the priors JSON stays compact.
         flat_metrics: dict[str, float] = {}
         for ch, mdict in c.metrics.items():
             for k, v in mdict.items():
+                if k not in keep_flat:
+                    continue
                 flat_metrics[k] = round(float(v), 4)
         out.append({
             "id": str(c.caseid),

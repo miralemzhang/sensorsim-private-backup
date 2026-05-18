@@ -354,19 +354,19 @@ ECG_METRIC_KEYS: tuple[str, ...] = (
 
 # Human-friendly labels for the empirical-band table surfaced by
 # CompareReferenceTool when emitting the ECG branch.
+# Metric set restricted to entries that are robust at Pulse's 50 Hz
+# native output rate. Dropped metrics either need sub-10 ms timing
+# precision (QRS/QT/PR width, T-wave delineation), accurate R-peak
+# amplitude capture (R amp can be missed by 50% at 50 Hz), or are
+# aliased into garbage (mains hum at 50/60 Hz with fs=50). The cohort
+# priors still contain quantile bands for the dropped metrics; the
+# runtime comparator iterates over this list, so trimming here removes
+# them from the displayed flags without requiring a priors rebuild.
 ECG_METRIC_LABELS: tuple[tuple[str, str], ...] = (
     ("hr_bpm",                "HR (bpm)"),
     ("sdnn_ms",               "SDNN (ms)"),
     ("rmssd_ms",              "RMSSD (ms)"),
     ("rr_cv_pct",             "RR CV (%)"),
-    ("qrs_duration_ms",       "QRS (ms)"),
-    ("qt_interval_ms",        "QT (ms)"),
-    ("qtc_bazett_ms",         "QTc Bazett (ms)"),
-    ("pr_interval_ms",        "PR (ms)"),
-    ("r_amplitude_mv",        "R amp (mV)"),
-    ("t_amplitude_mv",        "T amp (mV)"),
     ("baseline_wander_mv_pp", "Baseline wander pp (mV)"),
-    ("powerline_50hz_mv_rms", "50 Hz powerline RMS (mV)"),
-    ("powerline_60hz_mv_rms", "60 Hz powerline RMS (mV)"),
     ("snr_db",                "SNR (dB)"),
 )

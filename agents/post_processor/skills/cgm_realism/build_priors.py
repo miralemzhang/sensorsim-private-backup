@@ -120,10 +120,10 @@ class PeriodMetrics:
 
     Each row corresponds to one (patient, day) — the metrics are computed on
     a 96-sample (24h × 15-min) clean window. Sensor-level fields (noise σ,
-    dropout, calibration pairs) are workbook-level: noise/dropout repeat
-    across all days of the same workbook (de-dup'd downstream by patient
-    averaging); calibration pairs are attached to ``day_idx == 0`` only to
-    avoid duplicating the same pair list N times across N days.
+    calibration pairs) are workbook-level: the noise estimate repeats across
+    all days of the same workbook (de-dup'd downstream by patient averaging);
+    calibration pairs are attached to ``day_idx == 0`` only to avoid
+    duplicating the same pair list N times across N days.
     """
 
     patient_id: str
@@ -145,7 +145,6 @@ class PeriodMetrics:
     diurnal_mean_mgdl: list[float]  # 24 hour-of-day bins
     # Sensor-level stats (device-level, pooled across cohorts downstream).
     noise_sigma_mgdl: float          # residual SD vs 1h rolling mean (workbook-level)
-    dropout_rate_pct: float          # % NaN samples in raw 15-min grid (workbook-level)
     cgm_cbg_pairs: list[tuple[float, float]]  # (cgm, cbg) for calibration fit
     # Per-day identity (added in schema v3).
     day_idx: int = 0                  # 0-based index within the patient's workbook
@@ -396,13 +395,13 @@ def _serialize_event(e: dict) -> dict:
 
 def _compute_workbook_sensor_stats(
     df: pd.DataFrame,
-) -> tuple[np.ndarray, np.ndarray, float, float, list[tuple[float, float]]] | None:
+) -> tuple[np.ndarray, np.ndarray, float, list[tuple[float, float]]] | None:
     """Compute workbook-level inputs and sensor stats.
 
-    Returns (cgm_full, timestamps_full, noise_sigma, dropout_pct, pairs) or
-    ``None`` if the workbook lacks required columns or data. Sensor stats
-    are computed once per workbook (not per day) because they describe the
-    device's behavior over its entire wear period.
+    Returns (cgm_full, timestamps_full, noise_sigma, pairs) or ``None`` if
+    the workbook lacks required columns or data. Sensor stats are computed
+    once per workbook (not per day) because they describe the device's
+    behavior over its entire wear period.
     """
     cgm_col = _find_column(df.columns, "cgm")
     cbg_col = _find_column(df.columns, "cbg")
@@ -423,7 +422,6 @@ def _compute_workbook_sensor_stats(
         pd.Series(cgm_v_full).rolling(window=4, center=True, min_periods=2).mean()
     ).to_numpy()
     noise_sigma = float(np.nanstd(cgm_v_full - smooth))
-    dropout_pct = float((~valid).sum() / len(cgm) * 100) if len(cgm) > 0 else 0.0
 
     pairs: list[tuple[float, float]] = []
     if cbg_col is not None:
@@ -433,7 +431,7 @@ def _compute_workbook_sensor_stats(
             if 30 <= c <= 500 and 30 <= b <= 500:
                 pairs.append((float(c), float(b)))
 
-    return cgm, timestamps, noise_sigma, dropout_pct, pairs
+    return cgm, timestamps, noise_sigma, pairs
 
 
 def _events_in_window(
@@ -468,7 +466,6 @@ def _compute_day_period(
     regimen: str,
     day_idx: int,
     workbook_noise_sigma: float,
-    workbook_dropout_pct: float,
     workbook_pairs: list[tuple[float, float]],
     workbook_events: list[dict] | None = None,
 ) -> PeriodMetrics | None:
@@ -540,7 +537,6 @@ def _compute_day_period(
         decimated_trace_mgdl=[float(x) for x in cgm_day],
         notable_events=_top_events(cgm_day, timestamps_day),
         noise_sigma_mgdl=workbook_noise_sigma,
-        dropout_rate_pct=workbook_dropout_pct,
         # Caller is responsible for passing pairs only on the first day of
         # each workbook so the per-patient calibration fit doesn't double-
         # count the same (cgm, cbg) samples N times across N days.
@@ -790,24 +786,19 @@ def _fit_calibration_per_patient(
 def _build_sensor_priors(all_periods: list[PeriodMetrics]) -> dict:
     """Pool every patient's sensor stats across cohorts (T1DM + T2DM).
 
-    Sensor noise / dropout / calibration drift are device properties of the
+    Sensor noise / calibration drift are device properties of the
     FreeStyle Libre H, not disease properties — so pooling 112 patients is
     statistically valid and far more robust than n=12.
     """
     # Per-patient aggregation
     by_patient_noise: dict[str, list[float]] = {}
-    by_patient_dropout: dict[str, list[float]] = {}
     by_patient_pairs: dict[str, list[tuple[float, float]]] = {}
     for p in all_periods:
         by_patient_noise.setdefault(p.patient_id, []).append(p.noise_sigma_mgdl)
-        by_patient_dropout.setdefault(p.patient_id, []).append(p.dropout_rate_pct)
         by_patient_pairs.setdefault(p.patient_id, []).extend(p.cgm_cbg_pairs)
 
     noise_per_pat = [
         float(np.nanmean(v)) for v in by_patient_noise.values() if v
-    ]
-    dropout_per_pat = [
-        float(np.nanmean(v)) for v in by_patient_dropout.values() if v
     ]
     a_list, b_list = _fit_calibration_per_patient(by_patient_pairs)
     n_pairs_total = sum(len(p) for p in by_patient_pairs.values())
@@ -820,7 +811,6 @@ def _build_sensor_priors(all_periods: list[PeriodMetrics]) -> dict:
         "n_paired_cgm_cbg_total": n_pairs_total,
         "n_subjects_with_calibration_fit": n_pat_with_pairs,
         "noise_sigma_mgdl": _quantiles(noise_per_pat),
-        "dropout_rate_pct": _quantiles(dropout_per_pat),
         "calibration_drift": {
             "model": "CGM = a * CBG + b (per-patient OLS, fingerstick CBG as reference)",
             "a_gain": _quantiles(a_list),
@@ -867,7 +857,7 @@ def _scan_cohort(folder: Path, cohort_label: str) -> list[PeriodMetrics]:
         if sensor is None:
             logger.warning("Skipped (insufficient data): %s", path.name)
             continue
-        cgm_full, timestamps_full, noise_sigma, dropout_pct, pairs = sensor
+        cgm_full, timestamps_full, noise_sigma, pairs = sensor
         regimen = _classify_regimen(df)
         workbook_events = _extract_workbook_events(df)
 
@@ -891,7 +881,6 @@ def _scan_cohort(folder: Path, cohort_label: str) -> list[PeriodMetrics]:
                 regimen=regimen,
                 day_idx=day_idx,
                 workbook_noise_sigma=noise_sigma,
-                workbook_dropout_pct=dropout_pct,
                 workbook_pairs=pairs if first_window else [],
                 workbook_events=workbook_events,
             )
@@ -1168,8 +1157,7 @@ def smoke_check(priors: dict) -> None:
         f"calib_fit_subj={sp['n_subjects_with_calibration_fit']}"
     )
     print(
-        f"    noise_sigma q50={sp['noise_sigma_mgdl']['q50']:.2f} mg/dL  "
-        f"dropout q50={sp['dropout_rate_pct']['q50']:.2f}%"
+        f"    noise_sigma q50={sp['noise_sigma_mgdl']['q50']:.2f} mg/dL"
     )
     print(
         f"    a_gain q50={a['q50']:.3f}  b_offset q50={b['q50']:+.2f} mg/dL"

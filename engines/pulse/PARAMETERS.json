@@ -15,13 +15,13 @@
     "duration_s": {
       "type": "float",
       "description": "Total simulation duration",
-      "default": 10.0,
-      "range": [30, 3600],
+      "default": 60.0,
+      "range": [30, 90],
       "unit": "seconds",
       "group": "simulation",
       "priority": "always_set",
       "semantic_role": "duration",
-      "agent_hint": "Set based on the scenario length described in the narrative. Short episodes (arrhythmia, injection) need 30-60s. Exercise scenarios need 120-300s. Monitoring scenarios can be 600-3600s."
+      "agent_hint": "Pulse runs are clamped to 30-90s so metrics align with the VitalDB cohort priors (built from 60-s mid-case slices). Pick 30-60s for short clinical strips (arrhythmia onset, hemorrhage, acute stress, single-channel snapshots) and up to 90s for slightly longer transients. Exercise / long-monitoring scenarios are out of scope at this cap — they would inflate variability metrics relative to the 60-s priors and bias the diagnostician's repair loop."
     },
     "sampling_rate_hz": {
       "type": "float",
