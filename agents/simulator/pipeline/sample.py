@@ -15,9 +15,12 @@ by drawing ONE bank entry and overwriting both ``poses`` and
 
 from __future__ import annotations
 
+import functools
+import json
 import logging
 import random
 import re
+from pathlib import Path
 
 from agents.simulator.blackboard import BatchBlackboard, Candidate
 from agents.simulator.deps import AgentDeps
@@ -62,6 +65,9 @@ def run_sample(deps: AgentDeps, bb: BatchBlackboard, *, seed: int | None = None)
         _apply_placement_perturbation_pool(
             sampled, placement_perturbation_pool, seed=seed
         )
+    elif bb.engine_name == "mgipsim":
+        _synthesize_mgipsim_demographics(sampled, rng=random.Random(seed))
+        _enforce_mgipsim_dose_band(sampled, schema, rng=random.Random(seed))
 
     # Run engine.validate_params to mark obvious junk as invalid up front.
     try:
@@ -91,6 +97,11 @@ def run_sample(deps: AgentDeps, bb: BatchBlackboard, *, seed: int | None = None)
                 if pp_reason is not None:
                     status = "invalid"
                     prune_reason = pp_reason
+        if status == "sampled" and bb.engine_name == "mgipsim":
+            dose_reason = _validate_mgipsim_dose(params)
+            if dose_reason is not None:
+                status = "invalid"
+                prune_reason = dose_reason
         bb.candidates.append(
             Candidate(
                 index=i,
@@ -361,6 +372,279 @@ def _validate_pulse_patient_bmi(params: dict) -> str | None:
             f"(height_cm={h_cm}, weight_kg={w_kg})"
         )
     return None
+
+
+# ── mgipsim insulin-dose self-consistency (random-patient branch) ──
+# When patient_names is null, the demographic_override fields are sampled
+# independently of one another. body_weight ∈ [30, 200] kg, but basal_rate ∈
+# [0.1, 5.0] U/h is NOT body-aware: a light patient can draw 4+ U/h of basal — a
+# *sustained* insulin over-dose that drags the ExtHovorka glucose ODE into severe
+# hypoglycemia / below zero (the model has no glucose floor). We re-couple
+# basal_rate to body_weight using a ceiling fit from the 20 preset ExtHovorka
+# Patient_*.json demographics + a forward-sim sweep on this engine:
+#   preset basal / body_weight ∈ [0.006, 0.033] U/h/kg (mean 0.0147)
+# A 40-candidate forward-sim sweep on this engine shows basal/kg is the clean,
+# dominant predictor of the daily glucose minimum (sustained basal, unlike the
+# transient meal bolus, sets the floor):
+#   basal/kg ≤ 0.016 -> min BG ≥ 70 (safe);  basal/kg ~0.016-0.018 -> realistic
+#   hypoglycemia (min ~40-70);  basal/kg > 0.020 -> reliably crashes toward 0.
+# The cap is deliberately set at 0.020 (a bit above the safe-only boundary, still
+# well under the preset max 0.033) so that the hypoglycemia regime is REPRESENTED
+# in the data rather than sanitized away — trajectories that crash below the
+# Stage-8 floor are caught there, but those that settle into realistic hypo are
+# delivered. carb_insulin_ratio is already sampled within the safe preset band
+# [14, 24.5], so it is left untouched. Bolus (carb) over-dose is *transient* (it
+# recovers) and already bounded by the carb-range schema; it is handled by the
+# coarse validator backstop below + the Stage-8 output check, not by clipping carbs.
+_MGIPSIM_BASAL_PER_KG_CAP = 0.020     # U/h/kg ceiling — re-couple basal to weight
+_MGIPSIM_BASAL_PER_KG_INJECT = 0.014  # ~preset-mean, used only if basal_rate absent
+_MGIPSIM_SCHEMA_BASAL_MIN = 0.1       # basal_rate schema floor
+_MGIPSIM_ICR_RANGE = (14.0, 24.5)
+_MGIPSIM_TDD_PER_KG_MAX = 1.3  # coarse worst-case over-dose backstop (U/kg/day)
+_MGIPSIM_MAIN_MEALS = ("breakfast", "lunch", "dinner")
+_MGIPSIM_SNACK_MEALS = ("am_snack", "pm_snack")
+# Engine random-branch defaults (VirtualPatient.generate_demographic_info except
+# branch) — used by the validator to reflect what the engine WILL apply when a
+# field is somehow unset.
+_MGIPSIM_ENGINE_DEFAULT_ICR = 12.239
+_MGIPSIM_ENGINE_DEFAULT_BASAL_RATE = 1.7
+
+
+def _mgipsim_worst_case_tdd(params: dict, icr: float, basal_rate: float) -> float:
+    """Worst-case total daily insulin dose (U) for a candidate.
+
+    Bolus uses the UPPER bound of each meal's carb range because the engine
+    draws the realized carb amount uniformly within the range at simulate-time
+    (generate_carb_signal.generate_carb_magnitudes_singlescale) — the agent only
+    sees the range here, so we budget against the worst case it could draw.
+    Basal is the U/h infusion rate over 24 h (generate_basal_insulin consumes
+    demographic_info.basal, i.e. the basal_rate param).
+    """
+    bolus_mult = params.get("bolus_multiplier", 1.0) or 1.0
+    basal_mult = params.get("basal_multiplier", 1.0) or 1.0
+    daily_basal = basal_rate * 24.0 * basal_mult
+    daily_bolus = 0.0
+    for meal in _MGIPSIM_MAIN_MEALS + _MGIPSIM_SNACK_MEALS:
+        rng_ = params.get(f"{meal}_carb_range")
+        if isinstance(rng_, (list, tuple)) and len(rng_) == 2:
+            daily_bolus += float(rng_[1]) / icr
+    daily_bolus *= bolus_mult
+    return daily_basal + daily_bolus
+
+
+def _enforce_mgipsim_dose_band(
+    candidates: list[dict],
+    schema,
+    *,
+    rng: random.Random,
+) -> None:
+    """For random-patient (``patient_names`` null) candidates, re-couple the basal
+    insulin rate to the sampled ``body_weight``.
+
+    Mirrors ``_enforce_pulse_bmi_band`` (which redraws weight conditional on
+    height): ``basal_rate``'s schema range [0.1, 5.0] U/h is not body-aware, so
+    independent sampling routinely produces a basal rate far out of proportion to
+    a light ``body_weight`` — a sustained over-dose that drives glucose into
+    severe hypoglycemia / negative territory. Cap ``basal_rate`` at
+    ``body_weight * _MGIPSIM_BASAL_PER_KG_CAP``; lower draws are kept to preserve
+    sampler diversity (and scenario hypo/hyper intent is still expressed via
+    ``basal_multiplier``). ``carb_insulin_ratio`` is left as sampled — it is
+    already drawn within the safe preset band [14, 24.5]. Carbs are NOT clipped
+    here: bolus over-dose is transient and schema-bounded, so it is left to the
+    validator backstop + the Stage-8 output check. Skipped on the preset-patient
+    path. ``schema`` is accepted for signature parity with the other enforcers.
+    """
+    for params in candidates:
+        if params.get("patient_names"):  # preset-patient path: respect loaded demographics
+            continue
+        bw = params.get("body_weight")
+        if not isinstance(bw, (int, float)) or bw <= 0:
+            continue
+        # carb_insulin_ratio (always_set) is sampled within the safe preset range
+        # [14, 24.5]; only fill if somehow absent.
+        if not isinstance(params.get("carb_insulin_ratio"), (int, float)):
+            params["carb_insulin_ratio"] = rng.uniform(*_MGIPSIM_ICR_RANGE)
+        # Re-couple basal_rate to body weight: cap at the body-scaled ceiling.
+        basal_cap = max(bw * _MGIPSIM_BASAL_PER_KG_CAP, _MGIPSIM_SCHEMA_BASAL_MIN)
+        br = params.get("basal_rate")
+        if isinstance(br, (int, float)):
+            params["basal_rate"] = min(br, basal_cap)
+        else:
+            params["basal_rate"] = bw * _MGIPSIM_BASAL_PER_KG_INJECT
+
+
+def _validate_mgipsim_dose(params: dict) -> str | None:
+    """Insulin over-dose backstop for random-patient (``patient_names`` null)
+    candidates. Mirrors ``_validate_pulse_patient_bmi``.
+
+    Computes worst-case total daily insulin dose (using each meal's carb upper
+    bound and the effective ICR/basal the engine will apply) and rejects when
+    it exceeds ``_MGIPSIM_TDD_PER_KG_MAX`` U/kg/day — the over-dosing regime that
+    drives the ExtHovorka glucose ODE below zero. Catches candidates the enforce
+    step could not fix (e.g. basal alone over budget) or that arrived with
+    pre-specified out-of-band demographics. Under-dosing (hyperglycemia) is a
+    legitimate scenario and is NOT rejected.
+    """
+    if params.get("patient_names"):
+        return None
+    bw = params.get("body_weight")
+    if not isinstance(bw, (int, float)) or bw <= 0:
+        return None
+    icr = params.get("carb_insulin_ratio")
+    icr = icr if isinstance(icr, (int, float)) and icr > 0 else _MGIPSIM_ENGINE_DEFAULT_ICR
+    basal_rate = params.get("basal_rate")
+    basal_rate = (
+        basal_rate if isinstance(basal_rate, (int, float)) and basal_rate > 0
+        else _MGIPSIM_ENGINE_DEFAULT_BASAL_RATE
+    )
+    tdd = _mgipsim_worst_case_tdd(params, icr, basal_rate)
+    ratio = tdd / bw
+    # Small margin so the enforce step's own clip (which targets exactly the cap)
+    # is not re-flagged by floating-point rounding.
+    if ratio > _MGIPSIM_TDD_PER_KG_MAX * 1.02:
+        return (
+            f"mgipsim insulin over-dose: worst-case TDD/BW={ratio:.2f} > "
+            f"{_MGIPSIM_TDD_PER_KG_MAX} U/kg/day (ICR={icr:.1f}, basal_rate={basal_rate:.2f}, "
+            f"body_weight={bw})"
+        )
+    return None
+
+
+# ── mgipsim demographic joint sampler (fit to preset ExtHovorka patients) ──
+# The 9 demographic_info fields in the 20 shipped Patient_*.json are mutually
+# consistent: each preset is a coherent virtual patient (basal scaled to weight,
+# ISF/ICR in clinical proportion, HbA1c well-controlled, waist matched to body
+# size). The mechanical sampler instead draws each field INDEPENDENTLY over its
+# (much wider) PARAMETERS range, producing physiologically incoherent patients —
+# e.g. a 63 kg / 167 cm adult with a 57 cm waist and HbA1c 13.9 — which, fed to the
+# HCL0 MPC, drive runaway hypoglycemia. We replace the independent draws on the
+# random-patient branch with draws from a joint distribution FIT TO the 20 presets:
+# a multivariate normal in log space (all 9 fields are strictly positive) with
+# diagonal shrinkage (n=20, p=9 → regularize the 36 off-diagonal correlations that
+# would otherwise be overfit). body_weight, when already chosen (bank/narrative),
+# is preserved and the other 8 fields are drawn CONDITIONAL on it; otherwise the
+# full 9-vector is drawn. Outputs are clipped to the preset per-field [min, max] so
+# synthesized patients never leave the observed real support ("真实可信" — faithful
+# to the presets). The existing _enforce_mgipsim_dose_band / _validate_mgipsim_dose
+# remain downstream as cheap safety backstops.
+_MGIPSIM_PRESET_DIR = (
+    Path(__file__).resolve().parents[3]
+    / "engines/mgipsim/pymgipsim/VirtualPatient/Models/T1DM/ExtHovorka/Patients"
+)
+# (preset demographic_info key, candidate-param key). body_weight FIRST — it is the
+# conditioning variable for the conditional-Gaussian path.
+_MGIPSIM_DEMO_FIELDS = (
+    ("body_weight", "body_weight"),
+    ("basal", "basal_rate"),
+    ("height", "height"),
+    ("total_daily_basal", "total_daily_basal"),
+    ("carb_insulin_ratio", "carb_insulin_ratio"),
+    ("resting_heart_rate", "resting_heart_rate"),
+    ("correction_bolus", "correction_bolus"),
+    ("HbA1c", "HbA1c"),
+    ("waist_size", "waist_size"),
+)
+_MGIPSIM_DEMO_SHRINKAGE = 0.15  # diagonal-shrinkage weight on the log-space covariance
+# The presets are all normal-renal, well-controlled patients; the faithful default
+# is normal kidney function (renal_function drives the eGFR range that scales insulin
+# clearance — impaired renal function compounds hypoglycemia).
+_MGIPSIM_PRESET_RENAL_FUNCTION = 1
+
+
+@functools.lru_cache(maxsize=1)
+def _fit_mgipsim_demographic_joint():
+    """Fit a log-space multivariate normal to the preset ExtHovorka patients.
+
+    Returns ``(mu, cov, lo, hi)`` where ``mu``/``cov`` are in log space over
+    ``_MGIPSIM_DEMO_FIELDS`` order and ``lo``/``hi`` are the preset per-field
+    [min, max] in LINEAR space (used to clip synthesized outputs). Returns ``None``
+    when numpy is missing, the preset directory is absent, or fewer than 5 usable
+    patients are found — callers then fall back to the independent-sample values
+    (still capped by ``_enforce_mgipsim_dose_band``). Cached: the fit is computed
+    once per process.
+    """
+    try:
+        import numpy as np
+    except Exception:
+        return None
+    if not _MGIPSIM_PRESET_DIR.is_dir():
+        return None
+    rows: list[list[float]] = []
+    for fp in sorted(_MGIPSIM_PRESET_DIR.glob("Patient_*.json")):
+        try:
+            demo = json.loads(fp.read_text())["demographic_info"]
+            row = [float(demo[k]) for k, _ in _MGIPSIM_DEMO_FIELDS]
+        except Exception:
+            continue
+        if all(v > 0 for v in row):  # log-transform requires strict positivity
+            rows.append(row)
+    if len(rows) < 5:
+        return None
+    X = np.asarray(rows, dtype=float)
+    lo = X.min(axis=0)
+    hi = X.max(axis=0)
+    log_x = np.log(X)
+    mu = log_x.mean(axis=0)
+    cov = np.cov(log_x, rowvar=False)
+    # Diagonal shrinkage: keep the marginal variances, damp the correlations that a
+    # 20-sample covariance over-fits. Also guarantees a positive-definite matrix.
+    a = _MGIPSIM_DEMO_SHRINKAGE
+    cov = (1.0 - a) * cov + a * np.diag(np.diag(cov))
+    return mu, cov, lo, hi
+
+
+def _synthesize_mgipsim_demographics(
+    candidates: list[dict],
+    *,
+    rng: random.Random,
+) -> None:
+    """Replace the independently-sampled demographics with draws from the preset-fit
+    joint (see :func:`_fit_mgipsim_demographic_joint`) on the random-patient branch.
+
+    For each ``patient_names``-null candidate: preserve ``body_weight`` if present
+    and draw the other 8 fields CONDITIONAL on it (conditional Gaussian); otherwise
+    draw the full 9-vector and set ``body_weight`` too. Drawn values are exp-ed back
+    from log space and clipped to the preset per-field range so no synthesized patient
+    leaves the observed real support. ``renal_function`` is pinned to normal (the
+    presets carry no renal impairment). Preset-patient candidates are left untouched.
+    No-op (leaving the mechanically-sampled values for the dose-band step) when the
+    fit is unavailable.
+    """
+    fit = _fit_mgipsim_demographic_joint()
+    if fit is None:
+        return
+    import numpy as np
+
+    mu, cov, lo, hi = fit
+    gen = np.random.default_rng(rng.getrandbits(64))
+    bw_lo, bw_hi = float(lo[0]), float(hi[0])
+    mu_a, cov_aa, cov_ba = mu[0], cov[0, 0], cov[1:, 0]
+    # The conditional covariance does not depend on the conditioning value, so it is
+    # the same for every weight-conditioned candidate — compute it once.
+    cond_cov = cov[1:, 1:] - np.outer(cov_ba, cov_ba) / cov_aa
+
+    for params in candidates:
+        if params.get("patient_names"):  # preset path: respect loaded demographics
+            continue
+        bw = params.get("body_weight")
+        try:
+            if isinstance(bw, (int, float)) and bw > 0:
+                # Condition the other 8 fields on the chosen weight. Clip the predictor
+                # to preset support so an out-of-range weight can't extrapolate the fit.
+                xa = np.log(min(max(float(bw), bw_lo), bw_hi))
+                cond_mu = mu[1:] + cov_ba * (xa - mu_a) / cov_aa
+                vals = np.clip(np.exp(gen.multivariate_normal(cond_mu, cond_cov)),
+                               lo[1:], hi[1:])
+                for j, (_, pkey) in enumerate(_MGIPSIM_DEMO_FIELDS[1:]):
+                    params[pkey] = float(vals[j])
+            else:
+                vals = np.clip(np.exp(gen.multivariate_normal(mu, cov)), lo, hi)
+                for i, (_, pkey) in enumerate(_MGIPSIM_DEMO_FIELDS):
+                    params[pkey] = float(vals[i])
+        except Exception as exc:  # singular draw / numerical issue — keep sampled vals
+            logger.debug("mgipsim demographic synthesis skipped a candidate: %s", exc)
+            continue
+        params["renal_function"] = _MGIPSIM_PRESET_RENAL_FUNCTION
 
 
 def _validate_pulse_item(

@@ -171,10 +171,15 @@ class MemoryStore:
             {
                 "role": "system",
                 "content": (
-                    "You are a memory consolidation agent for a post-simulation processing system. "
-                    "Call the save_memory tool with your consolidation of the conversation. "
-                    "Focus on: what signals were processed, what modifications were applied, "
-                    "what realism issues were found, and what parameters were used."
+                    "You are a memory consolidation agent for a post-simulation processing system.\n\n"
+                    "OUTPUT CONTRACT (mandatory):\n"
+                    "- Your ONLY output is a single call to the `save_memory` tool.\n"
+                    "- Do NOT emit assistant text, narration, or markdown before the tool call.\n"
+                    "- Do NOT explain what you are about to do. Just call the tool.\n"
+                    "- Put the full consolidated memory into the `memory_update` argument.\n\n"
+                    "What to consolidate into `memory_update`: what signals were processed, "
+                    "what modifications were applied, what realism issues were found, "
+                    "and what parameters were used."
                 ),
             },
             {"role": "user", "content": prompt},
@@ -186,7 +191,7 @@ class MemoryStore:
                 messages=chat_messages,
                 tools=_SAVE_MEMORY_TOOL,
                 model=model,
-                max_tokens=2048,
+                max_tokens=8192,
                 temperature=0.1,
                 tool_choice=forced,
             )
@@ -200,7 +205,7 @@ class MemoryStore:
                     messages=chat_messages,
                     tools=_SAVE_MEMORY_TOOL,
                     model=model,
-                    max_tokens=2048,
+                    max_tokens=8192,
                     temperature=0.1,
                     tool_choice="auto",
                 )
@@ -212,7 +217,7 @@ class MemoryStore:
                     response.finish_reason,
                     len(response.content or ""),
                 )
-                return self._fail_or_raw_archive(messages)
+                return self._fail_or_giveup()
 
             args = _normalize_save_memory_args(response.tool_calls[0].arguments)
             logger.debug(

@@ -24,6 +24,8 @@ import logging
 import multiprocessing as mp
 import os
 import traceback
+
+import numpy as np
 from concurrent.futures import ProcessPoolExecutor
 from datetime import datetime, timezone
 from pathlib import Path
@@ -38,6 +40,101 @@ logger = logging.getLogger(__name__)
 
 class ExecuteAborted(RuntimeError):
     """Raised when ``on_execute_failure == 'abort'`` and an engine call fails."""
+
+
+# ── mgipsim Layer-D output guard (authoritative, model-truth) ──
+# Stage 4 prevents the demographic over-dose vector by construction and the
+# engine clamps blood glucose at the CGM "LO" floor (40 mg/dL), so episodic
+# clinical hypoglycemia (level-1 <70, level-2 <54) is PRESERVED and delivered.
+# This guard rejects only trajectories that are pathological as a whole:
+#   1. min-threshold gate: any sample below _MGIPSIM_BG_FLOOR — a defense-in-depth
+#      invariant; post-clip this never fires, but it catches negatives/sub-floor
+#      values if the engine clamp is ever bypassed.
+#   2. duration gate: more than _MGIPSIM_SEVERE_HYPO_MAX_FRAC of the day spent in
+#      level-2 severe hypoglycemia (<= _MGIPSIM_SEVERE_HYPO_MGDL). An episodic hypo
+#      event is well under this; a trace stuck low all day is an over-dosed-to-death
+#      artifact, not a realistic CGM trace.
+# On rejection the guard re-rolls random_seed (same patient, fresh meal/activity
+# draw) a few times. Episodic hypo from a particular meal draw may resolve on
+# re-roll; a sustained demographic over-dose won't, so it correctly rejects.
+_MGIPSIM_BG_FLOOR = 20.0  # mg/dL; below this the ODE has diverged (post-clip: never)
+_MGIPSIM_SEVERE_HYPO_MGDL = 54.0  # level-2 clinical hypoglycemia threshold
+_MGIPSIM_SEVERE_HYPO_MAX_FRAC = 0.5  # reject if >50% of the day is <= 54 mg/dL
+_MGIPSIM_OUTPUT_MAX_RETRIES = 2
+
+
+def _mgipsim_output_reason(result: Any) -> str | None:
+    """Return a reason string if the mgipsim blood_glucose output is pathological
+    as a whole (sub-floor sample, or stuck in severe hypoglycemia most of the
+    day), else None. Episodic clinical hypoglycemia passes."""
+    signals = getattr(result, "signals", None) or {}
+    bg = signals.get("blood_glucose")
+    if bg is None:
+        return None
+    a = np.asarray(bg, dtype=float)
+    if a.size == 0:
+        return None
+    # Gate 1 — min-threshold (defense-in-depth invariant; post-clip won't fire).
+    if a.min() < _MGIPSIM_BG_FLOOR:
+        neg = int((a < 0).sum())
+        suffix = f", {neg} negative" if neg else ""
+        return f"blood_glucose min={a.min():.1f} < floor {_MGIPSIM_BG_FLOOR} mg/dL{suffix}"
+    # Gate 2 — duration: too much of the day in level-2 severe hypoglycemia.
+    severe_frac = float(np.mean(a <= _MGIPSIM_SEVERE_HYPO_MGDL))
+    if severe_frac > _MGIPSIM_SEVERE_HYPO_MAX_FRAC:
+        return (
+            f"blood_glucose spends {severe_frac * 100:.0f}% of the day "
+            f"<= {_MGIPSIM_SEVERE_HYPO_MGDL:.0f} mg/dL "
+            f"(> {_MGIPSIM_SEVERE_HYPO_MAX_FRAC * 100:.0f}% severe-hypo limit)"
+        )
+    return None
+
+
+async def _run_mgipsim_with_output_guard(
+    engine_name: str,
+    params: dict[str, Any],
+    out_dir_str: str,
+    output_format: str,
+    extra: dict[str, Any] | None,
+    max_retries: int,
+):
+    """Run mgipsim, re-rolling ``random_seed`` while the blood_glucose output is
+    non-physiological. Returns ``(result, accepted_params)`` on success, or
+    ``(None, last_reason)`` if every attempt failed the physiology check. Orphan
+    output files written by rejected attempts are removed best-effort.
+    """
+    from engines import EngineRegistry
+
+    base_seed = params.get("random_seed")
+    base_seed = base_seed if isinstance(base_seed, int) else 0
+    last_reason: str | None = None
+    for attempt in range(max_retries + 1):
+        attempt_params = (
+            params if attempt == 0 else {**params, "random_seed": base_seed + attempt}
+        )
+        result = await asyncio.to_thread(
+            EngineRegistry.run,
+            engine_name,
+            attempt_params,
+            output_dir=out_dir_str,
+            output_format=output_format,
+            extra_metadata=extra,
+        )
+        reason = _mgipsim_output_reason(result)
+        if reason is None:
+            return result, attempt_params
+        last_reason = reason
+        logger.info(
+            "execute: mgipsim attempt %d non-physiological (%s); re-rolling seed",
+            attempt, reason,
+        )
+        orphan = getattr(result, "output_path", None)
+        if orphan:
+            try:
+                os.remove(orphan)
+            except OSError:
+                pass
+    return None, last_reason
 
 
 def _resolve_subprocess_runner(engine_name: str):
@@ -163,6 +260,28 @@ async def run_execute_persist(
                     )
                     cand.output_path = summary_dict.get("output_path")
                     cand.signal_summary = summary_dict.get("signal_summary") or {}
+                elif bb.engine_name == "mgipsim":
+                    # Layer-D output guard: re-roll the seed if the produced
+                    # glucose trajectory broke physiology; reject if all attempts
+                    # fail (see _run_mgipsim_with_output_guard).
+                    result, accepted = await _run_mgipsim_with_output_guard(
+                        bb.engine_name,
+                        params,
+                        out_dir_str,
+                        output_format,
+                        extra,
+                        _MGIPSIM_OUTPUT_MAX_RETRIES,
+                    )
+                    if result is None:
+                        cand.status = "execute_rejected"
+                        cand.error = f"non-physiological output: {accepted}"
+                        logger.warning(
+                            "execute: candidate %s rejected (%s)", cand.index, accepted
+                        )
+                        return
+                    params = accepted  # record the seed that produced accepted output
+                    cand.output_path = result.output_path
+                    cand.signal_summary = _signal_summary(result)
                 else:
                     result = await asyncio.to_thread(
                         EngineRegistry.run,
@@ -201,6 +320,7 @@ async def run_execute_persist(
         "attempted": len(survivors),
         "succeeded": sum(1 for c in bb.candidates if c.status == "executed"),
         "failed": sum(1 for c in bb.candidates if c.status == "execute_failed"),
+        "rejected": sum(1 for c in bb.candidates if c.status == "execute_rejected"),
         "subprocess_isolation": requires_isolation,
     }
     bb.record_stage("stage8_execute_persist")

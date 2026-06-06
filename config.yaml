@@ -51,7 +51,7 @@ agents:
     #     is cheap so this can be high; Pulse simulations are slower.
     batch:
       n_candidates: 10                 # N candidates per invocation (overridden by demo script)
-      bank_pool_size: 25               # per-param pool from bank_synth
+      bank_pool_size: 15               # per-param pool from bank_synth
       filter_chunk_size: 10            # candidates per FilterAgent prompt
       filter_concurrency: 8            # parallel FilterAgent chunks (added for large-N batches)
       max_revisions: 2                 # critic ⇄ reviser cap
@@ -70,7 +70,7 @@ agents:
 
     models:
       primer:     anthropic/claude-haiku-4-5-20251001
-      bank_synth: anthropic/claude-haiku-4-5-20251001
+      bank_synth: anthropic/claude-sonnet-4-6
       filter:     anthropic/claude-haiku-4-5-20251001
       critic:     anthropic/claude-sonnet-4-6
       reviser:    anthropic/claude-haiku-4-5-20251001

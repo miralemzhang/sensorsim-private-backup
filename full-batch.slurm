@@ -27,7 +27,7 @@ uv sync
 source .venv/bin/activate
 echo "Git commit hash: $(git rev-parse HEAD)"
 
-N_BATCHES=1
+N_BATCHES=25
 # Per-batch simulator candidate count. Default (100) lives in
 # demo_batch_simulator.py. Override by either:
 #   (a) submitting with env var: `N_CANDIDATES=500 sbatch full-batch.slurm`

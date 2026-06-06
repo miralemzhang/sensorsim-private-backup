@@ -16,6 +16,13 @@ from engines.registry import EngineRegistry
 
 ENGINE_DIR = Path(__file__).resolve().parent
 
+# Real CGM sensors report "LO" below ~40 mg/dL and never emit negative values.
+# The unclamped T1DM.ExtHovorka ODE can integrate below zero under aggressive
+# insulin dosing; clamping the reported blood glucose to this floor matches
+# sensor behavior and keeps severe-hypoglycemia episodes physiological (pinned
+# at the LO floor) instead of diverging negative.
+CGM_MEASUREMENT_FLOOR_MGDL = 40.0
+
 # JSON-only parameters that must be injected directly into the scenario object
 # rather than through argparse. Maps param name -> (scenario attribute path, default).
 _SCENARIO_INPUT_GEN_PARAMS = {
@@ -301,10 +308,18 @@ class MGIPSimEngine(BaseEngine):
             if model.name == "T1DM.ExtHovorka" and hasattr(model, "parameters") and hasattr(model.parameters, "VG"):
                 # Q1 is glucose mass (mmol); convert: Q1/VG → mmol/L → ×18 → mg/dL
                 vg = model.parameters.VG[0]
-                signals["blood_glucose"] = (raw_q / vg) * 18.0
+                bg = (raw_q / vg) * 18.0
             else:
                 # IVP and other models store glucose in output-ready units
-                signals["blood_glucose"] = raw_q
+                bg = raw_q
+            # CGM measurement floor. The unclamped ExtHovorka ODE can integrate to
+            # non-physiological values (down to negative mg/dL) under aggressive
+            # insulin dosing; real CGM hardware never reports below ~40 mg/dL (it
+            # displays "LO"). Clamp to that floor so the output matches sensor
+            # behavior: a severe-hypoglycemia episode is preserved (it sits at the
+            # LO floor) instead of diverging negative. Only touches values < 40, so
+            # euglycemic/hyperglycemic traces are unchanged.
+            signals["blood_glucose"] = np.maximum(bg, CGM_MEASUREMENT_FLOOR_MGDL)
 
         # Store all states compactly
         for i, sname in enumerate(state_names):
