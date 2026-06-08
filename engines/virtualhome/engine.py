@@ -256,6 +256,10 @@ class VirtualHomeEngine(BaseEngine):
             duration_s = min(float(total_duration_cap), duration_s) if duration_s > 0 else float(total_duration_cap)
         # Always extend a bit so PIR OFF events at the end are captured.
         duration_s = max(duration_s, max((e.timestamp for e in sensor_trace.events), default=0.0))
+        # Defense-in-depth: clamp to a minimum of 5 s so a sub-second sim doesn't
+        # produce a single-sample useless trace if it slipped past pre-sample
+        # validation (cf. _validate_virtualhome_consistency in pipeline/sample.py).
+        duration_s = max(duration_s, 5.0)
         time_grid, signals = _resample_to_grid(sensor_trace, duration_s, sample_hz)
 
         return SimulationResult(

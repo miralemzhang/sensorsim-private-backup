@@ -52,7 +52,24 @@ _VERBS_NO_TARGET = frozenset({"standup", "sleep", "wakeup"})
 _VERBS_TWO_TARGETS = frozenset({"putback", "putin"})
 
 _LINE_RE = re.compile(r"^\s*\[\w+\]")
-_OBJ_TOKEN_RE = re.compile(r"([A-Za-z_]\w*)\s*\(\s*\d+\s*\)")
+# Object tokens may appear with or without angle brackets — bank_synth originally
+# produced "fridge (1)" (no angles), but VH's own example scripts use "<fridge> (1)".
+# Accept both so the validator and the Find-prereq check work uniformly.
+_OBJ_TOKEN_RE = re.compile(r"<?\s*([A-Za-z_]\w*)\s*>?\s*\(\s*\d+\s*\)")
+_OBJ_ID_RE = re.compile(r"<?\s*([A-Za-z_]\w*)\s*>?\s*\(\s*(\d+)\s*\)")
+
+# Verbs that require the character to have "found" (located/approached) the
+# target object before they can be applied. Matches what evolving_graph's
+# ScriptExecutor enforces: e.g. attempting [Grab] <fridge> (1) without a
+# preceding [Find] <fridge> (1) raises NotInside/NotReachable at execute time.
+# [Walk]/[Run] move the character to a room and don't need a Find prereq;
+# [Find] itself is the establishing action.
+_VERBS_REQUIRING_FIND = frozenset({
+    "open", "close", "switchon", "switchoff",
+    "grab", "putback", "putin",
+    "sit", "drink", "eat", "read",
+    "lookat", "touch",
+})
 
 
 def _expected_arity(verb_token: str) -> int:
@@ -130,6 +147,12 @@ def validate_script(
         if known_class_names is not None
         else None
     )
+    # Track objects (class_name, id) that have been "found" so we can catch
+    # Grab/Open/etc. on objects without a preceding Find. We reset the set
+    # on Walk/Run since locomotion can move the character away from
+    # previously-found objects (in practice evolving_graph is lenient about
+    # this; we err on the strict side of the example scripts shipped with VH).
+    found_objects: set[tuple[str, str]] = set()
     for i, raw in enumerate(lines, start=1):
         if not isinstance(raw, str) or not _LINE_RE.match(raw):
             problems.append(f"line {i}: malformed, expected '[VERB] <object> (id)' -- got {raw!r}")
@@ -147,13 +170,33 @@ def validate_script(
                 f"of the form '<class_name> (id)', got {len(obj_tokens)} -- {raw!r}"
             )
             continue
-        if whitelist is None:
-            continue
-        for obj_token in obj_tokens:
-            obj_lc = obj_token.lower()
-            if obj_lc not in whitelist:
+        # class-name whitelist check
+        if whitelist is not None:
+            for obj_token in obj_tokens:
+                obj_lc = obj_token.lower()
+                if obj_lc not in whitelist:
+                    problems.append(
+                        f"line {i}: object '{obj_token}' is not in the scene's "
+                        f"class_name whitelist (verb={verb_token})"
+                    )
+        # Find-then-ACT prereq check (mirrors evolving_graph's executor expectation).
+        # Walk/Run move the character to a room and clear the "found" set since the
+        # character has physically relocated. Find adds objects to the set.
+        # Manipulation verbs require their primary target to already be in the set.
+        obj_id_pairs = [(m.group(1).lower(), m.group(2))
+                        for m in _OBJ_ID_RE.finditer(tail)]
+        if verb_token in ("walk", "run"):
+            found_objects.clear()
+        elif verb_token == "find" and obj_id_pairs:
+            found_objects.add(obj_id_pairs[0])
+        elif verb_token in _VERBS_REQUIRING_FIND and obj_id_pairs:
+            primary = obj_id_pairs[0]
+            if primary not in found_objects:
                 problems.append(
-                    f"line {i}: object '{obj_token}' is not in the scene's "
-                    f"class_name whitelist (verb={verb_token})"
+                    f"line {i}: verb '{verb_token}' on <{primary[0]}> ({primary[1]}) "
+                    f"requires a preceding '[Find] <{primary[0]}> ({primary[1]})' "
+                    f"(VH executor needs the character to locate the object first)"
                 )
+            # After a manipulation, the object remains "found" for subsequent ops
+            # on the same object (e.g. [Open] <fridge> (1) then [PutIn] ... <fridge> (1))
     return problems

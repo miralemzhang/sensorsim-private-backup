@@ -68,6 +68,8 @@ def run_sample(deps: AgentDeps, bb: BatchBlackboard, *, seed: int | None = None)
     elif bb.engine_name == "mgipsim":
         _synthesize_mgipsim_demographics(sampled, rng=random.Random(seed))
         _enforce_mgipsim_dose_band(sampled, schema, rng=random.Random(seed))
+    elif bb.engine_name == "virtualhome":
+        _enforce_virtualhome_pir_timings(sampled, schema, rng=random.Random(seed))
 
     # Run engine.validate_params to mark obvious junk as invalid up front.
     try:
@@ -102,6 +104,11 @@ def run_sample(deps: AgentDeps, bb: BatchBlackboard, *, seed: int | None = None)
             if dose_reason is not None:
                 status = "invalid"
                 prune_reason = dose_reason
+        if status == "sampled" and bb.engine_name == "virtualhome":
+            vh_reason = _validate_virtualhome_consistency(params)
+            if vh_reason is not None:
+                status = "invalid"
+                prune_reason = vh_reason
         bb.candidates.append(
             Candidate(
                 index=i,
@@ -214,6 +221,88 @@ def _sanitize_virtualhome_bank(bank: dict) -> None:
             f"Inspect the trace's commit_param_bank arguments to diagnose."
         )
     bank["script"] = kept
+
+
+# ── virtualhome PIR/scene joint constraints (added 2026-06) ────────────
+# Independent sampling can produce non-physical PIR timings (off_delay <
+# cooldown — sensor fires OFF before it's done settling) and invalid
+# room/object whitelists referencing nonexistent scene entities. Mirrors the
+# mgipsim/pulse post-sampling enforcement pattern.
+
+_VH_MIN_DURATION_S = 5.0  # below this, traces are too short to be useful
+
+
+def _enforce_virtualhome_pir_timings(
+    candidates: list[dict],
+    schema,
+    *,
+    rng: random.Random,
+) -> None:
+    """Clamp ``pir_cooldown_sec`` to ≤ ``pir_off_delay_sec``.
+
+    Both are sampled independently from ``[0, 600]`` s, so combinations like
+    cooldown=500 + off_delay=10 are routinely produced. Real PIR sensors have
+    cooldown ≤ off_delay: the OFF event fires after the off-delay window, and
+    cooldown is the dead time *after* that during which re-trigger is suppressed.
+    If we keep cooldown > off_delay, the engine's sensorization fires OFF
+    before cooldown elapses, yielding incoherent ON/OFF traces. Clamp rather
+    than re-roll so most of the sampled diversity is preserved.
+
+    ``rng`` is accepted for signature parity with the other enforcers.
+    """
+    for params in candidates:
+        cool = params.get("pir_cooldown_sec")
+        off = params.get("pir_off_delay_sec")
+        if not isinstance(cool, (int, float)) or not isinstance(off, (int, float)):
+            continue
+        if cool > off:
+            params["pir_cooldown_sec"] = off
+
+
+def _validate_virtualhome_consistency(params: dict) -> str | None:
+    """Reject candidates with:
+      - ``instrumented_rooms`` / ``instrumented_objects`` referencing entities
+        that don't exist in the resolved scene (silently ignored by the engine
+        otherwise — confusing logs);
+      - ``total_duration_s`` below 5 s (too short to be useful);
+      - empty ``enabled_sensor_types`` (engine would produce all-zero traces).
+    Returns reason string if rejected, else None. Schema range/type checks are
+    handled separately by ``engine.validate_params``.
+    """
+    enabled = params.get("enabled_sensor_types")
+    if isinstance(enabled, list) and len(enabled) == 0:
+        return "enabled_sensor_types is empty — would produce all-zero traces"
+
+    dur = params.get("total_duration_s")
+    if isinstance(dur, (int, float)) and dur < _VH_MIN_DURATION_S:
+        return f"total_duration_s={dur:.1f} < {_VH_MIN_DURATION_S} s minimum"
+
+    # Resolve the scene the engine will use (custom_graph wins over scene preset).
+    try:
+        from engines.virtualhome.scenes import get_scene
+        from engines.virtualhome.script_grammar import class_names_from_graph
+    except Exception:
+        return None  # can't validate; defer to engine
+    custom_graph = params.get("custom_graph")
+    scene_name = params.get("scene") or "apartment"
+    try:
+        graph_dict = custom_graph if custom_graph is not None else get_scene(scene_name)
+        known_classes = class_names_from_graph(graph_dict)
+    except Exception:
+        return None  # scene resolution failed; let engine raise
+
+    # Rooms whitelist: items must be known class names in the scene.
+    rooms = params.get("instrumented_rooms") or []
+    bad_rooms = [r for r in rooms if isinstance(r, str) and r.lower() not in known_classes]
+    if bad_rooms:
+        return f"instrumented_rooms references unknown scene entities: {bad_rooms[:3]}"
+
+    objects = params.get("instrumented_objects") or []
+    bad_objs = [o for o in objects if isinstance(o, str) and o.lower() not in known_classes]
+    if bad_objs:
+        return f"instrumented_objects references unknown scene entities: {bad_objs[:3]}"
+
+    return None
 
 
 def _sanitize_pulse_bank(bank: dict, schema) -> None:

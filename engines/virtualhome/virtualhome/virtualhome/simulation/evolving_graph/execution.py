@@ -64,9 +64,14 @@ class JoinedExecutor(ActionExecutor):
     def __init__(self, *args):
         self.executors = args
 
-    def execute(self, script: Script, state: EnvironmentState, info: ExecutionInfo, char_index):
+    def execute(self, script: Script, state: EnvironmentState, info: ExecutionInfo, char_index,
+                modify=True, in_place=False):
+        # PATCHED 2026-06: ScriptExecutor.call_action_method passes 6 explicit
+        # args; original signature only accepted 4, raising "takes 5 positional
+        # arguments but 7 were given" for any script using JoinedExecutor (e.g.
+        # [WALK] -> _walk_find_executor). Forward the new params to wrapped executors.
         for e in self.executors:
-            for s in e.execute(script, state, info, char_index):
+            for s in e.execute(script, state, info, char_index, modify, in_place):
                 yield s
 
 

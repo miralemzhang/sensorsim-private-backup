@@ -70,10 +70,24 @@ BANK_TARGETS: dict[str, list[tuple[str, str]]] = {
             "script",
             "Household activity as a list of action lines. EACH LINE MUST "
             "START WITH A LITERAL SQUARE-BRACKETED VERB token, e.g. "
-            "'[WALK] fridge (1)' or '[OPEN] fridge (1)'. A bare 'WALK fridge "
-            "(1)' (no brackets) is INVALID and will be rejected. Must follow "
-            "the WALK-then-ACT pattern: always [WALK] to a target object "
-            "before any [OPEN]/[GRAB]/[SWITCHON] on it. See engine schema.",
+            "'[Find] <fridge> (1)' or '[Open] <fridge> (1)'. A bare 'Find fridge "
+            "(1)' (no brackets) is INVALID and will be rejected.\n\n"
+            "REQUIRED PATTERN: Find-then-ACT. Before any manipulation verb "
+            "([Grab], [Open], [Close], [SwitchOn], [SwitchOff], [PutIn], [PutBack], "
+            "[Sit], [Drink], [Eat], [Read], [LookAt], [Touch]) on an object X, "
+            "you MUST have a preceding [Find] <X> (id) on that same object id "
+            "(no need to repeat the Find if X was just acted on). [Walk] to a "
+            "room is OPTIONAL but should come before interacting with objects "
+            "in that room.\n\n"
+            "Example correct sequence:\n"
+            "  [Walk] <KITCHEN> (1)\n"
+            "  [Find] <fridge> (1)\n"
+            "  [Open] <fridge> (1)\n"
+            "  [Find] <milk> (1)\n"
+            "  [Grab] <milk> (1)\n\n"
+            "Skipping the [Find] prereq will cause engine.simulate() to fail at "
+            "execution time and the candidate will be rejected. See engine schema "
+            "for the full verb list and the apartment scene's allowed objects.",
         ),
     ],
     "neuromotion": [
