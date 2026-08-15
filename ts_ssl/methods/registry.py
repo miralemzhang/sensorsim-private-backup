@@ -246,6 +246,56 @@ def build_experiment(cfg: Dict[str, Any]) -> Dict[str, Any]:
     else:
         raise ValueError(f"Unknown method.name='{method}'. Expected one of: "
                          "simclr, dino, patchtst, relcon, ssl_wearables, selfpab, selfpab_legacy, melp, melp_contrastive, ar_gru, ar_transformer.")
+
+
+def build_method_module(cfg: Dict[str, Any]):
+    """Build only the method module, without a Trainer or DataModule.
+
+    Downstream evaluation should not need access to the pretraining dataset.
+    Keeping this construction path separate also prevents an evaluation job
+    from accidentally creating samplers, workers, or loggers intended for
+    pretraining.
+    """
+    method = str((cfg.get("method", {}) or {}).get("name", "")).lower()
+    if not method:
+        raise ValueError("Config must set method.name.")
+
+    if method == "simclr":
+        from ts_ssl.methods.simclr_module import SimCLRModule
+        return SimCLRModule(cfg)
+    if method == "dino":
+        from ts_ssl.methods.dino_module import DINOModule
+        return DINOModule(cfg)
+    if method == "ar_gru":
+        from ts_ssl.methods.ar_gru_module import ARGRUModule
+        return ARGRUModule(cfg)
+    if method == "ar_transformer":
+        from ts_ssl.methods.ar_transformer_module import ARTransformerModule
+        return ARTransformerModule(cfg)
+    if method == "patchtst":
+        from ts_ssl.methods.patchtst_module import PatchTSTModule
+        return PatchTSTModule(cfg)
+    if method == "relcon":
+        from ts_ssl.methods.relcon_module import RelConModule
+        return RelConModule(cfg)
+    if method == "ssl_wearables":
+        from ts_ssl.methods.ssl_wearables_module import SSLWearablesModule
+        return SSLWearablesModule(cfg)
+    if method == "selfpab":
+        from ts_ssl.methods.selfpab_module import SelfPABModule
+        return SelfPABModule(cfg)
+    if method == "selfpab_legacy":
+        from ts_ssl.methods.selfpab_legacy_module import SelfPABLegacyModule
+        return SelfPABLegacyModule(cfg)
+    if method == "melp":
+        from ts_ssl.methods.melp_module import MELPModule
+        return MELPModule(cfg)
+
+    raise ValueError(
+        f"Unknown method.name={method!r}. Module-only construction supports "
+        "simclr, dino, ar_gru, ar_transformer, patchtst, relcon, "
+        "ssl_wearables, selfpab, selfpab_legacy, and melp."
+    )
     
 def infer_run_name(cfg: dict) -> str:
     method = cfg.get("method", {}).get("name", "unknown")

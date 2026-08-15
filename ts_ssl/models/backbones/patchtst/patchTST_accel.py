@@ -216,8 +216,18 @@ class AccelPatchTSTEncoder(nn.Module):
         # Project to d_model
         x = self.W_P(x)  # [bs x num_patch x d_model]
         
-        # Add positional encoding
-        x = self.dropout(x + self.W_pos)  # [bs x num_patch x d_model]
+        # A checkpoint is constructed with the maximum number of pretraining
+        # patches. Downstream windows may be shorter, in which case only the
+        # matching positional prefix is used. Longer inputs cannot be handled
+        # without inventing positions that were absent from the checkpoint.
+        max_num_patch = int(self.W_pos.shape[0])
+        if num_patch > max_num_patch:
+            raise ValueError(
+                "PatchTST input has more patches than its positional encoding: "
+                f"got {num_patch}, checkpoint supports at most {max_num_patch}. "
+                "Use a shorter window or a checkpoint pretrained with a longer window."
+            )
+        x = self.dropout(x + self.W_pos[:num_patch])  # [bs x num_patch x d_model]
 
         # Transformer encoding
         z = self.encoder(x)  # [bs x num_patch x d_model]

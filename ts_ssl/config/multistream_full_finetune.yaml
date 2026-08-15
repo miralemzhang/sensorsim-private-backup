@@ -1,0 +1,50 @@
+# Joint full finetuning of synchronized multi-position accelerometer streams.
+multistream:
+  # Override from CLI: --dataset-factory your_package.your_module:build_dataloaders
+  dataset_factory: null
+  checkpoint_path: null
+  output_root: outputs/multistream
+  output_dir: null
+
+  channels: 3
+  sampling_rate: 20
+  window_sec: 10
+
+  # Architecture length used to reconstruct the wrist-pretrained checkpoint.
+  # Keep this separate from the 10-second downstream windows: ViT/PatchTST
+  # positional tensors must first be built at their original checkpoint size.
+  pretrained:
+    channels: 3
+    sampling_rate: 20
+    window_sec: 30
+
+  # This block is passed through unchanged to the dataset factory, so project-
+  # specific paths/split files/batch settings can be added here or in a later
+  # YAML config without modifying the runner.
+  dataset: {}
+
+  training:
+    epochs: 200
+    optimizer: adamw
+    lr: 1.0e-4
+    weight_decay: 0.05
+    max_grad_norm: 1.0
+    precision: 32-true
+    device: auto
+    seed: 0
+    class_balanced_loss: true
+    class_weight_scheme: inv_sqrt
+
+    scheduler:
+      type: warmup_cosine
+      interval: step
+      warmup_epochs: 10
+      cosine_epochs: 190
+      min_lr_ratio: 0.01
+
+    early_stopping:
+      monitor: val_loss
+      mode: min
+      patience: 20
+      min_epochs: 50
+      min_delta: 0.0

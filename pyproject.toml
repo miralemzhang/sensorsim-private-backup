@@ -49,3 +49,8 @@ ts_ssl = ["config/**/*.yaml"]
 [tool.ruff]
 line-length = 100
 target-version = "py310"
+
+[tool.pytest.ini_options]
+markers = [
+  "checkpoint_smoke: opt-in tests against canonical pretrained checkpoints",
+]

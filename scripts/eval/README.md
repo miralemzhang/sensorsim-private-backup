@@ -4,6 +4,67 @@ Single-GPU, single-script evaluation of pretrained backbones on the 12-dataset
 motion benchmark, in either **linear probe (LP)** or **full finetune (FF)**
 mode.
 
+## Multi-stream joint full finetuning
+
+The multi-stream path is independent of the single-stream LP/FF path above. It
+loads one wrist-pretrained checkpoint, makes one trainable encoder per sensor
+placement, concatenates all stream embeddings, and jointly finetunes the
+encoders plus one linear HAR head.
+
+The dataset adapter is deliberately project-owned. Configure it as
+`module.path:function_name`; the function receives the complete resolved config
+and returns a mapping (or object with equivalent attributes):
+
+```python
+def build_multistream_loaders(cfg):
+    return {
+        "train": train_loader,  # every batch is (x: [B,K,3,200], y: [B])
+        "val": val_loader,
+        "test": test_loader,
+        "stream_names": ["left_wrist", "waist", "ankle"],
+        "num_classes": 8,
+        "class_names": ["walk", "run", "sit", "..."],  # optional
+    }
+```
+
+The factory owns subject/session-disjoint splits, label mapping, missing-stream
+handling, and DataLoader batch size. Before training, the runner scans all three
+splits and rejects inconsistent stream counts/order, channels, window lengths,
+or labels outside `[0, num_classes-1]`. The downstream length lives under
+`multistream.window_sec`; `multistream.pretrained.window_sec` remains 30 so the
+checkpoint architecture is reconstructed before shorter positional prefixes
+are used.
+
+Run one method directly:
+
+```bash
+python -m ts_ssl.scripts.run_multistream_full_finetune \
+  --config ts_ssl/config/methods/simclr.yaml \
+  --config ts_ssl/config/presets/small.yaml \
+  --config ts_ssl/config/multistream_full_finetune.yaml \
+  --config path/to/your_dataset.yaml \
+  --checkpoint /path/to/simclr/last.ckpt \
+  --dataset-factory your_package.multistream_data:build_multistream_loaders
+```
+
+Submit one or all six canonical methods:
+
+```bash
+scripts/eval/submit_multistream_eval.sh simclr /path/to/last.ckpt \
+  your_package.multistream_data:build_multistream_loaders path/to/dataset.yaml v1
+
+scripts/eval/submit_all_multistream.sh \
+  your_package.multistream_data:build_multistream_loaders path/to/dataset.yaml v1
+```
+
+Each run writes `best_joint_model.pt`, `metadata.json`, `metadata.csv`,
+`metrics.csv`, `training_history.csv`, `training_curves.png`, and both PNG/CSV
+versions of the confusion matrix.
+The checkpoint contains all K encoders, the fusion head, optimizer/scheduler
+states at the best epoch, stream ordering, source checkpoint, and resolved
+configuration. It can be reconstructed for inference with
+`ts_ssl.eval.multistream_full_finetune.load_joint_model(...)`.
+
 The same code path handles every supported method (`simclr`, `dino`,
 `ar_transformer`, `ar_gru`, `patchtst`, `relcon`) — there is no per-model branching, no
 per-dataset branching, no per-precision branching. If you find yourself adding
