@@ -87,9 +87,96 @@ def _dominant_freq(sig: np.ndarray, fs: float,
 def stats_from_signals(signals: dict, imu: str, fs: float) -> dict:
     """Pull one IMU's acc/gyro (x,y,z) out of a SimulationResult.signals dict and
     compute its L3 stats."""
+    acc, gyro = signals_of(signals, imu)
+    return imu_stats(acc, gyro, fs)
+
+
+def signals_of(signals: dict, imu: str) -> tuple[np.ndarray, np.ndarray]:
+    """Return (acc, gyro) each (T,3) for one IMU from a SimulationResult.signals
+    dict. acc in m/s^2 (incl. gravity), gyro in rad/s."""
     acc = np.stack([signals[f"{imu}_acc_{a}"] for a in "xyz"], axis=1)
     gyro = np.stack([signals[f"{imu}_gyro_{a}"] for a in "xyz"], axis=1)
-    return imu_stats(acc, gyro, fs)
+    return acc, gyro
+
+
+# ---------------------------------------------------------------------------
+# Signal-domain MOTION descriptors — the L2/L4 kinematics computed on the
+# WIMUSim-rendered gyro (angular velocity), so every caption number describes
+# the SAME signal the model trains on (advisor's unified-signal requirement).
+#
+# Angular SPEED  = RMS |gyro| (deg/s)  — matches the D-derived joint_activity.
+# RHYTHM / period = FFT of the gyro's signed PRINCIPAL-axis projection. |gyro|
+#   itself peaks twice per swing (2f harmonic); the signed principal axis
+#   recovers the true movement fundamental, matching the D-derived rhythm.
+# COORDINATION   = correlation of the two |gyro| envelopes (sign-free), same
+#   logic/words as kinematics.coordination.
+# ---------------------------------------------------------------------------
+def _principal_1d(x: np.ndarray) -> np.ndarray:
+    """Signed 1-D projection of a (T,3) series onto its first PCA axis, mean-
+    removed (wrap-free movement fundamental for FFT)."""
+    x = np.asarray(x, dtype=np.float64)
+    if x.ndim != 2 or x.shape[0] < 2 or not np.any(x.std(axis=0) > 1e-12):
+        return np.zeros(len(x))
+    _, _, vh = np.linalg.svd(x - x.mean(axis=0), full_matrices=False)
+    s = x @ vh[0]
+    return s - s.mean()
+
+
+def gyro_speed_rms(gyro: np.ndarray) -> float:
+    """RMS of |gyro| in deg/s (the signal-domain angular-speed scalar; matches
+    the D-derived ``kinematics.joint_activity``)."""
+    g = _hampel_clip(np.asarray(gyro, dtype=np.float64))
+    mag = np.linalg.norm(g, axis=1) * RAD2DEG
+    return float(np.sqrt(np.mean(mag ** 2))) if len(mag) else 0.0
+
+
+def gyro_rhythm(gyro: np.ndarray, fs: float,
+                band: tuple[float, float] = (0.3, 3.0)) -> dict:
+    """Dominant frequency (Hz) + spectral concentration of the gyro's signed
+    principal-axis signal. Same contract as ``kinematics.joint_rhythm``."""
+    sig = _principal_1d(_hampel_clip(np.asarray(gyro, dtype=np.float64)))
+    n = len(sig)
+    if n < 8 or np.std(sig) < 1e-9:
+        return {"freq_hz": None, "concentration": 0.0}
+    x = (sig - sig.mean()) * np.hanning(n)
+    p = np.abs(np.fft.rfft(x)) ** 2
+    f = np.fft.rfftfreq(n, d=1.0 / fs)
+    m = (f >= band[0]) & (f <= band[1])
+    if not m.any():
+        return {"freq_hz": None, "concentration": 0.0}
+    k = int(np.argmax(p[m]))
+    return {"freq_hz": float(f[m][k]),
+            "concentration": float(p[m][k] / (p.sum() + 1e-12))}
+
+
+def _gyro_period_frames(gyro: np.ndarray, fs: float,
+                        band: tuple[float, float] = (0.3, 3.0)) -> int:
+    f0 = gyro_rhythm(gyro, fs, band).get("freq_hz")
+    return max(int(round(fs / f0)), 2) if f0 else max(int(round(fs)), 2)
+
+
+def gyro_coordination(gyro_a: np.ndarray, gyro_b: np.ndarray, fs: float) -> dict:
+    """Left/right coordination from the two |gyro| speed envelopes (sign-free).
+    Mirrors ``kinematics.coordination`` (same words), on the rendered signal."""
+    sa = np.linalg.norm(_hampel_clip(np.asarray(gyro_a, dtype=np.float64)), axis=1)
+    sb = np.linalg.norm(_hampel_clip(np.asarray(gyro_b, dtype=np.float64)), axis=1)
+    sa = (sa - sa.mean()) / (sa.std() + 1e-12)
+    sb = (sb - sb.mean()) / (sb.std() + 1e-12)
+    n = len(sa)
+    if n == 0:
+        return {"corr0": None, "corr_half": None, "word": "n/a"}
+    corr0 = float(np.dot(sa, sb) / n)
+    half = _gyro_period_frames(gyro_a, fs) // 2
+    corrH = (float(np.dot(sa[:n - half], sb[half:]) / (n - half))
+             if 0 < half < n else float("nan"))
+    strongest = max(corr0, corrH if not np.isnan(corrH) else -1.0)
+    if strongest < 0.35:
+        word = "loosely / independently coupled"
+    elif np.isnan(corrH) or corr0 >= corrH:
+        word = "synchronised (the two sides move together)"
+    else:
+        word = "alternating (the two sides move out of step)"
+    return {"corr0": corr0, "corr_half": corrH, "word": word}
 
 
 # intensity wording from ENMO (rough actigraphy-style bands, in g)

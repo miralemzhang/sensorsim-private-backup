@@ -1,15 +1,17 @@
-"""S1 -- per-dataset LLM parameter bank + deterministic per-clip draws.
+"""S1 -- ONE unified LLM parameter bank + deterministic per-clip draws.
 
-The LLM simulator agent (:mod:`ppda.run_agent`, the 8-stage batch sampler) was run
-once per dataset and left its finalized B/P/H/E parameter sets in
-``agent_runs/latest_<ds>.json`` (realdisp 75, realworld 82). That IS the parameter
-BANK the "LLM samples the parameters, once per dataset" step calls for.
+The LLM simulator agent (:mod:`ppda.run_agent`, the 8-stage batch sampler) is run
+ONCE (``PPDA_DATASETS=unified``) and leaves its finalized B/P/H/E parameter sets
+in ``agent_runs/latest_unified.json``. Because all three PPDA datasets now render
+on realdisp's unified 19-link skeleton + 19-sensor placement, the bank is
+motion-agnostic and shared across realdisp / realworld / mmfit (the ``custom_B_overrides``
+'PARENT__CHILD' keys and the RUA loose_strap sensor apply to every dataset).
 
 For every 20 Hz D-clip we draw ``n`` sets from the bank with a per-clip seed, so
 the domain randomization (body / placement / strap / noise / gravity) varies
 clip-to-clip while staying reproducible. Each drawn set is mapped to generator
-params via :func:`adapter.agent_params_to_generator` (which also gates the
-REALDISP-only structured overrides for realworld).
+params via :func:`adapter.agent_params_to_generator` (which applies the structured
+overrides for all datasets under the unified skeleton).
 """
 from __future__ import annotations
 
@@ -25,26 +27,36 @@ BANK_DIR = Path(__file__).resolve().parent / "agent_runs"
 
 _CACHE: dict[str, list[dict]] = {}
 
+# One unified bank shared by all datasets (see module docstring). Set
+# PPDA_BANK_NAME to override (e.g. back to a per-dataset file for A/B tests).
+_BANK_NAME = "unified"
+
 
 def _bank_path(dataset: str) -> Path:
-    return BANK_DIR / f"latest_{dataset}.json"
+    import os
+    name = os.environ.get("PPDA_BANK_NAME", _BANK_NAME)
+    return BANK_DIR / f"latest_{name}.json"
 
 
 def load_bank(dataset: str) -> list[dict]:
-    """Finalized ``final_params`` dicts from the per-dataset agent run (cached)."""
-    if dataset not in _CACHE:
-        p = _bank_path(dataset)
+    """Finalized ``final_params`` dicts from the unified agent run (cached).
+
+    ``dataset`` is accepted for call-site symmetry but every dataset reads the
+    same unified bank."""
+    p = _bank_path(dataset)
+    key = str(p)
+    if key not in _CACHE:
         if not p.exists():
             raise FileNotFoundError(
-                f"no LLM parameter bank for {dataset}: {p} — run `python -m "
-                f"ppda.run_agent` (PPDA_DATASETS={dataset}) first")
+                f"no unified LLM parameter bank: {p} — run `PPDA_DATASETS=unified "
+                f"N_CANDIDATES=100 BANK_POOL_SIZE=30 python -m ppda.run_agent` first")
         data = json.loads(p.read_text())
         cands = [c["final_params"] for c in data.get("finalized_candidates", [])
                  if c.get("final_params")]
         if not cands:
-            raise RuntimeError(f"empty parameter bank for {dataset}: {p}")
-        _CACHE[dataset] = cands
-    return _CACHE[dataset]
+            raise RuntimeError(f"empty parameter bank: {p}")
+        _CACHE[key] = cands
+    return _CACHE[key]
 
 
 def bank_size(dataset: str) -> int:

@@ -9,8 +9,9 @@ by activity label*, which is required to obtain labelled clips:
   non-zero label (mirrors the PPDAplus segmentation policy).
 * realworld -- one pkl == one activity (label read from the filename); a single
   whole-clip segment.
-* mmfit -- one pkl == one workout recording, no per-frame label; a single
-  whole-clip segment tagged by the recording id.
+* mmfit -- one pkl == one workout recording. The per-frame exercise label lives
+  in ``PPDA/mmfit/*.npz`` (frame-aligned to D, see ``mmfit_labels``); we split it
+  into maximal contiguous non-background runs (0-10), exactly like realdisp.
 """
 from __future__ import annotations
 
@@ -123,13 +124,19 @@ def build_segments(pp: PPDAParams, *, min_seconds: float = 2.0) -> list[Segment]
             activity_id=None, label=activity, start=0, end=pp.n_samples, sample_rate=sr,
         )]
 
-    # mmfit: one whole-clip segment tagged by recording id (no per-frame label).
-    rec = Path(pp.member).stem.replace("_opt_best", "")
-    return [Segment(
-        dataset="mmfit", member=pp.member,
-        clip_id=f"mmfit_{rec}", activity_id=None, label=f"mmfit_{rec}",
-        start=0, end=pp.n_samples, sample_rate=sr,
-    )]
+    # mmfit: split the frame-aligned per-frame exercise target like realdisp.
+    from .mmfit_labels import MMFIT_LABELS, mmfit_target
+    rec = Path(pp.member).stem.replace("_opt_best", "")   # e.g. w00_356
+    target, _ = mmfit_target(pp, pp.member)
+    segs = []
+    for aid, start, end in _split_by_label(target, min_frames=min_frames):
+        name = MMFIT_LABELS.get(aid, f"activity_{aid}")
+        segs.append(Segment(
+            dataset="mmfit", member=pp.member,
+            clip_id=f"mmfit_{rec}_a{aid:02d}_{start}",
+            activity_id=aid, label=name, start=start, end=end, sample_rate=sr,
+        ))
+    return segs
 
 
 if __name__ == "__main__":

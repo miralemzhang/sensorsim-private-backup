@@ -5,18 +5,27 @@ native-rate window). Body (B), Placement (P), Hardware (H) and Environment (E)
 are sampled by our pipeline (:mod:`sampler`) so one real motion clip yields many
 domain-randomized IMU streams.
 
-Per-dataset topology
---------------------
-* realdisp -- use SensorSim's own 9-IMU ``B_DEFAULT`` / ``P_DEFAULT``
-  (RLA,RUA,BACK,LUA,LLA,RC,RT,LT,LC). PPDA realdisp D provides the full 12-joint
-  trajectory that these 9 IMUs attach to (PPDA's own P only had 2 wrist IMUs, so
-  we deliberately prefer SensorSim's richer 9-IMU placement here).
-* realworld / mmfit -- use the B/P shipped inside the PPDA pickle (7 and 2 IMUs
-  respectively); there is no SensorSim-native placement for them.
+One unified 19-link skeleton (all datasets)
+-------------------------------------------
+Every dataset (realdisp / realworld / mmfit) is rendered on the SAME canonical
+19-link skeleton (realworld's 20-joint tree minus NOSE): realdisp's verified
+``B_DEFAULT`` (segment lengths / topology: BASE→PELVIS→BELLY→{NECK→HEAD;
+R/L_CLAVICLE→SHOULDER→ELBOW→WRIST}, BASE→{R/L_HIP→KNEE→ANKLE}) + realdisp's
+``P_DEFAULT`` (rp/ro for the 19 sensors). PPDA contributes ONLY the motion D:
 
-All datasets run with ``dataset_name=None`` (generic path): the sampling rate is
-read from D (25 Hz realdisp, 30 Hz realworld/mmfit) and P joints are validated
-against the H3.6M joint→link dict, which is a superset covering all three.
+* realworld / mmfit -- D is the full 20-joint fit and already covers all 19
+  nodes (incl. wrist/ankle/head and the right side PPDA infers even when only
+  left/2 sensors are worn), so it drives all 19 directly.
+* realdisp -- D covers only the 12 nodes it instrumented; the remaining 7
+  (BELLY/NECK/HEAD/R+L_WRIST/R+L_ANKLE) are identity-filled in ``_build_D`` so
+  forward kinematics still carries the parent's motion to those nodes and their
+  sensors (lever-arm) — exactly right for joints realdisp never observed.
+
+Result: one skeleton + one placement shared across datasets, each driven purely
+by its own real motion, with WIMUSim filling any sensor the dataset lacks. All
+datasets run with ``dataset_name=None`` (generic path): the sampling rate is read
+from D and the 19 P joints are validated against the H3.6M joint→link dict (a
+superset that now also carries the HEAD/wrist/ankle keys).
 
 Dtype note: D tensors are cast to float32 while B/P are built from float64
 numpy -- this reproduces the exact dtype mix the registered ``wimusim`` engine
@@ -61,43 +70,45 @@ class WIMUSimPPDAEngine:
     def _build_B(self, pp: PPDAParams, params: dict):
         from wimusim.wimusim import WIMUSim
 
+        from dataset_configs.realdisp import consts as realdisp
+
         scale = float(params.get("body_scale") or 1.0)
         overrides = params.get("custom_B_overrides") or {}
 
-        if pp.dataset == "realdisp":
-            from dataset_configs.realdisp import consts as realdisp
-            rp = {k: np.asarray(v, dtype=np.float64) * scale
-                  for k, v in realdisp.B_DEFAULT["rp"].items()}
-            # custom_B_overrides (REALDISP-only): 'PARENT__CHILD' -> [x,y,z].
-            # These replace the segment verbatim (agent nullifies body_scale when
-            # present, so the non-overridden segments stay at their default 1.0x).
-            if isinstance(overrides, dict) and overrides:
-                for skey, vec in overrides.items():
-                    parts = skey.split("__")
-                    if len(parts) != 2:
-                        continue
-                    tkey = (parts[0], parts[1])
-                    if tkey in rp:
-                        rp[tkey] = np.asarray(vec, dtype=np.float64)
-        else:
-            rp = {k: v.detach().cpu().numpy().astype(np.float64) * scale
-                  for k, v in pp.B.rp.items()}
+        # Unified skeleton: ALL datasets use realdisp's canonical 19-node
+        # B_DEFAULT (one skeleton + one placement). Each dataset supplies ONLY
+        # its own D (motion); realworld/mmfit cover all 19 nodes directly, while
+        # realdisp's 7 unobserved nodes are identity-filled in _build_D. The tree
+        # (BASE→PELVIS→BELLY→NECK→HEAD / →CLAVICLE→SHOULDER→ELBOW→WRIST, BASE→HIP
+        # →KNEE→ANKLE) matches realworld's fit exactly, so no retargeting is
+        # needed.
+        rp = {k: np.asarray(v, dtype=np.float64) * scale
+              for k, v in realdisp.B_DEFAULT["rp"].items()}
+        # custom_B_overrides: 'PARENT__CHILD' -> [x,y,z], replaces the segment
+        # verbatim (agent nullifies body_scale when present, so non-overridden
+        # segments stay at their default 1.0x).
+        if isinstance(overrides, dict) and overrides:
+            for skey, vec in overrides.items():
+                seg_parts = skey.split("__")
+                if len(seg_parts) != 2:
+                    continue
+                tkey = (seg_parts[0], seg_parts[1])
+                if tkey in rp:
+                    rp[tkey] = np.asarray(vec, dtype=np.float64)
         return WIMUSim.Body(rp=rp, device=self.device, requires_grad=False)
 
     def _build_P(self, pp: PPDAParams, params: dict, rng: np.random.Generator):
         from wimusim.wimusim import WIMUSim
 
-        if pp.dataset == "realdisp":
-            from dataset_configs.realdisp import consts as realdisp
-            rp = {k: np.asarray(v, dtype=np.float64)
-                  for k, v in deepcopy(realdisp.P_DEFAULT["rp"]).items()}
-            ro = {k: np.asarray(v, dtype=np.float64)
-                  for k, v in deepcopy(realdisp.P_DEFAULT["ro"]).items()}
-        else:
-            rp = {k: v.detach().cpu().numpy().astype(np.float64)
-                  for k, v in pp.P.rp.items()}
-            ro = {k: v.detach().cpu().numpy().astype(np.float64)
-                  for k, v in pp.P.ro.items()}
+        # Unified placement: ALL datasets use realdisp's canonical 19-sensor
+        # P_DEFAULT (rp/ro). realworld/mmfit thus render the same 19 link nodes
+        # as realdisp (their fitted <=7 / 2-sensor P is intentionally NOT used);
+        # only D (motion) remains per-dataset.
+        from dataset_configs.realdisp import consts as realdisp
+        rp = {k: np.asarray(v, dtype=np.float64)
+              for k, v in deepcopy(realdisp.P_DEFAULT["rp"]).items()}
+        ro = {k: np.asarray(v, dtype=np.float64)
+              for k, v in deepcopy(realdisp.P_DEFAULT["ro"]).items()}
 
         sigma_m = float(params.get("placement_perturbation_m", 0.0))
         sigma_deg = float(params.get("placement_perturbation_deg", 0.0))
@@ -138,6 +149,8 @@ class WIMUSimPPDAEngine:
         import torch
         from wimusim.wimusim import WIMUSim
 
+        from dataset_configs.realdisp import consts as realdisp
+
         s, e = seg.start, seg.end
         # detach first: PPDA optimizer-fitted D tensors carry requires_grad, and
         # a sliced/cast view of them is non-leaf, which Dynamics' requires_grad_
@@ -146,6 +159,23 @@ class WIMUSimPPDAEngine:
             j: q[s:e].detach().to(self.device).float()
             for j, q in pp.D.orientation.items()
         }
+        # Unified 19-link skeleton fill: WIMUSim's FK walks B.child_parent_pairs
+        # (19 nodes) and indexes D.orientation[child] for EVERY node. A dataset
+        # whose fit lacks some of these nodes (realdisp's D has only the 12 it
+        # instrumented; it has no BELLY/NECK/HEAD/WRIST/ANKLE) would KeyError.
+        # We fill each missing node with the identity quaternion [w,x,y,z]=[1,0,0,0]
+        # (pytorch3d convention): the segment is rigidly attached to its parent
+        # (no independent joint rotation), so FK still carries the parent's motion
+        # to that node and its sensor (lever-arm), which is exactly right for a
+        # joint that dataset never observed. realworld/mmfit already provide all
+        # 19, so this only affects realdisp's 7 unobserved nodes.
+        n = e - s
+        required = {"BASE"} | {child for child, _ in realdisp.JOINT_CHILD_PARENT_PAIRS}
+        for j in required:
+            if j not in orientation:
+                ident = torch.zeros((n, 4), dtype=torch.float32, device=self.device)
+                ident[:, 0] = 1.0
+                orientation[j] = ident
         trans_src = pp.D.translation.get("XYZ")
         translation = trans_src[s:e].detach().to(self.device).float()
         return WIMUSim.Dynamics(
@@ -169,10 +199,12 @@ class WIMUSimPPDAEngine:
         return WIMUSim.Environment(g=g, device=self.device, requires_grad=False)
 
     def _imu_names(self, pp: PPDAParams) -> list[str]:
-        if pp.dataset == "realdisp":
-            from dataset_configs.realdisp import consts as realdisp
-            return list(realdisp.IMU_NAMES)
-        return list(pp.imu_names)
+        # Unified 19-sensor set for ALL datasets (matches the shared P_DEFAULT in
+        # _build_P). IMU_NAMES_GEN = the 9 real realdisp IMUs + 10 synthetic IMUs
+        # (ROOT/RCL/LCL/BLY/NCK/HED/RWR/LWR/RAN/LAN), so Hardware is built for all
+        # 19 link nodes.
+        from dataset_configs.realdisp import consts as realdisp
+        return list(getattr(realdisp, "IMU_NAMES_GEN", realdisp.IMU_NAMES))
 
     # ------------------------------------------------------------------
     # Output flattening

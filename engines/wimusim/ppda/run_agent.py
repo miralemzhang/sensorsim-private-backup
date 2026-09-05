@@ -22,7 +22,11 @@ same file is consumed by the visualization driver.
 
 Run:
     cd engines/wimusim
+    # per-dataset banks (legacy): loops realdisp,realworld,mmfit
     PYTHONPATH=<repo_root> N_CANDIDATES=8 python -m ppda.run_agent
+    # ONE unified bank (current): all datasets share latest_unified.json
+    PYTHONPATH=<repo_root> PPDA_DATASETS=unified N_CANDIDATES=100 \
+        BANK_POOL_SIZE=30 python -m ppda.run_agent
 """
 from __future__ import annotations
 
@@ -321,7 +325,14 @@ async def run_one_dataset(n: int, dataset: str) -> dict:
     """Run Stages 1-7 for one dataset against its fixed representative clip,
     persist per-dataset params + blackboard, and return the yield summary."""
     print(f"\n{'#' * 64}\n# dataset={dataset}  N={n}\n{'#' * 64}", flush=True)
-    _pp, _seg, meta = representative(dataset)
+    # Unified skeleton: one dataset-agnostic bank feeds all three PPDA datasets.
+    # The bank params (body / placement / strap) are MOTION-agnostic, so we borrow
+    # realdisp's representative clip only to give the realism reviewer a concrete
+    # motion context. The bank file is written as latest_unified.json (or
+    # latest_unified22.json under PPDA_SKELETON=22lk) and consumed by every dataset
+    # at build time (adapter applies the overrides for all).
+    rep_ds = "realdisp" if dataset == "unified" else dataset
+    _pp, _seg, meta = representative(rep_ds)
     print(f"fixed clip: {meta.member}/{meta.clip_id}  activity={meta.label!r} "
           f"aid={meta.activity_id}  {meta.sample_rate:.0f}Hz  {meta.duration_s:.1f}s "
           f"({meta.n_frames} frames)", flush=True)
@@ -356,22 +367,26 @@ async def run_one_dataset(n: int, dataset: str) -> dict:
     text = json.dumps(payload, indent=2, default=str)
 
     # Node-local (stable writes) + project mirror. Per-dataset filenames so the
-    # three datasets don't clobber each other.
-    _write_retry(OUT_DIR / f"imu_agent_params_{dataset}_{ts}.json", text)
-    _write_retry(OUT_DIR / f"latest_{dataset}.json", text)
-    print(f"\nsaved: {OUT_DIR / f'latest_{dataset}.json'}")
+    # three datasets don't clobber each other. Under PPDA_SKELETON=22lk we suffix
+    # the file tag (unified -> unified22) so the 22-link bank never overwrites the
+    # existing 19-link products (latest_unified.json etc.); build_trainset_22lk
+    # reads latest_unified22.json.
+    file_tag = f"{dataset}22" if os.environ.get("PPDA_SKELETON") == "22lk" else dataset
+    _write_retry(OUT_DIR / f"imu_agent_params_{file_tag}_{ts}.json", text)
+    _write_retry(OUT_DIR / f"latest_{file_tag}.json", text)
+    print(f"\nsaved: {OUT_DIR / f'latest_{file_tag}.json'}")
 
-    _robust_project_write(f"latest_{dataset}.json", text)
-    _robust_project_write(f"imu_agent_params_{dataset}_{ts}.json", text)
+    _robust_project_write(f"latest_{file_tag}.json", text)
+    _robust_project_write(f"imu_agent_params_{file_tag}_{ts}.json", text)
     bb_path = Path(bb.workspace) / "runs" / bb.run_id / "blackboard.json"
     try:
-        _robust_project_write(f"blackboard_{dataset}_{bb.run_id}.json", bb_path.read_text())
+        _robust_project_write(f"blackboard_{file_tag}_{bb.run_id}.json", bb_path.read_text())
     except OSError as exc:
         print(f"blackboard copy skipped: {exc}")
     trace_path = Path(bb.workspace) / "runs" / bb.run_id / "trace.json"
     if trace_path.exists():
         try:
-            _robust_project_write(f"trace_{dataset}_{bb.run_id}.json", trace_path.read_text())
+            _robust_project_write(f"trace_{file_tag}_{bb.run_id}.json", trace_path.read_text())
         except OSError as exc:
             print(f"trace copy skipped: {exc}")
 

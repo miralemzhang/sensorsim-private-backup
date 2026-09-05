@@ -1,64 +1,80 @@
 """Table A — the single canonical mapping used by all caption layers:
 
-    joint index (UniMTS 12-link order)  ↔  joint name  ↔  parent  ↔
+    joint index (UniMTS 19-link order)  ↔  joint name  ↔  parent  ↔
     natural-language body-part word     ↔  limb group / side
 
 Why this exists
 ---------------
 UniMTS encodes *sensor position* purely by **which skeleton node an IMU signal
 is placed into** (ST-GCN graph node; no position embedding). So a caption phrase
-like "right thigh" must map to a FIXED joint (index 8 = R_HIP) so that
-text ↔ position is learnable and consistent with the ``(T, 12, 6)`` tensor slot
-and the graph node in ``UniMTS_12lk/model.py``.
+like "right thigh" must map to a FIXED joint (index 13 = R_HIP) so that
+text ↔ position is learnable and consistent with the ``(T, 19, 6)`` tensor slot
+and the graph node in ``UniMTS_19lk/model.py``.
 
-Cross-dataset reality (verified from the PPDA pickles)
-------------------------------------------------------
-* realdisp  D : the 12-link skeleton exactly (12 joints).
-* realworld/mmfit D : a fuller 20-joint skeleton (adds ANKLE/WRIST/HEAD/NECK/…).
+Unified skeleton (the current design)
+-------------------------------------
+All three PPDA datasets (realdisp / realworld / mmfit) render on realdisp's
+canonical **19-link** skeleton + 19-sensor placement; only ``D`` (motion) is
+dataset-specific, and WIMUSim fills any node a dataset never observed. Every
+rendered IMU therefore lands on one of the 19 nodes below — no sensor is dropped.
 
-So the helpers here are **joint-set agnostic**: limb grouping / side / part word
-work by joint-NAME pattern and cover both the 12-link set and the 20-joint
-superset. The 12-link table below is the canonical UniMTS target (realdisp is
-already 12-link; realworld/mmfit are supersets that get down-mapped to 12-link
-for UniMTS, which — per ``build_full_12lk.py`` — excludes mmfit).
+The helpers here remain **joint-name based** (limb grouping / side / part word),
+so they still cover the 20-joint superset names (NOSE etc.) even though the
+canonical target is the 19-node set in ``JOINT_ORDER``.
 """
 from __future__ import annotations
 
 from dataclasses import dataclass
 
 # ---------------------------------------------------------------------------
-# Canonical UniMTS 12-link order (must match UniMTS_12lk/model.py Graph.get_edge)
+# Canonical UniMTS 19-link order (must match UniMTS_19lk/model.py Graph.get_edge
+# AND realdisp.consts.JOINT_CHILD_PARENT_PAIRS — BASE first, then that tree).
+# All three PPDA datasets render on this unified 19-node skeleton.
 # ---------------------------------------------------------------------------
 JOINT_ORDER: list[str] = [
     "BASE",        # 0
     "PELVIS",      # 1
-    "R_CLAVICLE",  # 2
-    "R_SHOULDER",  # 3
-    "R_ELBOW",     # 4
-    "L_CLAVICLE",  # 5
-    "L_SHOULDER",  # 6
-    "L_ELBOW",     # 7
-    "R_HIP",       # 8
-    "R_KNEE",      # 9
-    "L_HIP",       # 10
-    "L_KNEE",      # 11
+    "BELLY",       # 2
+    "NECK",        # 3
+    "HEAD",        # 4
+    "R_CLAVICLE",  # 5
+    "R_SHOULDER",  # 6
+    "R_ELBOW",     # 7
+    "R_WRIST",     # 8
+    "L_CLAVICLE",  # 9
+    "L_SHOULDER",  # 10
+    "L_ELBOW",     # 11
+    "L_WRIST",     # 12
+    "R_HIP",       # 13
+    "R_KNEE",      # 14
+    "R_ANKLE",     # 15
+    "L_HIP",       # 16
+    "L_KNEE",      # 17
+    "L_ANKLE",     # 18
 ]
 JOINT_INDEX: dict[str, int] = {j: i for i, j in enumerate(JOINT_ORDER)}
 
-# parent per 12-link node (from model.py neighbor_link); None for the root.
+# parent per 19-link node (from realdisp.JOINT_CHILD_PARENT_PAIRS); None for root.
 JOINT_PARENT: dict[str, str | None] = {
     "BASE": None,
     "PELVIS": "BASE",
-    "R_CLAVICLE": "PELVIS",
+    "BELLY": "PELVIS",
+    "NECK": "BELLY",
+    "HEAD": "NECK",
+    "R_CLAVICLE": "BELLY",
     "R_SHOULDER": "R_CLAVICLE",
     "R_ELBOW": "R_SHOULDER",
-    "L_CLAVICLE": "PELVIS",
+    "R_WRIST": "R_ELBOW",
+    "L_CLAVICLE": "BELLY",
     "L_SHOULDER": "L_CLAVICLE",
     "L_ELBOW": "L_SHOULDER",
+    "L_WRIST": "L_ELBOW",
     "R_HIP": "BASE",
     "R_KNEE": "R_HIP",
+    "R_ANKLE": "R_KNEE",
     "L_HIP": "BASE",
     "L_KNEE": "L_HIP",
+    "L_ANKLE": "L_KNEE",
 }
 
 # ---------------------------------------------------------------------------
