@@ -32,6 +32,10 @@ _MODALITY_TO_ENGINE: dict[str, str] = {
     "wearable": "wimusim",
     "gait": "wimusim",
     "har": "wimusim",
+    # wimusim_auto (auto-discovery workflow-4 reproduction of WIMUSim)
+    "wearable_imu": "wimusim_auto",
+    # wimusim_auto_addendum (same reproduction harness, with-addendum arm)
+    "wearable_imu_addendum": "wimusim_auto_addendum",
     # virtualhome
     "household_activity": "virtualhome",
     "smart_home": "virtualhome",

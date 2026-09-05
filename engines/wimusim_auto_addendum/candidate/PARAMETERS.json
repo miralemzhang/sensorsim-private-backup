@@ -1,0 +1,172 @@
+{
+  "engine": "external.wimusim",
+  "version": "1.0.0",
+  "modality": "wearable_imu",
+  "description": "WIMUSim forward model f(B,D,P,H): simulates virtual 6-axis wearable IMU data (3-axis accelerometer in m/s^2, 3-axis gyroscope in rad/s) from a Body skeletal tree, Dynamics orientation/translation series, Placement of IMUs, and Hardware bias/noise, via quaternion forward kinematics and vector manipulations (Eqs. 1-8).",
+  "modality_description": "Synchronized per-IMU accelerometer and gyroscope time series on the input dynamics time grid; one signal per IMU per sensor axis (x,y,z).",
+  "routing_hints": {
+    "keywords": ["wearable", "imu", "accelerometer", "gyroscope", "human activity recognition", "physics simulation", "wimusim"],
+    "signal_types": ["accelerometer", "gyroscope"],
+    "patient_context": ["wearable sensor placement", "body morphology", "movement"]
+  },
+  "parameters": {
+    "sampling_rate_hz": {
+      "type": "float",
+      "description": "Sampling rate of the dynamics time grid in Hz. Sets the time step dt = 1/sampling_rate_hz used by all temporal derivatives (Eqs. 5-8). Resolves CL-conv-dt via addendum AD-WIM-07.",
+      "default": 100.0,
+      "range": [1.0, 10000.0],
+      "unit": "hz",
+      "priority": "always_set",
+      "semantic_role": "sample_rate"
+    },
+    "duration_s": {
+      "type": "float",
+      "description": "Duration in seconds of the auto-generated default dynamics (only used when 'dynamics' is not supplied). Number of default steps = round(duration_s * sampling_rate_hz).",
+      "default": 1.0,
+      "range": [0.01, 600.0],
+      "unit": "s",
+      "priority": "set_if_mentioned",
+      "semantic_role": "duration"
+    },
+    "seed": {
+      "type": "int",
+      "description": "Seed for the Gaussian measurement-noise RNG (Eqs. 6, 8). Fixing it makes output reproducible; changing it redraws noise. Independent per-IMU/per-sensor streams derive from this seed.",
+      "default": 0,
+      "priority": "always_set",
+      "semantic_role": "seed"
+    },
+    "gravity": {
+      "type": "array[float]",
+      "description": "World-frame gravity vector g (m/s^2) subtracted before rotating into the IMU frame in Eq. (6). Default (0,0,-9.8) per addendum AD-WIM-04; caller-injectable scientific parameter (CL-conv-gravity).",
+      "default": [0.0, 0.0, -9.8],
+      "unit": "m/s^2",
+      "priority": "advanced",
+      "semantic_role": "physical_constant"
+    },
+    "quaternion_order": {
+      "type": "string",
+      "description": "Component ordering of all input quaternions. 'wxyz' = scalar-first (default, AD-WIM-02); 'xyzw' = scalar-last. Also determines which axis (0.7071,0,0.7071,0) rotates about (CL-fig3-axis-inconsistency: wxyz => +90 deg about Y).",
+      "default": "wxyz",
+      "options": ["wxyz", "xyzw"],
+      "priority": "advanced"
+    },
+    "rotation_convention": {
+      "type": "string",
+      "description": "Quaternion multiplication and vector-rotation convention (CL-conv-quat-product). 'hamilton_active' = Hamilton product, applying q means active q(0,v)q^-1 (default, AD-WIM-02); 'hamilton_passive' = passive rotation q^-1(0,v)q; 'jpl_active' = reversed (JPL) product order.",
+      "default": "hamilton_active",
+      "options": ["hamilton_active", "hamilton_passive", "jpl_active"],
+      "priority": "advanced"
+    },
+    "placement_orientation_format": {
+      "type": "string",
+      "description": "Representation of each IMU placement orientation P_ro (CL-conv-placement-ori). 'euler_xyz' = 3-vector of XYZ Euler angles converted to a quaternion (default, AD-WIM-03; axis-sequence sub-choice set by placement_euler_convention); 'quaternion' = a 4-component quaternion as the paper text/Table-2 note assert.",
+      "default": "euler_xyz",
+      "options": ["euler_xyz", "quaternion"],
+      "priority": "advanced"
+    },
+    "placement_orientation_unit": {
+      "type": "string",
+      "description": "Angular unit for P_ro when placement_orientation_format='euler_xyz'. 'rad' (default, AD-WIM-03) or 'deg'. Table 2 lists degrees; the public default expects radians.",
+      "default": "rad",
+      "options": ["rad", "deg"],
+      "priority": "advanced"
+    },
+    "placement_euler_convention": {
+      "type": "string",
+      "description": "Sub-convention for the XYZ-Euler->quaternion mapping of P_ro, which AD-WIM-03 leaves ambiguous. 'intrinsic_xyz' = R=Rx(a)Ry(b)Rz(c), q=qx*qy*qz (default); 'extrinsic_xyz' = rotation about fixed world axes X,Y,Z, q=qz*qy*qx (= intrinsic ZYX). The two coincide for single-axis/identity P_ro (all ledger defaults) and differ only at second order for multi-axis P_ro (up to ~4.85 m/s^2 on stationary accel). Only affects placement_orientation_format='euler_xyz'.",
+      "default": "intrinsic_xyz",
+      "options": ["intrinsic_xyz", "extrinsic_xyz"],
+      "priority": "advanced"
+    },
+    "second_derivative_scheme": {
+      "type": "string",
+      "description": "Discretization of the second time derivative d^2 p/dt^2 in Eq. (5) (CL-conv-2ndderiv). 'double_first_difference' = apply the centered/one-sided first-difference operator twice (default, AD-WIM-05); 'central_second_difference' = (p[t+1]-2p[t]+p[t-1])/dt^2; 'gradient_twice' = numpy.gradient applied twice.",
+      "default": "double_first_difference",
+      "options": ["double_first_difference", "central_second_difference", "gradient_twice"],
+      "priority": "advanced"
+    },
+    "angular_velocity_scheme": {
+      "type": "string",
+      "description": "Angular-velocity discretization for Eq. (7) (CL-conv-angvel). 'centered_euler_xyz' = centered relative rotations, XYZ Euler mapping, interior x1/2, /dt, rotate world->local (default, AD-WIM-06); 'forward_consecutive' = Eq.(7) consecutive-sample notation.",
+      "default": "centered_euler_xyz",
+      "options": ["centered_euler_xyz", "forward_consecutive"],
+      "priority": "advanced"
+    },
+    "gyro_unit": {
+      "type": "string",
+      "description": "Output unit of the gyroscope signals (CL-conv-io). 'rad_s' = rad/s (default, AD-WIM-01); 'deg_s' = deg/s.",
+      "default": "rad_s",
+      "options": ["rad_s", "deg_s"],
+      "priority": "advanced"
+    },
+    "accel_unit": {
+      "type": "string",
+      "description": "Output unit of the accelerometer signals (CL-conv-io). 'm_s2' = m/s^2 (default, AD-WIM-01); 'g' = multiples of 9.80665 m/s^2.",
+      "default": "m_s2",
+      "options": ["m_s2", "g"],
+      "priority": "advanced"
+    },
+    "noise_sampling": {
+      "type": "string",
+      "description": "Measurement-noise model for Eqs. (6),(8) (CL-conv-noise-sampling). 'gaussian_iid' = independent zero-mean Gaussian N(0,sigma^2) per sample/channel from the injected RNG (default); 'none' = deterministic, no noise (set for pointwise waveform comparison per addendum scope note).",
+      "default": "gaussian_iid",
+      "options": ["gaussian_iid", "none"],
+      "priority": "advanced"
+    },
+    "body": {
+      "type": "object",
+      "description": "Body B: skeletal directed tree. {'root': name, 'edges': [{'parent','child','rp':[x,y,z] metres}, ...]}. rp is the parent->child relative position at default posture (Eq. 1). Default is the right-arm model of Table 1.",
+      "default": {
+        "root": "BASE",
+        "edges": [
+          {"parent": "BASE", "child": "PELVIS", "rp": [0.0, 0.0, 0.0]},
+          {"parent": "PELVIS", "child": "R_CLAVICLE", "rp": [0.0, 0.0, 0.43]},
+          {"parent": "R_CLAVICLE", "child": "R_SHOULDER", "rp": [0.22, 0.0, 0.0]},
+          {"parent": "R_SHOULDER", "child": "R_ELBOW", "rp": [0.27, 0.0, 0.0]}
+        ]
+      },
+      "priority": "set_if_mentioned",
+      "semantic_role": "skeletal_model"
+    },
+    "dynamics": {
+      "type": "object",
+      "description": "Dynamics D: {'base_translation': [[x,y,z] per step] (D_BASE_(xyz)), optional 'base_orientation': [[w,x,y,z] per step], 'joint_orientations': {joint: [[w,x,y,z] per step]}, optional 'num_steps'}. Joints omitted default to the unit quaternion (Eq. 2). Empty/omitted triggers the default R_ELBOW 0->90 deg animation. This is the injectable motion driver.",
+      "default": {},
+      "priority": "set_if_mentioned",
+      "semantic_role": "driver"
+    },
+    "placement": {
+      "type": "object",
+      "description": "Placement P: {'imus': [{'name','parent','rp':[x,y,z] metres, 'ro':[XYZ Euler radians]}, ...]}. IMU output ordering follows this list (AD-WIM-01). Default is TRS/RUA/RWR of Table 2.",
+      "default": {
+        "imus": [
+          {"name": "TRS", "parent": "PELVIS", "rp": [0.0, 0.10, 0.24], "ro": [-1.5707963267948966, 0.0, 0.0]},
+          {"name": "RUA", "parent": "R_SHOULDER", "rp": [0.24, 0.0, 0.06], "ro": [0.0, 0.0, 0.0]},
+          {"name": "RWR", "parent": "R_ELBOW", "rp": [0.23, 0.0, 0.04], "ro": [0.0, 0.0, 0.0]}
+        ]
+      },
+      "priority": "set_if_mentioned",
+      "semantic_role": "sensor_placement"
+    },
+    "hardware": {
+      "type": "object",
+      "description": "Hardware H keyed by IMU name: {name: {'b_acc':[x,y,z], 'b_gyro':[x,y,z], 'sigma_acc':[x,y,z], 'sigma_gyro':[x,y,z]}}. Missing IMUs/fields default to bias (0,0,0) and noise std (0.05,0.05,0.05) (Sec. 6.1.2).",
+      "default": {},
+      "priority": "set_if_mentioned",
+      "semantic_role": "hardware_model"
+    },
+    "injected_noise": {
+      "type": "object",
+      "description": "Optional explicit measurement-noise driver keyed by IMU name: {name: {'acc': [[x,y,z] per step], 'gyro': [[x,y,z] per step]}}. When supplied it replaces the internally drawn Gaussian noise for that IMU/sensor (bypasses seed), letting the caller inject an exact noise process.",
+      "default": {},
+      "priority": "advanced",
+      "semantic_role": "driver"
+    },
+    "include_kinematics": {
+      "type": "bool",
+      "description": "When true, add response.statistics.kinematics with per-joint and per-IMU world position and orientation time series (Eqs. 1-4 intermediate results), so an executing reviewer can verify the forward kinematics directly through the JSON RPC. Does not affect the signals.",
+      "default": false,
+      "priority": "advanced"
+    }
+  }
+}

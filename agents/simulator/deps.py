@@ -51,6 +51,8 @@ _DEFAULT_ENGINE_DIR_NAMES: dict[str, str] = {
     "neuromotion": "NeuroMotion",
     "virtualhome": "Virtualhome",
     "wimusim": "WIMUSim",
+    "wimusim_auto": "WIMUSim_auto",
+    "wimusim_auto_addendum": "WIMUSim_auto_addendum",
 }
 
 
