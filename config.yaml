@@ -94,10 +94,15 @@ agents:
 
     # Per-agent token budget. bank_synth must enumerate 4 wimusim banks
     # in a single tool_call (motion_activity_id, loose_strap,
-    # placement_perturbation_pair, custom_B_overrides — the last alone
-    # is 15 phenotype dicts × 11 segments). 4096 truncates the JSON arg.
+    # placement_perturbation_pair, custom_B_overrides). With the unified
+    # 19-link skeleton the override alone is up to bank_pool_size (30) dicts
+    # × 17 L/R-symmetric segments ≈ 6-7k tokens of pure JSON args; the old
+    # 12288 budget truncated the tool_call arg -> the model could never emit
+    # a parseable commit_param_bank -> "exhausted N iterations" (empty banks).
+    # 32768 gives ~4x headroom for pool=30 while staying well under the
+    # sonnet-4-6 output cap.
     max_tokens:
-      bank_synth: 12288
+      bank_synth: 32768
 
   # ── Post-processor agent overrides ────────────────────────────────
   post_processor:

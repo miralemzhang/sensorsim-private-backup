@@ -62,6 +62,15 @@ JOINT_WIMUSIM_LINK_PAIRS = [
     ("R_KNEE", "right_lowerleg"),
     ("L_HIP", "left_upperleg"),
     ("L_KNEE", "left_lowerleg"),
+    # Distal / head nodes of the unified 19-link skeleton. Only the KEY is used by
+    # WIMUSim.validate_P/D_params (dataset_name=None falls back to this dict); the
+    # link VALUE is for PyBullet viz only (never launched in generate mode), so
+    # HEAD reuses the "head" link and wrists/ankles reuse the hand/foot links.
+    ("HEAD", "head"),
+    ("R_WRIST", "right_hand"),
+    ("L_WRIST", "left_hand"),
+    ("R_ANKLE", "right_foot"),
+    ("L_ANKLE", "left_foot"),
 ]
 JOINT_WIMUSIM_LINK_DICT = {
     joint_name: link_name for joint_name, link_name in JOINT_WIMUSIM_LINK_PAIRS

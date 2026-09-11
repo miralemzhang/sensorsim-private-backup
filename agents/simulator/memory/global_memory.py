@@ -164,7 +164,8 @@ def _merge_section(current: str, engine_name: str, section: str, new_block: str)
 
     merged_body = f"{body_existing}\n\n{new_block}" if body_existing.strip() else new_block
     sep_after = "\n\n" if tail and not tail.startswith("\n") else ""
-    return f"{head}\n\n{merged_body}\n{sep_after}{tail.lstrip('\n') if tail else ''}"
+    tail_clean = tail.lstrip("\n") if tail else ""
+    return f"{head}\n\n{merged_body}\n{sep_after}{tail_clean}"
 
 
 def _atomic_write_text(path: Path, text: str) -> None:
