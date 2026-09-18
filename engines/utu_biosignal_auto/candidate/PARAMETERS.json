@@ -1,0 +1,110 @@
+{
+  "_about": "Public parameters of the candidate UTU synthetic biosignal generator. Every parameter lists its in-paper source and, where the paper is silent, the implementer CHOICE and justification. Ranges tagged 'Table II' are the paper's randomization limits [txt L965-998, p06]. A request to runner.py may override any leaf; omitted fields use engine.DEFAULTS.",
+  "_paper": "arXiv:2408.16291v1 (Karhinoja et al., 2024)",
+
+  "modality": {
+    "default": "ecg", "options": ["ecg", "ppg"],
+    "source": "DIRECT [txt L355-357]: ECG cycle = {P,Q,R,S,T}; PPG cycle = {Sys,Dias}.",
+    "note": "ECG parameters randomized independently; PPG jointly [txt L218-221]."
+  },
+  "fs": {
+    "default": 250.0, "units": "Hz",
+    "source": "CHOICE (ambiguity #1): sampling rate is NOT stated in the paper. 250 Hz is a common single-lead ECG rate; exposed and overridable. Only used to map beat intervals (seconds) -> samples (App A-D) and to set the noise IFFT grid."
+  },
+  "duration_s": {
+    "default": 10.0, "units": "s",
+    "source": "CHOICE: default record length (standard 10 s ECG strip). Determines N = round(fs*duration_s) samples and T (signal length) used by the HR-step d=l*T/mu."
+  },
+  "seed": {
+    "default": 12345,
+    "source": "CHOICE: RNG seed for numpy.random.default_rng, exposed for determinism. Paper randomizes via uniform draws [txt L578-580] but gives no seed."
+  },
+  "min_interval": {
+    "default": 0.2, "units": "s",
+    "source": "CHOICE: numerical floor on beat interval (<=300 bpm) so the App A-D sawtooth x=(t-T_{k-1})/theta_k never divides by a non-positive value. Not in paper; defensive guard."
+  },
+  "wave_sign": {
+    "default": "physiological", "options": ["physiological", "literal_appendix"],
+    "source": "CHOICE / documented model correction. Literal App-E arg = phi + d*pi centres each bump at phi=-d*pi (x=(1-d)/2), which with Table II's d signs orders waves T,S,R,Q,P (reversed, non-physiological). 'physiological' uses arg = phi - d*pi (bump at phi=+d*pi, x=(1+d)/2), giving P,Q,R,S,T ordering consistent with Table II d signs and the prior McSharry model (ref [8], P at negative phase angle, T at positive). See README section 'Waveform sign'."
+  },
+
+  "beat": {
+    "mu": {"default": 0.8, "units": "s", "table_II": [0.4, 1.2],
+           "source": "DIRECT Table II [txt L977-978]. Default ~0.8 s (~75 bpm) is inside the range; exposed."},
+    "beta": {"default": 0.1, "units": "s", "table_II": 0.1,
+             "source": "DIRECT Table II fixed value [txt L977-978]. Respiratory (RSA) modulation amplitude in Eq (1)."},
+    "f_b": {"default": 0.28, "units": "Hz (cycles per unit time, t in s)", "table_II": 0.28,
+            "source": "DIRECT Table II fixed value [txt L977-978]. Breathing frequency (~16.8 breaths/min)."}
+  },
+
+  "gamma": {
+    "a": {"default": 1.02, "table_II": 1.2,
+          "source": "Default a=1.02 is the PAPER DEFAULT (max DFA long-term correlation, Fig SI3) [DIRECT txt L730-732, p05]. Table II lists 1.2 as the randomization entry; discrepancy resolved in favour of 1.02 for the default (documented)."},
+    "b": {"default": 0.075, "table_II": 0.075, "source": "DIRECT Table II [txt L979-980]. Volatility-feedback coefficient in App A-B y-recursion."},
+    "sigma": {"default": 0.5, "units": "std of x_i", "table_II": [0.45, 0.55],
+              "source": "DIRECT Table II range [txt L979-980]; default = midpoint 0.5. x_i ~ N(0, sigma^2)."},
+    "scale": {"default": 0.05,
+              "source": "DIRECT App A-B constant [txt L1078]: gamma_i = 0.05 * sum ... . Exposed for transparency; not normally changed."},
+    "pareto_scale": {"default": 6.0,
+                     "source": "DIRECT App A-B [txt L1091]: k_i ~ floor(Pareto(6, a)). CHOICE (ambiguity #7): 6 = Pareto scale/minimum x_m; a = shape/tail index. Sampled k_i = floor(6*(numpy.pareto(a)+1)) >= 6."}
+  },
+
+  "hr_step": {
+    "enabled": {"default": false, "source": "OFF by default (self-contained default mechanism)."},
+    "mu_prime": {"default": 0.6, "units": "s", "table_II": [0.3, 2.0],
+                 "source": "DIRECT Table II [txt L983-984]. Mean beat interval AFTER the step (Eq 2)."},
+    "l": {"default": 0.5, "table_II": [0.0, 1.0],
+          "source": "DIRECT [txt L340-342]: d = l*T/mu, l in [0,1] gives the transition midpoint in beat-index units."},
+    "tau": {"default": 5.0, "table_II": [1.0, 10.0],
+            "source": "DIRECT Table II [txt L983-984]; sigmoid argument (i-d)/tau, i = 0-based beat index (App A-C). Consistent with 1/tau in [0.1,1] (Eq 2). '5-beat input-value' calibration is explanatory only (README)."}
+  },
+
+  "waves": {
+    "_default": "midpoints of Table II ranges per wave (see engine.default_waves); overridable as a list of {name,d,a,w,m}.",
+    "_source": "DIRECT Table II [txt L965-976, p06]. R.d=0 fixed; waves without an m entry use m=1; T.m default = midpoint of [1,3] = 2 (ambiguity #6). Parameters: d=peak location vs phase, a=amplitude, w=width, m=asymmetry.",
+    "ecg_defaults": {
+      "P": {"d": -0.15, "a": 0.125, "w": 0.075, "m": 1.0},
+      "Q": {"d": -0.04, "a": -0.125, "w": 0.055, "m": 1.0},
+      "R": {"d": 0.0, "a": 1.0, "w": 0.0725, "m": 1.0},
+      "S": {"d": 0.04, "a": -0.125, "w": 0.055, "m": 1.0},
+      "T": {"d": 0.225, "a": 0.35, "w": 0.1475, "m": 2.0}
+    },
+    "ppg_defaults": {
+      "Sys": {"d": -0.27, "a": 0.75, "w": 0.7, "m": 1.0},
+      "Dias": {"d": 0.11, "a": 0.7, "w": 1.9, "m": 1.0}
+    }
+  },
+
+  "noise": {
+    "enabled": {"default": true, "source": "Model-PSD additive noise ON in the default (Eqs 5-6)."},
+    "alpha": {"default": 0.1275, "table_II": [0.005, 0.25], "text_bounds": [0, 5],
+              "source": "DIRECT Eq (5)/(6) exponent of 1/f^alpha. Default = midpoint of Table II range. Discrepancy (text [0,5] definitional vs Table II [0.005,0.25] sampling) resolved in favour of Table II [txt L982]."},
+    "c": {"default": 0.075, "table_II": [0.0, 0.15], "text_bounds": [0, 2],
+          "source": "DIRECT Eq (6) scalar of normalized 1/f^alpha. Default = Table II midpoint."},
+    "sigma2": {"default": 0.05, "table_II": [0.0, 0.1], "text_bounds": [0, 2],
+               "source": "DIRECT Eq (5)/(6) white-noise power. Default = Table II midpoint."},
+    "amplitude_rel": {"default": 0.1,
+                      "source": "CHOICE: paper randomizes a noise 'amplitude' whose numeric range is NOT tabulated [txt L566-572]. Expressed here as noise std / clean-signal std (default 0.1 -> ~20 dB SNR). Overridable."},
+    "amplitude_abs": {"default": null,
+                      "source": "Optional absolute noise std; if set, overrides amplitude_rel."},
+    "mains": {
+      "enabled": {"default": false, "source": "Optional point-frequency mains interference [txt L223-224, L572-574]."},
+      "freq": {"default": null, "source": "Point frequency in (0, Nyquist); null -> random in (0, Nyquist) per paper."},
+      "power": {"default": 1.0, "source": "Power added to the PSD at the mains bin before IFFT."}
+    }
+  },
+
+  "artifact": {
+    "enabled": {"default": false,
+                "source": "GATED STUB. MIT-BIH NST artifact augmentation [txt L468-475] requires ref [24] data, NOT an admitted resource. Enabling raises NotImplementedError."}
+  },
+  "af_intervals": {
+    "enabled": {"default": false,
+                "source": "GATED STUB. MIT-BIH AF/arrhythmia intervals [txt L348-353] require ref [23] data, NOT admitted. Enabling raises NotImplementedError."}
+  },
+
+  "return_arrays": {
+    "clean": {"default": true, "source": "Include clean_signal array in the response."},
+    "noise": {"default": true, "source": "Include noise array in the response."}
+  }
+}

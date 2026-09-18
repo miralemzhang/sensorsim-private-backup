@@ -1,19 +1,24 @@
-"""Stage 7 — finalize (critic ⇄ reviser loop + narrator + post-revise dedup).
+"""Stage 7 — finalize (critic ⇄ reviser loop + post-revise dedup).
 
 For each Stage-6 survivor, runs a critic ⇄ reviser cycle up to
-``batch.max_revisions`` rounds, then the narrator, then a post-revise
-dedup gate that checks the finalized params against history + already
-finalized survivor hashes.
+``batch.max_revisions`` rounds, then a post-revise dedup gate that checks
+the finalized params against history + already finalized survivor hashes.
+Narration moved to the optional Stage 7b (:mod:`pipeline.narrate`).
 
-Concurrency is capped via ``asyncio.Semaphore(batch.finalize_concurrency)``
-because each candidate's critic + reviser + narrator chain is ~3-5 LLM
-calls and we don't want to burn rate limits on a N=10 batch.
+Each critic / reviser turn is ONE LLM call: the engine schema and the
+batch's domain-memory block (union of all survivors' present items, see
+:mod:`pipeline.memory_block`) are injected as cached system blocks, so
+a PASS-first-round candidate costs exactly one call.
+
+Concurrency is capped via ``asyncio.Semaphore(batch.finalize_concurrency)``.
 """
 
 from __future__ import annotations
 
 import asyncio
 import logging
+from collections.abc import Callable
+from typing import Any
 
 from agents.simulator.blackboard import BatchBlackboard, Candidate
 from agents.simulator.deps import AgentDeps
@@ -22,9 +27,12 @@ from agents.simulator.pipeline.prune import (
     load_history_hashes,
 )
 from agents.simulator.sampling.hash import params_hash
-from agents.simulator.sub_agents.critic import CriticAgent
-from agents.simulator.sub_agents.narrator import NarratorAgent
-from agents.simulator.sub_agents.reviser import ReviserAgent
+from agents.simulator.pipeline.memory_block import build_memory_block
+from agents.simulator.memory.predicates import violations
+from agents.simulator.pipeline.prune import load_batch_constraints
+from agents.simulator.pipeline.rule_check import CRITIC_MAY_FAIL_ON, RuleIndex
+from agents.simulator.sub_agents.critic import CriticAgent, schema_system_block
+from agents.simulator.sub_agents.reviser import ReviserAgent, apply_patch
 from agents.simulator.tracing import trace_scope
 
 logger = logging.getLogger(__name__)
@@ -89,8 +97,27 @@ def _pre_flight_engine_check(engine_name: str, params: dict) -> str | None:
     return None
 
 
-async def run_finalize(deps: AgentDeps, bb: BatchBlackboard) -> None:
-    history_hashes = load_history_hashes(deps.settings.params_history_dir(bb.engine_name))
+async def run_finalize(
+    deps: AgentDeps,
+    bb: BatchBlackboard,
+    *,
+    on_finalized: "Callable[[Candidate], Any] | None" = None,
+    stop_when: "Callable[[], bool] | None" = None,
+) -> None:
+    """Critic ⇄ reviser per survivor.
+
+    ``on_finalized(cand)`` (sync, non-blocking) is invoked the moment a
+    candidate reaches ``finalized`` — the orchestrator uses it to hand the
+    candidate straight to the ExecuteRunner (candidate-level pipelining).
+    ``stop_when()`` is polled before every LLM turn; when it returns True
+    (e.g. the runner aborted) remaining candidates are marked
+    ``finalize_failed`` without spending calls.
+    """
+    # Refresh through the incremental index (cheap: only records written
+    # since Stage 5 are parsed — e.g. by sibling workers) and union with the
+    # Stage-5 snapshot so the post-revise gate never sees less than prune did.
+    history_hashes = set(bb.history_hashes or ())
+    history_hashes |= load_history_hashes(deps.settings.params_history_dir(bb.engine_name))
     survivor_hashes: set[str] = set()
     lock = asyncio.Lock()
 
@@ -106,6 +133,25 @@ async def run_finalize(deps: AgentDeps, bb: BatchBlackboard) -> None:
     resample_on_collision = deps.settings.batch.resample_on_collision
 
     survivors = [c for c in bb.candidates if c.status == "filter_passed"]
+    counts = {"finalized": 0, "failed": 0, "stopped": 0, "downgraded": 0, "constraint_failed": 0, "advisory_revised": 0}
+    constraint_rules = load_batch_constraints(deps, bb.engine_name, user_query=bb.user_query)
+    # SOFT predicates (sourced norms): violations are handed to the reviser
+    # before the critic runs, deterministically, instead of being left for
+    # the LLM stages to notice (and mis-cite).
+    advisory_rules = load_batch_constraints(deps, bb.engine_name, tags=("SOFT",), user_query=bb.user_query)
+    memory_block, memory_stats = build_memory_block(
+        deps, bb, (c.sampled_params for c in survivors)
+    )
+    rules = RuleIndex.build(schema_block=schema_system_block(bb.engine_name), memory_block=memory_block)
+    # Parameter names the reviser's patch may touch (None = no schema -> unchecked).
+    known_params: set[str] | None = None
+    schema = None
+    try:
+        from agents.simulator.sampling.schema import load_engine_schema
+        schema = load_engine_schema(bb.engine_name)
+        known_params = set(schema.parameters)
+    except Exception:
+        pass
 
     async def _process(cand: Candidate) -> None:
         async with semaphore:
@@ -119,7 +165,54 @@ async def run_finalize(deps: AgentDeps, bb: BatchBlackboard) -> None:
                 last_reason: str = ""
                 last_suggestions: list[str] = []
 
+                # Up to two deterministic advisory rounds: the reviser gets the
+                # predicate AND its evaluated operands, so the fix is a matter of
+                # reading numbers, not doing arithmetic.
+                for adv_round in range(2):
+                    advisory_broken = violations(advisory_rules, params, explained=True) if advisory_rules else []
+                    if not advisory_broken or max_rev <= 0 or (stop_when is not None and stop_when()):
+                        break
+                    reason = ("Sourced physiological norms (SOFT constraints, evaluated in Python on this "
+                              "candidate) are violated: " + " | ".join(advisory_broken))
+                    with trace_scope(role="reviser", revision_round=-1 - adv_round):
+                        reviser = ReviserAgent(
+                            deps,
+                            engine_name=bb.engine_name,
+                            user_query=bb.user_query,
+                            candidate_params=params,
+                            critic_reason=reason,
+                            critic_suggestions=[
+                                "Change the fewest parameters so that EVERY listed predicate holds, using the "
+                                "evaluated numbers shown (schema units, stay inside each parameter's range); "
+                                "if one parameter cannot reach the band inside its range, change the other "
+                                "parameter of the predicate instead; keep the scenario's intent."
+                            ] + (["Your previous patch did not satisfy the predicate; re-read the evaluated numbers."]
+                                 if adv_round else []),
+                            memory_block=memory_block,
+                        )
+                        rres = await reviser.run()
+                    entry: dict[str, Any] = {"round": -1 - adv_round, "verdict": "ADVISORY_REVISE", "reason": reason[:600],
+                                             "violations": advisory_broken}
+                    revised = apply_patch(params, rres.output, known_params=known_params, schema=schema)[0] if rres.committed else None
+                    if revised is not None:
+                        entry["patched"] = sorted(k for k in set(revised) | set(params) if revised.get(k) != params.get(k))
+                        entry["remaining"] = violations(advisory_rules, revised)
+                        params = revised
+                        counts["advisory_revised"] += 1
+                        cand.critic_log.append(entry)
+                        if not entry["remaining"]:
+                            break
+                    else:
+                        entry["error"] = rres.error or "reviser patch could not be applied"
+                        cand.critic_log.append(entry)
+                        break
+
                 for rnd in range(max_rev + 1):
+                    if stop_when is not None and stop_when():
+                        cand.status = "finalize_failed"
+                        cand.error = "batch aborted before this candidate was judged"
+                        counts["stopped"] += 1
+                        return
                     with trace_scope(role="critic", revision_round=rnd):
                         critic = CriticAgent(
                             deps,
@@ -127,6 +220,7 @@ async def run_finalize(deps: AgentDeps, bb: BatchBlackboard) -> None:
                             user_query=bb.user_query,
                             candidate_params=params,
                             revision_round=rnd,
+                            memory_block=memory_block,
                         )
                         cres = await critic.run()
                     if not cres.committed:
@@ -137,14 +231,23 @@ async def run_finalize(deps: AgentDeps, bb: BatchBlackboard) -> None:
                     verdict = str(crit.get("verdict", "FAIL")).upper()
                     last_reason = str(crit.get("reason", ""))
                     last_suggestions = list(crit.get("suggestions") or [])
-                    cand.critic_log.append(
-                        {
-                            "round": rnd,
-                            "verdict": verdict,
-                            "reason": last_reason,
-                            "suggestions": last_suggestions,
-                        }
-                    )
+                    entry = {
+                        "round": rnd,
+                        "verdict": verdict,
+                        "reason": last_reason,
+                        "suggestions": last_suggestions,
+                    }
+                    if verdict in ("REVISE", "FAIL"):
+                        kind = rules.classify(crit.get("rule"))
+                        entry["rule"] = str(crit.get("rule", ""))[:200]
+                        entry["rule_kind"] = kind
+                        if kind not in CRITIC_MAY_FAIL_ON:
+                            # Not grounded in a HARD rule / the schema: no penalty.
+                            entry["downgraded_from"] = verdict
+                            verdict = "PASS"
+                            entry["verdict"] = "PASS"
+                            counts["downgraded"] += 1
+                    cand.critic_log.append(entry)
 
                     if verdict == "PASS":
                         break
@@ -165,18 +268,29 @@ async def run_finalize(deps: AgentDeps, bb: BatchBlackboard) -> None:
                             candidate_params=params,
                             critic_reason=last_reason,
                             critic_suggestions=last_suggestions,
+                            memory_block=memory_block,
                         )
                         rres = await reviser.run()
                     if not rres.committed:
                         cand.status = "finalize_failed"
                         cand.error = f"reviser did not commit: {rres.error}"
                         return
-                    revised = (rres.output or {}).get("revised_params")
-                    if not isinstance(revised, dict) or not revised:
+                    revised, perr = apply_patch(params, rres.output, known_params=known_params, schema=schema)
+                    if revised is None:
                         cand.status = "finalize_failed"
-                        cand.error = "reviser returned empty/invalid revised_params"
+                        cand.error = f"reviser: {perr}"
                         return
                     params = revised
+
+                # Executable memory constraints, re-checked after every patch: the
+                # reviser saw them in the memory block but Python has the last word.
+                if constraint_rules and params is not cand.sampled_params:
+                    broken = violations(constraint_rules, params)
+                    if broken:
+                        cand.status = "finalize_failed"
+                        cand.error = "post-revise constraint: " + " | ".join(broken)
+                        counts["constraint_failed"] += 1
+                        return
 
                 # Schema-level post-critic validation — catches reviser-introduced
                 # values that violate range/options (e.g. 'pir' in
@@ -217,10 +331,11 @@ async def run_finalize(deps: AgentDeps, bb: BatchBlackboard) -> None:
                             critic_suggestions=[
                                 f"Make the params distinct from prior runs ({reason})."
                             ],
+                            memory_block=memory_block,
                         )
                         rres = await reviser.run()
-                    revised = (rres.output or {}).get("revised_params") if rres.committed else None
-                    if isinstance(revised, dict) and revised:
+                    revised = apply_patch(params, rres.output, known_params=known_params, schema=schema)[0] if rres.committed else None
+                    if revised is not None:
                         params = revised
                         collision, reason = check_post_revise_collision(
                             params,
@@ -232,34 +347,33 @@ async def run_finalize(deps: AgentDeps, bb: BatchBlackboard) -> None:
                     cand.error = f"post-revise collision ({reason})"
                     return
 
-                # Narrator.
-                with trace_scope(role="narrator"):
-                    narrator = NarratorAgent(
-                        deps,
-                        engine_name=bb.engine_name,
-                        user_query=bb.user_query,
-                        final_params=params,
-                    )
-                    nres = await narrator.run()
-                if nres.committed:
-                    cand.narrative = str((nres.output or {}).get("narrative", ""))
-                else:
-                    logger.warning(
-                        "narrator failed for candidate %d: %s", cand.index, nres.error
-                    )
-                    cand.narrative = ""
-
                 cand.final_params = params
                 cand.status = "finalized"
+                counts["finalized"] += 1
                 async with lock:
                     survivor_hashes.add(params_hash(params))
+                if on_finalized is not None:
+                    on_finalized(cand)
 
-    await asyncio.gather(*(_process(c) for c in survivors))
+    # Warm the prompt cache with the first candidate alone (see filter.py),
+    # then fan out under the semaphore.
+    if survivors:
+        await _process(survivors[0])
+    await asyncio.gather(*(_process(c) for c in survivors[1:]))
 
+    # Counted locally: in pipelined mode a finalized candidate may already be
+    # "executed" by the time the loop ends.
     bb.stats["finalize"] = {
         "survivors": len(survivors),
-        "finalized": sum(1 for c in bb.candidates if c.status == "finalized"),
-        "failed": sum(1 for c in bb.candidates if c.status == "finalize_failed"),
+        "finalized": counts["finalized"],
+        "failed": sum(1 for c in survivors if c.status == "finalize_failed"),
+        "stopped_by_abort": counts["stopped"],
+        "verdicts_downgraded": counts["downgraded"],
+        "constraint_failed": counts["constraint_failed"],
+        "constraints_enforced": len(constraint_rules),
+        "advisory_constraints": len(advisory_rules),
+        "advisory_revised": counts["advisory_revised"],
+        "memory_block": memory_stats,
     }
     bb.record_stage("stage7_finalize")
     bb.persist()

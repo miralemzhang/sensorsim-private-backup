@@ -21,10 +21,20 @@ _MODALITY_TO_ENGINE: dict[str, str] = {
     "grip": "neuromotion",
     # pulse
     "ecg_vitals": "pulse",
-    "ecg": "pulse",
     "vitals": "pulse",
     "heart": "pulse",
     "cardiac": "pulse",
+    # utu_biosignal (UTU synthetic ECG + PPG on shared beat intervals).
+    # "ecg" was re-pointed here from pulse on 2026-09-11 (user decision);
+    # Pulse remains reachable via ecg_vitals / vitals / heart / cardiac.
+    "ecg_ppg": "utu_biosignal",
+    "ecg": "utu_biosignal",
+    "ppg": "utu_biosignal",
+    "utu": "utu_biosignal",
+    # utu_biosignal_auto (auto-reproduced UTU candidate, workflow 4 v2, with
+    # the balanced calibrated wave parameters). Existing utu routes untouched.
+    "ecg_ppg_auto": "utu_biosignal_auto",
+    "utu_auto": "utu_biosignal_auto",
     # wimusim
     "imu": "wimusim",
     "accelerometer": "wimusim",

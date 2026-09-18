@@ -125,9 +125,10 @@ async def run_stages(n_candidates: int, dataset: str, meta: ClipMeta) -> BatchBl
     # IMPORTANT: pass the config.yaml path explicitly. find_config() resolves
     # relative to CWD, and this module is launched from engines/wimusim, where
     # no config.yaml exists — the Config() fallback then uses the schema default
-    # model (claude-sonnet-4-20250514) which this API key cannot access, 404-ing
-    # every LLM stage. The real config's per-stage models (haiku-4-5-20251001 /
-    # sonnet-4-6) are all valid.
+    # model for every stage instead of the real config's per-stage models
+    # (haiku-4-5-20251001 / sonnet-5). (The old schema default,
+    # claude-sonnet-4-20250514, was not accessible to this API key and 404-ed
+    # every LLM stage.)
     deps, config = load_deps(config_path=REPO_ROOT / "config.yaml")
     deps.settings.batch.n_candidates = n_candidates
 

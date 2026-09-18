@@ -14,6 +14,11 @@ from agents.post_processor.providers.base import LLMProvider, LLMResponse, ToolC
 
 logger = logging.getLogger(__name__)
 
+# Models whose API rejects `temperature` (HTTP 400 "`temperature` is deprecated
+# for this model"); litellm 1.83.0 still forwards it, so chat() omits it here.
+# Matched against the model name with any "<provider>/" prefix stripped.
+_NO_TEMPERATURE_MODELS = frozenset({"claude-sonnet-5"})
+
 
 class LiteLLMProvider(LLMProvider):
     """Multi-provider LLM access via LiteLLM."""
@@ -22,7 +27,7 @@ class LiteLLMProvider(LLMProvider):
         self,
         api_key: str | None = None,
         api_base: str | None = None,
-        default_model: str = "anthropic/claude-sonnet-4-20250514",
+        default_model: str = "anthropic/claude-sonnet-5",
         extra_headers: dict[str, str] | None = None,
         provider_name: str | None = None,
         # AWS Bedrock
@@ -224,8 +229,9 @@ class LiteLLMProvider(LLMProvider):
             "model": resolved_model,
             "messages": messages,
             "max_tokens": max_tokens,
-            "temperature": temperature,
         }
+        if resolved_model.rsplit("/", 1)[-1] not in _NO_TEMPERATURE_MODELS:
+            kwargs["temperature"] = temperature
 
         if tools:
             kwargs["tools"] = tools

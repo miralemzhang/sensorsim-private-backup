@@ -23,10 +23,12 @@ import json
 import logging
 import multiprocessing as mp
 import os
+import time
 import traceback
 
 import numpy as np
 from concurrent.futures import ProcessPoolExecutor
+from concurrent.futures.process import BrokenProcessPool
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -90,7 +92,7 @@ def _mgipsim_output_reason(result: Any) -> str | None:
     return None
 
 
-async def _run_mgipsim_with_output_guard(
+def _mgipsim_guard_sync(
     engine_name: str,
     params: dict[str, Any],
     out_dir_str: str,
@@ -98,11 +100,11 @@ async def _run_mgipsim_with_output_guard(
     extra: dict[str, Any] | None,
     max_retries: int,
 ):
-    """Run mgipsim, re-rolling ``random_seed`` while the blood_glucose output is
+    """Synchronous core of the output guard (runs in a worker thread or in a
+    pool process): re-roll ``random_seed`` while the blood_glucose output is
     non-physiological. Returns ``(result, accepted_params)`` on success, or
-    ``(None, last_reason)`` if every attempt failed the physiology check. Orphan
-    output files written by rejected attempts are removed best-effort.
-    """
+    ``(None, last_reason)`` if every attempt failed the physiology check.
+    Orphan output files written by rejected attempts are removed best-effort."""
     from engines import EngineRegistry
 
     base_seed = params.get("random_seed")
@@ -112,8 +114,7 @@ async def _run_mgipsim_with_output_guard(
         attempt_params = (
             params if attempt == 0 else {**params, "random_seed": base_seed + attempt}
         )
-        result = await asyncio.to_thread(
-            EngineRegistry.run,
+        result = EngineRegistry.run(
             engine_name,
             attempt_params,
             output_dir=out_dir_str,
@@ -135,6 +136,118 @@ async def _run_mgipsim_with_output_guard(
             except OSError:
                 pass
     return None, last_reason
+
+
+async def _run_mgipsim_with_output_guard(
+    engine_name: str,
+    params: dict[str, Any],
+    out_dir_str: str,
+    output_format: str,
+    extra: dict[str, Any] | None,
+    max_retries: int,
+):
+    """Thread-path wrapper of :func:`_mgipsim_guard_sync`."""
+    return await asyncio.to_thread(
+        _mgipsim_guard_sync, engine_name, params, out_dir_str, output_format, extra, max_retries
+    )
+
+
+# ── Persistent process pool (pure-Python engines) ─────────────────────
+# mgipsim's ODE loop is pure Python: 16 candidates in 16 threads took 7.3 s
+# (GIL-serial), in 16 processes 0.6 s. Engines opt in with
+# ``execute_in_process_pool``; the pool is spawned once per batch, ideally
+# at the start (``start_execute_pool``) so the ~9 s interpreter + engine
+# import per worker overlaps bank_synth / filter, and every worker is
+# warmed with an engine import right away.
+
+def warm_worker(engine_name: str) -> int:
+    """Import the engine in a pool worker (spawn context starts empty)."""
+    from engines import EngineRegistry
+    EngineRegistry.get(engine_name)
+    return os.getpid()
+
+
+def run_candidate_in_worker(
+    engine_name: str,
+    params: dict[str, Any],
+    out_dir_str: str,
+    output_format: str,
+    extra: dict[str, Any] | None,
+    guard_mgipsim: bool,
+    max_retries: int,
+) -> dict[str, Any]:
+    """Top-level (picklable) worker: run one candidate, return a plain dict
+    (``output_path``, ``signal_summary``, ``accepted_params``) or
+    ``{"rejected_reason": ...}`` when the mgipsim output guard rejected it."""
+    from engines import EngineRegistry
+    if guard_mgipsim:
+        result, accepted = _mgipsim_guard_sync(engine_name, params, out_dir_str, output_format, extra, max_retries)
+        if result is None:
+            return {"rejected_reason": accepted}
+        return {"output_path": result.output_path, "signal_summary": _signal_summary(result), "accepted_params": accepted}
+    result = EngineRegistry.run(engine_name, params, output_dir=out_dir_str, output_format=output_format, extra_metadata=extra)
+    return {"output_path": result.output_path, "signal_summary": _signal_summary(result), "accepted_params": params}
+
+
+class ExecutePool:
+    """A spawned ProcessPoolExecutor for one batch."""
+
+    def __init__(self, engine_name: str, workers: int) -> None:
+        self.engine_name = engine_name
+        self.workers = max(1, int(workers))
+        self._pool = ProcessPoolExecutor(max_workers=self.workers, mp_context=_SPAWN_CTX)
+        self.started_at = time.perf_counter()
+        self._warm: list = []
+
+    def start(self) -> "ExecutePool":
+        # One warm task per worker: each spawned interpreter imports the
+        # engine now instead of on its first candidate.
+        self._warm = [self._pool.submit(warm_worker, self.engine_name) for _ in range(self.workers)]
+        return self
+
+    async def run(self, fn, *args):
+        loop = asyncio.get_running_loop()
+        return await loop.run_in_executor(self._pool, fn, *args)
+
+    def shutdown(self) -> None:
+        try:
+            self._pool.shutdown(wait=False, cancel_futures=True)
+        except Exception:  # pragma: no cover - defensive
+            pass
+
+
+_POOLS: dict[str, ExecutePool] = {}
+
+
+def engine_uses_process_pool(deps: AgentDeps, engine_name: str) -> bool:
+    if not getattr(deps.settings.batch, "execute_process_pool", True):
+        return False
+    try:
+        from engines import EngineRegistry
+        cls = EngineRegistry._engines.get(engine_name)
+    except Exception:  # pragma: no cover - defensive
+        return False
+    return bool(cls is not None and getattr(cls, "execute_in_process_pool", False)
+                and not getattr(cls, "requires_subprocess_isolation", False))
+
+
+def start_execute_pool(deps: AgentDeps, bb: BatchBlackboard) -> ExecutePool | None:
+    """Spawn (and warm) the batch's process pool early; None when the
+    engine stays on threads. Idempotent per run_id."""
+    if bb.run_id in _POOLS:
+        return _POOLS[bb.run_id]
+    if not engine_uses_process_pool(deps, bb.engine_name):
+        return None
+    pool = ExecutePool(bb.engine_name, deps.settings.batch.execute_concurrency).start()
+    _POOLS[bb.run_id] = pool
+    logger.info("execute: spawned process pool for %s (%d workers)", bb.engine_name, pool.workers)
+    return pool
+
+
+def shutdown_execute_pool(bb: BatchBlackboard) -> None:
+    pool = _POOLS.pop(bb.run_id, None)
+    if pool is not None:
+        pool.shutdown()
 
 
 def _resolve_subprocess_runner(engine_name: str):
@@ -186,64 +299,150 @@ def _run_isolated_sync(runner, params, output_dir, output_format, extra_metadata
         return future.result()
 
 
-async def run_execute_persist(
-    deps: AgentDeps,
-    bb: BatchBlackboard,
-    *,
-    output_dir: str | None = None,
-    output_format: str = "json",
-) -> None:
-    from engines import EngineRegistry
+class ExecuteRunner:
+    """Runs the engine for candidates as they become ``finalized``.
 
-    raw_signal_dir = (
-        Path(output_dir) if output_dir
-        else deps.settings.raw_signal_dir(bb.engine_name)
-    )
-    raw_signal_dir.mkdir(parents=True, exist_ok=True)
-    out_dir_str = str(raw_signal_dir)
+    Built once per batch. ``submit(cand)`` schedules one candidate (bounded
+    by ``batch.execute_concurrency``) and returns immediately, so Stage 7
+    can hand candidates over the moment they finalize instead of waiting
+    for the whole batch (candidate-level pipelining). ``drain()`` awaits
+    everything in flight. ``run_execute_persist`` is the non-pipelined
+    driver built on the same runner.
+    """
 
-    survivors = [c for c in bb.candidates if c.status == "finalized"]
+    def __init__(
+        self,
+        deps: AgentDeps,
+        bb: BatchBlackboard,
+        *,
+        output_dir: str | None = None,
+        output_format: str = "json",
+    ) -> None:
+        from engines import EngineRegistry
 
-    # Decide thread vs subprocess routing based on the engine's
-    # thread-safety declaration. Engines that don't need isolation stay
-    # on cheap in-process threads (asyncio.to_thread).
-    requires_isolation = False
-    subprocess_runner = None
-    try:
-        engine_cls = EngineRegistry._engines.get(bb.engine_name)
-        if engine_cls is not None:
-            requires_isolation = bool(
-                getattr(engine_cls, "requires_subprocess_isolation", False)
-            )
-            if requires_isolation:
-                subprocess_runner = _resolve_subprocess_runner(bb.engine_name)
-                if subprocess_runner is None:
-                    logger.warning(
-                        "execute: engine %s declares requires_subprocess_isolation "
-                        "but no subprocess runner is registered; falling back to threads.",
-                        bb.engine_name,
-                    )
-                    requires_isolation = False
-    except Exception as exc:  # pragma: no cover - defensive
-        logger.warning("execute: could not resolve engine class for %s: %s",
-                       bb.engine_name, exc)
-
-    concurrency = max(1, deps.settings.batch.execute_concurrency)
-    if requires_isolation and survivors:
-        logger.info(
-            "execute: routing %s through per-task subprocess pools "
-            "(concurrency=%d) for SIGSEGV isolation",
-            bb.engine_name, concurrency,
+        self._deps = deps
+        self._bb = bb
+        self._output_format = output_format
+        raw_signal_dir = (
+            Path(output_dir) if output_dir
+            else deps.settings.raw_signal_dir(bb.engine_name)
         )
+        raw_signal_dir.mkdir(parents=True, exist_ok=True)
+        self._out_dir_str = str(raw_signal_dir)
 
-    semaphore = asyncio.Semaphore(concurrency)
+        # Decide thread vs subprocess routing based on the engine's
+        # thread-safety declaration. Engines that don't need isolation stay
+        # on cheap in-process threads (asyncio.to_thread).
+        self.requires_isolation = False
+        self._subprocess_runner = None
+        try:
+            engine_cls = EngineRegistry._engines.get(bb.engine_name)
+            if engine_cls is not None:
+                self.requires_isolation = bool(
+                    getattr(engine_cls, "requires_subprocess_isolation", False)
+                )
+                if self.requires_isolation:
+                    self._subprocess_runner = _resolve_subprocess_runner(bb.engine_name)
+                    if self._subprocess_runner is None:
+                        logger.warning(
+                            "execute: engine %s declares requires_subprocess_isolation "
+                            "but no subprocess runner is registered; falling back to threads.",
+                            bb.engine_name,
+                        )
+                        self.requires_isolation = False
+        except Exception as exc:  # pragma: no cover - defensive
+            logger.warning("execute: could not resolve engine class for %s: %s",
+                           bb.engine_name, exc)
 
-    async def _run_one(cand: Candidate) -> None:
+        self._concurrency = max(1, deps.settings.batch.execute_concurrency)
+        self._semaphore = asyncio.Semaphore(self._concurrency)
+        # Process pool (pure-Python engines): reuse the batch's pool if the
+        # orchestrator started it early, else spawn now.
+        self.use_pool = (not self.requires_isolation) and engine_uses_process_pool(deps, bb.engine_name)
+        self._pool = start_execute_pool(deps, bb) if self.use_pool else None
+        self.pool_broken = False
+        self._tasks: list[asyncio.Task] = []
+        self.attempted = 0
+        self.errors = 0
+        self._aborted: BaseException | None = None
+
+    @property
+    def aborted(self) -> bool:
+        """True once an engine failure triggered ``on_execute_failure: abort``.
+        Stage 7 polls this to stop spending LLM calls on a doomed batch."""
+        return self._aborted is not None
+
+    def submit(self, cand: Candidate) -> asyncio.Task:
+        """Schedule one finalized candidate; returns the task."""
+        self.attempted += 1
+        task = asyncio.create_task(self._run_one(cand))
+        self._tasks.append(task)
+        return task
+
+    async def drain(self) -> None:
+        """Await every submitted candidate; re-raise an abort if one happened."""
+        if self._tasks:
+            await asyncio.gather(*self._tasks, return_exceptions=True)
+        if self._aborted is not None:
+            raise self._aborted
+
+    async def _run_one(self, cand: Candidate) -> None:
+        try:
+            await self._execute(cand)
+        except ExecuteAborted as exc:
+            self._aborted = exc
+            raise
+        except Exception as exc:
+            # Anything outside the engine call (e.g. params_history not
+            # writable) must never be swallowed: the candidate is not
+            # "executed" if its record was not persisted.
+            self.errors += 1
+            logger.error(
+                "execute: candidate %s failed after/outside the engine call: %s\n%s",
+                cand.index, exc, traceback.format_exc(),
+            )
+            cand.status = "execute_failed"
+            cand.error = f"{exc.__class__.__name__}: {exc}"
+            if self._deps.settings.batch.on_execute_failure == "abort":
+                self._aborted = ExecuteAborted(str(exc))
+                raise self._aborted from exc
+
+    async def _execute(self, cand: Candidate) -> None:
+        from engines import EngineRegistry
+
+        deps, bb = self._deps, self._bb
+        requires_isolation, subprocess_runner = self.requires_isolation, self._subprocess_runner
+        out_dir_str, output_format, semaphore = self._out_dir_str, self._output_format, self._semaphore
         async with semaphore:
             params = cand.final_params or cand.sampled_params
             extra = {"narrative": cand.narrative} if cand.narrative else None
             try:
-                if requires_isolation and subprocess_runner is not None:
+                if self.use_pool and self._pool is not None:
+                    try:
+                        out = await self._pool.run(
+                            run_candidate_in_worker, bb.engine_name, params, out_dir_str, output_format,
+                            extra, bb.engine_name == "mgipsim", _MGIPSIM_OUTPUT_MAX_RETRIES,
+                        )
+                    except BrokenProcessPool as exc:
+                        # A worker died: finish this batch on threads instead.
+                        logger.warning("execute: process pool broken (%s); falling back to threads", exc)
+                        self.use_pool = False
+                        self.pool_broken = True
+                        shutdown_execute_pool(bb)
+                        self._pool = None
+                        out = None
+                    if out is not None:
+                        if out.get("rejected_reason"):
+                            cand.status = "execute_rejected"
+                            cand.error = f"non-physiological output: {out['rejected_reason']}"
+                            logger.warning("execute: candidate %s rejected (%s)", cand.index, out["rejected_reason"])
+                            return
+                        params = out.get("accepted_params") or params
+                        cand.output_path = out.get("output_path")
+                        cand.signal_summary = out.get("signal_summary") or {}
+                if self.use_pool and self._pool is not None:
+                    pass   # done above
+                elif requires_isolation and subprocess_runner is not None:
                     # Each candidate gets its OWN one-shot
                     # ProcessPoolExecutor (max_workers=1). A long-lived
                     # shared pool would mark itself BrokenProcessPool the
@@ -314,17 +513,45 @@ async def run_execute_persist(
                 output_path=cand.output_path or "",
             )
 
-    await asyncio.gather(*(_run_one(c) for c in survivors))
+    def record_stats(self) -> None:
+        bb = self._bb
+        bb.stats["execute"] = {
+            "attempted": self.attempted,
+            "succeeded": sum(1 for c in bb.candidates if c.status == "executed"),
+            "failed": sum(1 for c in bb.candidates if c.status == "execute_failed"),
+            "rejected": sum(1 for c in bb.candidates if c.status == "execute_rejected"),
+            "subprocess_isolation": self.requires_isolation,
+            "process_pool": bool(self.use_pool),
+            "process_pool_broken": self.pool_broken,
+            "pipelined": bool(bb.stats.get("execute_pipelined", False)),
+            "errors_outside_engine": self.errors,
+            "aborted": self.aborted,
+        }
+        bb.record_stage("stage8_execute_persist")
+        bb.persist()
+        shutdown_execute_pool(bb)
 
-    bb.stats["execute"] = {
-        "attempted": len(survivors),
-        "succeeded": sum(1 for c in bb.candidates if c.status == "executed"),
-        "failed": sum(1 for c in bb.candidates if c.status == "execute_failed"),
-        "rejected": sum(1 for c in bb.candidates if c.status == "execute_rejected"),
-        "subprocess_isolation": requires_isolation,
-    }
-    bb.record_stage("stage8_execute_persist")
-    bb.persist()
+
+async def run_execute_persist(
+    deps: AgentDeps,
+    bb: BatchBlackboard,
+    *,
+    output_dir: str | None = None,
+    output_format: str = "json",
+) -> None:
+    """Non-pipelined driver: execute every ``finalized`` candidate now."""
+    runner = ExecuteRunner(deps, bb, output_dir=output_dir, output_format=output_format)
+    survivors = [c for c in bb.candidates if c.status == "finalized"]
+    if runner.requires_isolation and survivors:
+        logger.info(
+            "execute: routing %s through per-task subprocess pools "
+            "(concurrency=%d) for SIGSEGV isolation",
+            bb.engine_name, runner._concurrency,
+        )
+    for c in survivors:
+        runner.submit(c)
+    await runner.drain()
+    runner.record_stats()
 
 
 # ════════════════════════════════════════════════════════════════════

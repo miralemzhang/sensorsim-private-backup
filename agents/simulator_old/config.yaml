@@ -1,7 +1,7 @@
 agents:
   defaults:
     workspace: agents/simulator/workspace
-    model: anthropic/claude-sonnet-4-20250514
+    model: anthropic/claude-sonnet-5
     provider: auto
     max_tokens: 4096
     context_window_tokens: 65536

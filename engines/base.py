@@ -23,6 +23,15 @@ class SimulationResult:
     signals: dict[str, np.ndarray]
     time: np.ndarray | None = None
 
+    # Versioned multi-axis view.  Legacy engines leave these mappings empty and
+    # continue to use ``time`` as their shared coordinate.  External engines
+    # populate them from a compiler-owned ResultLayoutContract.
+    axes: dict[str, np.ndarray | None] = field(default_factory=dict)
+    signal_axes: dict[str, str] = field(default_factory=dict)
+    signal_units: dict[str, str] = field(default_factory=dict)
+    axis_units: dict[str, str] = field(default_factory=dict)
+    primary_axis_id: str | None = None
+
     # Metadata
     metadata: dict[str, Any] = field(default_factory=dict)
     patient_config: dict[str, Any] = field(default_factory=dict)
@@ -42,10 +51,96 @@ class SimulationResult:
     # of re-globbing the directory (which is racy under concurrent execution).
     output_path: str | None = None
 
+    def __post_init__(self) -> None:
+        """Fail closed on ambiguous multi-axis results without affecting legacy engines."""
+
+        if not self.signal_axes and not self.axes:
+            return
+        if set(self.signal_axes) != set(self.signals):
+            raise ValueError("multi-axis result must bind every signal exactly once")
+        if set(self.signal_axes.values()) - set(self.axes):
+            raise ValueError("multi-axis result references an undeclared axis")
+        if self.primary_axis_id is not None and self.primary_axis_id not in self.axes:
+            raise ValueError("multi-axis result primary axis is undeclared")
+        lengths: dict[str, int] = {}
+        for name, values in self.signals.items():
+            array = np.asarray(values)
+            if array.ndim != 1:
+                raise ValueError(f"multi-axis signal {name!r} is not one-dimensional")
+            axis_id = self.signal_axes[name]
+            previous = lengths.setdefault(axis_id, len(array))
+            if previous != len(array):
+                raise ValueError(
+                    f"signals on axis {axis_id!r} do not share one length"
+                )
+        for axis_id, coordinate in self.axes.items():
+            if coordinate is None:
+                continue
+            array = np.asarray(coordinate)
+            if array.ndim != 1:
+                raise ValueError(f"result axis {axis_id!r} is not one-dimensional")
+            if axis_id in lengths and len(array) != lengths[axis_id]:
+                raise ValueError(
+                    f"result axis {axis_id!r} length differs from its signals"
+                )
+        if self.primary_axis_id is not None:
+            primary = self.axes[self.primary_axis_id]
+            if primary is not None:
+                if self.time is None:
+                    self.time = np.asarray(primary)
+                elif not np.array_equal(np.asarray(self.time), np.asarray(primary)):
+                    raise ValueError("legacy time view differs from the primary axis")
+
+    def coordinate_for(self, signal_name: str) -> np.ndarray | None:
+        """Return the declared coordinate for one signal, never a guessed global time."""
+
+        if signal_name not in self.signals:
+            raise KeyError(signal_name)
+        if self.signal_axes:
+            return self.axes[self.signal_axes[signal_name]]
+        return self.time
+
+    def signals_on_axis(self, axis_id: str) -> dict[str, np.ndarray]:
+        """Select signals bound to one declared axis."""
+
+        if not self.signal_axes:
+            if axis_id not in {"time", self.primary_axis_id}:
+                return {}
+            return dict(self.signals)
+        return {
+            name: values
+            for name, values in self.signals.items()
+            if self.signal_axes[name] == axis_id
+        }
+
+    def legacy_timeseries_view(self) -> tuple[np.ndarray | None, dict[str, np.ndarray]]:
+        """Return only signals that are safe to pair with the legacy ``time`` field."""
+
+        if not self.signal_axes:
+            return self.time, dict(self.signals)
+        if self.primary_axis_id is None:
+            return None, {}
+        return self.time, self.signals_on_axis(self.primary_axis_id)
+
     def save_json(self, path: str | Path) -> Path:
         """Save in post_processor-compatible JSON format."""
         path = Path(path)
         path.parent.mkdir(parents=True, exist_ok=True)
+        self._write_json_atomic(path, self._json_document())
+        return path
+
+    def _json_document(self, array_ref: str | None = None) -> dict[str, Any]:
+        """Build the JSON document.
+
+        With ``array_ref`` set, every array (``time_s``, each signal, each
+        declared axis coordinate) is replaced by that string -- the name of the
+        companion NPZ that holds the arrays under the same keys (see
+        ``save_npz_json``).
+        """
+        def arr(values: Any) -> Any:
+            if array_ref is not None:
+                return array_ref
+            return values.tolist() if hasattr(values, 'tolist') else values
 
         output = {
             "metadata": {
@@ -58,22 +153,55 @@ class SimulationResult:
             "simulation_config": self.simulation_config,
             "parameters_used": self.parameters_used,
             "results": {
-                "time_s": self.time.tolist() if self.time is not None else [],
+                "time_s": arr(self.time) if self.time is not None else [],
                 "signals": {
-                    name: arr.tolist() if hasattr(arr, 'tolist') else arr
-                    for name, arr in self.signals.items()
+                    name: arr(values)
+                    for name, values in self.signals.items()
                 },
             },
             "statistics": self.statistics or self._compute_statistics(),
         }
+        if self.signal_axes:
+            output["results"]["axes"] = {
+                name: ([] if values is None else arr(np.asarray(values)))
+                for name, values in self.axes.items()
+            }
+            output["results"]["signal_axes"] = dict(self.signal_axes)
+            output["results"]["signal_units"] = dict(self.signal_units)
+            output["results"]["axis_units"] = dict(self.axis_units)
+            output["results"]["primary_axis_id"] = self.primary_axis_id
+            output["results"]["implicit_axes"] = [
+                axis_id
+                for axis_id, coordinate in self.axes.items()
+                if coordinate is None
+            ]
+        return output
 
+    @staticmethod
+    def _write_json_atomic(path: Path, output: dict[str, Any]) -> None:
         # Atomic write: render to a sibling .tmp file then os.replace so a
         # crash mid-write never leaves a half-baked JSON readers can choke on.
         tmp = path.with_suffix(path.suffix + ".tmp")
         with open(tmp, "w", encoding="utf-8") as f:
             json.dump(output, f, indent=2, default=str)
         os.replace(tmp, path)
-        return path
+
+    def save_npz_json(self, path: str | Path) -> Path:
+        """Save arrays to ``<stem>.npz`` and everything else to ``<stem>.json``.
+
+        The NPZ is exactly what ``save_npz`` writes (keys: each signal name,
+        ``time``, ``__axis__<id>``). The JSON has the ``save_json`` layout
+        including ``metadata``, but every array field holds the NPZ file name
+        (relative to the JSON's directory) instead of the values. Returns the
+        JSON path.
+        """
+        path = Path(path)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        json_path = path.with_suffix(".json")
+        npz_path = path.with_suffix(".npz")
+        self.save_npz(npz_path)
+        self._write_json_atomic(json_path, self._json_document(array_ref=npz_path.name))
+        return json_path
 
     def save_npz(self, path: str | Path) -> Path:
         """Save in NPZ format (also post_processor-compatible)."""
@@ -86,11 +214,27 @@ class SimulationResult:
         if self.time is not None:
             save_dict["time"] = self.time
 
+        if self.signal_axes:
+            for axis_id, coordinate in self.axes.items():
+                if coordinate is not None:
+                    save_dict[f"__axis__{axis_id}"] = np.asarray(coordinate)
+
         save_dict["simulation_config"] = np.array(json.dumps({
             "engine_name": self.engine_name,
             "parameters_used": self.parameters_used,
             "simulation_config": self.simulation_config,
             "patient_config": self.patient_config,
+            "result_layout": {
+                "signal_axes": self.signal_axes,
+                "signal_units": self.signal_units,
+                "axis_units": self.axis_units,
+                "primary_axis_id": self.primary_axis_id,
+                "implicit_axes": [
+                    axis_id
+                    for axis_id, coordinate in self.axes.items()
+                    if coordinate is None
+                ],
+            },
         }, default=str))
 
         np.savez_compressed(str(path), **save_dict)
@@ -102,6 +246,8 @@ class SimulationResult:
             return self.save_json(path)
         elif format == "npz":
             return self.save_npz(path)
+        elif format == "npz_json":
+            return self.save_npz_json(path)
         else:
             raise ValueError(f"Unsupported format: {format}")
 
@@ -129,6 +275,12 @@ class BaseEngine(ABC):
     # library globals. Defaults False so pure-Python engines keep cheap
     # in-process concurrency.
     requires_subprocess_isolation: bool = False
+
+    # When True (and the engine does not require isolation), the batch
+    # executor runs candidates in a persistent spawned ProcessPoolExecutor
+    # instead of threads. For a pure-Python engine the GIL makes threads
+    # serial (mgipsim: 16 sims in 16 threads 7.3 s, in 16 processes 0.6 s).
+    execute_in_process_pool: bool = False
 
     @property
     @abstractmethod
@@ -306,7 +458,8 @@ class BaseEngine(ABC):
         suffix = uuid.uuid4().hex[:6]
         filename = f"{self.name}_{timestamp}_{suffix}"
         out_path = out_dir / f"{filename}.{output_format}"
-        result.save(out_path, format=output_format)
-        result.output_path = str(out_path)
+        # save() returns the file actually written; for "npz_json" that is the
+        # JSON sidecar (<filename>.json), next to <filename>.npz.
+        result.output_path = str(result.save(out_path, format=output_format))
 
         return result

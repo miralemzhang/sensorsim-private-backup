@@ -27,6 +27,7 @@ from agents.post_processor.agent.tools.registry import ToolRegistry
 
 from agents.simulator.deps import AgentDeps
 from agents.simulator.sub_agents.base import CommitTool, SubAgentBase
+from agents.simulator.sub_agents.critic import memory_system_block
 from agents.simulator.tools.engine_tools import format_engine_schema
 from agents.simulator.tools.memory_tools import ReadMemoryTool
 
@@ -149,15 +150,15 @@ BANK_TARGETS: dict[str, list[tuple[str, str]]] = {
             "Patient_*.json files. Use 'T1DM.IVP' (~2/15) ONLY if the user "
             "query mentions IV glucose tolerance tests or short parametric "
             "simulations. CRITICAL coupling: T1DM.IVP supports only the "
-            "OpenLoop and SAPT controllers (HCL0/StochasticOpenLoop fail).",
+            "OpenLoop and SAPT controllers (StochasticOpenLoop fails).",
         ),
         (
             "controller_name",
-            "Insulin delivery controller. Each bank entry is one of "
-            "'OpenLoop', 'SAPT', 'HCL0', 'StochasticOpenLoop'. Suggested "
-            "pool distribution: ~7/15 'OpenLoop' (universal-safe MDI), "
-            "~3/15 'SAPT' (sensor-augmented, both models), ~3/15 'HCL0' "
-            "(hybrid closed-loop, ExtHovorka only), ~2/15 "
+            "Insulin delivery controller. Each bank entry MUST be one of the "
+            "schema's `controller_name` options EXACTLY as listed there (no "
+            "other controller exists in this build). Suggested pool "
+            "distribution: ~8/15 'OpenLoop' (universal-safe MDI), ~4/15 'SAPT' "
+            "(sensor-augmented, both models), ~3/15 "
             "'StochasticOpenLoop' (noisy adherence, ExtHovorka only). "
             "Skew toward OpenLoop/SAPT to reduce risk of an "
             "(IVP × HCL0) sample-time mismatch.",
@@ -508,9 +509,14 @@ Workflow
 1. Treat the ENGINE SCHEMA block in the user prompt as authoritative.
    Study the item_schema / per_type_fields carefully — every value you
    emit must satisfy those constraints.
-2. Call `read_memory` ONCE to see the domain knowledge collected by the
-   primer (severity mappings, safe combinations, etc.).
-3. Produce a pool of ``bank_pool_size`` entries per target parameter.
+2. The DOMAIN MEMORY block (knowledge collected by the primer: severity
+   mappings, safe combinations, constraints) is in this system prompt.
+   Only when it is absent and a `read_memory` tool is offered, call it
+   ONCE.
+3. Produce a pool of ``bank_pool_size`` entries per target parameter —
+   ONLY for the targets the user prompt assigns to you (other targets'
+   pools are produced by parallel calls; keys outside your assignment
+   are discarded).
 4. Call `commit_param_bank` with the pool.
 
 Rules
@@ -544,6 +550,19 @@ Rules
 - If a target param has no sensible bank entries for this engine
   (e.g. mgipsim multi-day schedules when user asked for 1 day), return
   an empty array for that key.
+- CONSTRAINTS: the user prompt may list executable constraints for this
+  batch (sourced physiology and the scenario's own requirements). Python
+  enforces the HARD ones on every candidate AFTER sampling and discards
+  violators, so a pool that ignores them wastes the batch. (a) Every
+  entry of a pool must satisfy each HARD constraint that involves only
+  that parameter. (b) Python draws each parameter's pool INDEPENDENTLY,
+  so a constraint tying two or more target parameters cannot be met by
+  separate pools: emit ONE JOINT POOL instead, under the key
+  "<p1>+<p2>" (exact parameter names joined by "+"), each entry a dict
+  {"<p1>": value, "<p2>": value} that satisfies the constraint, and do
+  NOT also emit separate pools for those parameters. (c) SOFT
+  constraints are norms: keep most entries inside them, a few outside
+  for diversity.
 - Finish by calling `commit_param_bank`. Without that call the pipeline
   stalls.
 """
@@ -560,7 +579,9 @@ _COMMIT_SCHEMA = {
                 "an object (dict). For script-style array[string] params "
                 "each entry is a list of strings. For the neuromotion "
                 "special key 'poses_and_durations' each entry is "
-                "{poses: [...], durations: [...]}."
+                "{poses: [...], durations: [...]}. A JOINT pool for "
+                "parameters tied by a constraint uses the key "
+                "'<p1>+<p2>' and entries {'<p1>': value, '<p2>': value}."
             ),
         },
         "notes": {
@@ -582,11 +603,21 @@ class BankSynthAgent(SubAgentBase):
         engine_name: str,
         user_query: str,
         bank_pool_size: int,
+        constraints_text: str = "",
+        memory_text: str | None = None,
+        targets_subset: list[str] | None = None,
     ) -> None:
         super().__init__(deps)
         self._engine_name = engine_name
         self._user_query = user_query
         self._bank_pool_size = bank_pool_size
+        self._constraints_text = constraints_text
+        # Memory injected as a cached system block (no read_memory round
+        # trip). None = legacy behaviour: offer the read_memory tool.
+        self._memory_text = memory_text
+        # Targets this call must produce (parallel per-group generation);
+        # None = all targets of the engine.
+        self._targets_subset = list(targets_subset) if targets_subset else None
 
     @property
     def targets(self) -> list[tuple[str, str]]:
@@ -594,25 +625,46 @@ class BankSynthAgent(SubAgentBase):
 
     # ── Prompts ────────────────────────────────────────────────────
 
-    def build_system_prompt(self) -> str:
-        return _SYSTEM_PROMPT
-
-    def build_user_prompt(self) -> str:
+    def _context_block(self) -> str:
+        """Engine schema + every target's description + the batch's
+        constraints: identical for every call of a batch (and across the
+        batches of a job), so it lives in a cached system block."""
         target_lines: list[str] = []
         for name, desc in self.targets:
             target_lines.append(f"- **{name}** — {desc}")
         targets_block = "\n".join(target_lines) if target_lines else (
             "(no complex params for this engine — commit an empty param_bank)"
         )
-        schema_block = format_engine_schema(self._engine_name)
+        return (
+            f"ENGINE SCHEMA (authoritative — every emitted value must satisfy these constraints):\n"
+            f"{format_engine_schema(self._engine_name)}\n\n"
+            f"Target parameters for this engine (all of them, for context; the user prompt says "
+            f"which ones THIS call produces):\n{targets_block}\n\n"
+            + (f"CONSTRAINTS ON THIS BATCH (HARD = Python discards violating candidates after "
+               f"sampling; SOFT = advisory norm). A constraint tying two or more target "
+               f"parameters needs a JOINT pool ('<p1>+<p2>'):\n{self._constraints_text}\n"
+               if self._constraints_text.strip() else "")
+        )
+
+    def build_system_prompt(self) -> list[str]:
+        blocks = [_SYSTEM_PROMPT, self._context_block()]
+        if self._memory_text is not None:
+            blocks.append(memory_system_block(self._memory_text))
+        return blocks
+
+    def build_user_prompt(self) -> str:
+        names = self._targets_subset or [n for n, _ in self.targets]
+        assignment = (
+            f"Produce pools ONLY for these targets: {', '.join(names)}\n"
+            if names else "No targets: commit an empty param_bank.\n"
+        )
         return (
             f"Engine: {self._engine_name}\n"
             f"User scenario query: {self._user_query!r}\n"
-            f"Bank pool size per target: {self._bank_pool_size}\n\n"
-            f"ENGINE SCHEMA (authoritative — every emitted value must satisfy these constraints):\n"
-            f"{schema_block}\n\n"
-            f"Target parameters for this engine:\n{targets_block}\n\n"
-            f"Next: call `read_memory`, then `commit_param_bank`."
+            f"Bank pool size per target: {self._bank_pool_size}\n"
+            f"{assignment}"
+            + ("Next: call `read_memory`, then `commit_param_bank`." if self._memory_text is None
+               else "Call `commit_param_bank` now.")
         )
 
     # ── Tools ──────────────────────────────────────────────────────
@@ -620,7 +672,8 @@ class BankSynthAgent(SubAgentBase):
     def build_tools(self):
         workspace = Path(self._deps.workspace)
         registry = ToolRegistry()
-        registry.register(ReadMemoryTool(workspace=workspace, engine_name=self._engine_name))
+        if self._memory_text is None:
+            registry.register(ReadMemoryTool(workspace=workspace, engine_name=self._engine_name))
 
         commit = CommitTool(
             name="commit_param_bank",

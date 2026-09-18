@@ -29,16 +29,46 @@ if TYPE_CHECKING:
 
 class BatchConfig(BaseModel):
     """``agents.simulator.batch`` block — batch-sampler runtime knobs."""
+    # Evaluate executable HARD memory constraints in Python at Stage 5 and
+    # after every reviser patch.
+    enforce_constraints: bool = True
 
     n_candidates: int = 10
     bank_pool_size: int = 15
+    # Stage 3: one LLM call per group of bank targets (targets tied by a
+    # constraint or referencing each other share a group), run in parallel
+    # and merged — output tokens per call drop ~N-fold, wall time with them.
+    bank_synth_parallel: bool = True
+    bank_synth_concurrency: int = 8
     filter_chunk_size: int = 5
-    filter_concurrency: int = 8
+    filter_concurrency: int = 16
     max_revisions: int = 2
-    finalize_concurrency: int = 2
+    finalize_concurrency: int = 32
     execute_concurrency: int = 2
+    # Run engines that declare ``execute_in_process_pool`` in a persistent
+    # spawned process pool (``execute_concurrency`` workers, started at the
+    # beginning of the batch so its ~9 s import overlaps bank_synth / filter).
+    execute_process_pool: bool = True
     resample_on_collision: bool = False
     on_execute_failure: str = "continue"   # "continue" | "abort"
+
+    # Stage 7b — optional batched narration (off by default).
+    narrator_enabled: bool = False
+    narrator_chunk_size: int = 10
+
+    # Memory injection: character budget of the per-batch memory block
+    # injected into filter / critic / reviser system prompts (~4 chars per
+    # token; 120k chars ≈ 30k tokens, cached after the first call).
+    memory_max_chars: int = 200_000
+    # `prime` consolidates MEMORY.md -> MEMORY.compiled.md (LLM, once per
+    # job, per-group cached). Off = read raw MEMORY.md.
+    memory_consolidation: bool = True
+    # `prime` verifies every primer bullet against the source it cites
+    # (verifier agent + mechanical quote check) and consolidation reads the
+    # verified view instead of raw MEMORY.md. Off = trust the primer.
+    memory_verification: bool = True
+    consolidation_concurrency: int = 4
+    consolidation_group_max_chars: int = 24_000
 
 
 _DEFAULT_SHARED_OUTPUT_ROOT = "/work/nvme/bfsv/shared_data/SensorSim_data"
@@ -53,6 +83,8 @@ _DEFAULT_ENGINE_DIR_NAMES: dict[str, str] = {
     "wimusim": "WIMUSim",
     "wimusim_auto": "WIMUSim_auto",
     "wimusim_auto_addendum": "WIMUSim_auto_addendum",
+    "utu_biosignal": "UTU_biosignal",
+    "utu_biosignal_auto": "UTU_biosignal_auto",
 }
 
 
@@ -86,6 +118,26 @@ class SimulatorSettings(BaseModel):
     path_split_ratios: dict[str, dict[str, dict[Any, float]]] = Field(
         default_factory=dict
     )
+
+    # Primer research budgets (enforced in Python by the research tools).
+    primer_search_budget: int = 40
+    primer_fetch_budget: int = 100
+    # Model used by the primer's `web_research` tool (Anthropic server-side
+    # web search; called directly, not through litellm).
+    web_research_model: str = "claude-sonnet-5"
+    # Server-side web_fetch: cap on document tokens read per fetch (a
+    # 15-page paper is ~45k). Used by fetch_source's fallback, web_research
+    # and the verifier's web_fetch.
+    web_fetch_max_content_tokens: int = 60_000
+    # Unpaywall (open-access PDF lookup for DOIs) needs a contact e-mail;
+    # empty disables the lookup.
+    unpaywall_email: str = ""
+    # Let the verifier open the cited source itself (server web_fetch, PDFs
+    # included) when the passages it was given do not settle the bullet.
+    verifier_web_fetch: bool = True
+    # Constraint planner before the primer: how many planned constraints
+    # the primer is handed (highest priority first); 0 disables the planner.
+    primer_plan_max: int = 12
 
     def engine_output_dir(self, engine_name: str) -> Path:
         folder = self.engine_dir_names.get(engine_name, engine_name)
@@ -127,6 +179,13 @@ class SimulatorSettings(BaseModel):
             or _DEFAULT_SHARED_OUTPUT_ROOT,
             engine_dir_names=engine_dir_names,
             path_split_ratios=dict(block.get("path_split_ratios") or {}),
+            primer_search_budget=int(block.get("primer_search_budget", 40)),
+            primer_fetch_budget=int(block.get("primer_fetch_budget", 100)),
+            web_research_model=str(block.get("web_research_model") or "claude-sonnet-5"),
+            web_fetch_max_content_tokens=int(block.get("web_fetch_max_content_tokens", 60_000)),
+            unpaywall_email=str(block.get("unpaywall_email") or ""),
+            verifier_web_fetch=bool(block.get("verifier_web_fetch", True)),
+            primer_plan_max=int(block.get("primer_plan_max", 12)),
         )
 
 

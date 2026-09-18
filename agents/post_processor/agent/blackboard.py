@@ -211,11 +211,11 @@ class Blackboard(BaseModel):
         the A/B comparison metric — for that, use :meth:`ab_diff`.
 
         ``prices`` schema (all in $/MTok):
-            {"anthropic/claude-sonnet-4-...": {
-                "input": 3.0, "output": 15.0,
-                "cache_write_5m": 3.75,
-                "cache_write_1h": 6.0,
-                "cache_read": 0.30,
+            {"anthropic/claude-sonnet-5": {
+                "input": 2.0, "output": 10.0,
+                "cache_write_5m": 2.5,
+                "cache_write_1h": 4.0,
+                "cache_read": 0.20,
             }, ...}
         """
         out: dict[str, dict] = {}

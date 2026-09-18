@@ -49,6 +49,19 @@ class GateCheck:
     expected: Any = None         # for equals/not_equals
 
     def is_active(self, gate_value: Any) -> bool:
+        # PARAMETERS.json uses the sentinels "not_null" / "null" for "the gate
+        # has a value" / "the gate is empty" (mgipsim: demographic_override is
+        # ``ignored_when: {patient_names: not_null}``). Compare set-ness, not
+        # the literal string — otherwise a preset-path candidate still gets
+        # its ignored demographics sampled and the critic FAILs the mix.
+        if isinstance(self.expected, str) and self.expected in ("not_null", "null"):
+            gate_set = _is_set(gate_value)
+            expected_set = self.expected == "not_null"
+            matches = gate_set == expected_set
+            if self.mode == "equals":
+                return matches
+            if self.mode == "not_equals":
+                return not matches
         if self.mode == "equals":
             return gate_value == self.expected
         if self.mode == "not_equals":

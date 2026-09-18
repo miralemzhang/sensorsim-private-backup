@@ -5,11 +5,11 @@ agents:
     # Set `provider: auto` to auto-detect from model prefix.
     # Credentials are loaded from SensorSim/.env → environment variables.
     #
-    # Anthropic direct:  model: anthropic/claude-sonnet-4-20250514
+    # Anthropic direct:  model: anthropic/claude-sonnet-5
     # AWS Bedrock:       model: bedrock/us.anthropic.claude-sonnet-4-5-20250929-v1:0
     # GCP Vertex AI:     model: vertex_ai/claude-sonnet-4-5-20250929
     # OpenAI:            model: openai/gpt-4o
-    model: anthropic/claude-sonnet-4-20250514
+    model: anthropic/claude-sonnet-5
     provider: auto
     max_tokens: 4096
     context_window_tokens: 65536

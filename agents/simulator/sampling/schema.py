@@ -15,9 +15,12 @@ Covers every metadata key observed across all 5 engines' PARAMETERS.json
 from __future__ import annotations
 
 import json
+import logging
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
+
+logger = logging.getLogger(__name__)
 
 
 # Raw type strings used in PARAMETERS.json
@@ -159,8 +162,32 @@ def _parse_param(name: str, spec: dict[str, Any]) -> ParamSpec:
     )
 
 
+def _engine_provided_schema(engine_name: str) -> dict | None:
+    """The schema as the engine itself serves it, or None to fall back to disk.
+
+    An engine may adjust its schema in memory: wimusim under
+    ``PPDA_SKELETON=22lk`` swaps the body-morphology descriptions/hints to the
+    22-link skeleton while PARAMETERS.json on disk stays 19-link. The LLM-facing
+    schema text already goes through the engine; reading the file directly here
+    left the verifier and consolidator on the 19-link text (2026-09-18). For
+    every engine that does not override ``get_parameters_schema`` the result is
+    the same JSON as on disk."""
+    try:
+        import engines  # noqa: F401  (registers the engines)
+        from engines.registry import EngineRegistry
+        return EngineRegistry.get_parameters_schema(engine_name)
+    except Exception as exc:  # unknown / unimportable engine: read the file
+        logger.debug("schema for %r from disk (engine interface unavailable: %s)", engine_name, exc)
+        return None
+
+
 def load_engine_schema(engine_name: str, engines_dir: Path | None = None) -> EngineSchema:
-    """Load and parse ``engines/<engine_name>/PARAMETERS.json``.
+    """Load and parse an engine's parameter schema.
+
+    Taken from the engine itself (``EngineRegistry.get_parameters_schema``) so
+    in-memory adjustments such as wimusim's 22-link skeleton apply; falls back
+    to ``engines/<engine_name>/PARAMETERS.json`` when the engine cannot be
+    loaded, and always reads the file when ``engines_dir`` is given.
 
     Args:
         engine_name: e.g. "mgipsim", "pulse", "neuromotion", "virtualhome", "wimusim".
@@ -170,15 +197,17 @@ def load_engine_schema(engine_name: str, engines_dir: Path | None = None) -> Eng
     Raises:
         FileNotFoundError if the PARAMETERS.json does not exist.
     """
-    if engines_dir is None:
-        # engines/ is a sibling of agents/
-        engines_dir = Path(__file__).resolve().parents[3] / "engines"
-    path = Path(engines_dir) / engine_name / "PARAMETERS.json"
-    if not path.exists():
-        raise FileNotFoundError(f"PARAMETERS.json not found for engine '{engine_name}' at {path}")
+    raw = _engine_provided_schema(engine_name) if engines_dir is None else None
+    if raw is None:
+        if engines_dir is None:
+            # engines/ is a sibling of agents/
+            engines_dir = Path(__file__).resolve().parents[3] / "engines"
+        path = Path(engines_dir) / engine_name / "PARAMETERS.json"
+        if not path.exists():
+            raise FileNotFoundError(f"PARAMETERS.json not found for engine '{engine_name}' at {path}")
 
-    with open(path, "r", encoding="utf-8") as f:
-        raw = json.load(f)
+        with open(path, "r", encoding="utf-8") as f:
+            raw = json.load(f)
 
     params_raw = raw.get("parameters", {})
     parameters = {name: _parse_param(name, spec) for name, spec in params_raw.items()}

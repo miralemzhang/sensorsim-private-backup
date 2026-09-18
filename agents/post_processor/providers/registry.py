@@ -41,6 +41,7 @@ def create_provider(config: Config) -> LLMProvider:
     provider_name = defaults.provider
     if provider_name == "auto":
         provider_name = _detect_provider(model)
+    long_ttl = bool(getattr(defaults, "prompt_cache_long_ttl", False))
 
     # ── Anthropic (direct API) ──────────────────────────────────────
     if provider_name == "anthropic":
@@ -49,6 +50,7 @@ def create_provider(config: Config) -> LLMProvider:
             api_key=api_key,
             default_model=model,
             provider_name=provider_name,
+            cache_long_ttl=long_ttl,
         )
 
     # ── OpenAI ──────────────────────────────────────────────────────
@@ -102,4 +104,5 @@ def create_provider(config: Config) -> LLMProvider:
         api_key=config.get_api_key("anthropic"),
         default_model=model,
         provider_name=provider_name,
+        cache_long_ttl=long_ttl,
     )
