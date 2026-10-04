@@ -1,0 +1,50 @@
+{
+  "rest": {
+    "poses": ["default", "default"],
+    "muscle_components": [
+      {"muscle": "FDSI", "excitation_profile": [0.02]},
+      {"muscle": "FCU", "excitation_profile": [0.02]},
+      {"muscle": "ECRB", "excitation_profile": [0.02]}
+    ]
+  },
+  "grasp": {
+    "poses": ["default", "default+grasp"],
+    "muscle_components": [
+      {"muscle": "FDSI", "excitation_profile": [0.05, 0.6]},
+      {"muscle": "FCU", "excitation_profile": [0.05]},
+      {"muscle": "ECRB", "excitation_profile": [0.05]}
+    ]
+  },
+  "wrist_flexion": {
+    "poses": ["default", "default+flex"],
+    "muscle_components": [
+      {"muscle": "FCU", "excitation_profile": [0.05, 0.6]},
+      {"muscle": "FDSI", "excitation_profile": [0.05]},
+      {"muscle": "ECRB", "excitation_profile": [0.02]}
+    ]
+  },
+  "wrist_extension": {
+    "poses": ["default", "default+ext"],
+    "muscle_components": [
+      {"muscle": "ECRB", "excitation_profile": [0.05, 0.6]},
+      {"muscle": "ECU", "excitation_profile": [0.05, 0.3]},
+      {"muscle": "FCU", "excitation_profile": [0.02]}
+    ]
+  },
+  "radial_deviation": {
+    "poses": ["default", "default+rdev"],
+    "muscle_components": [
+      {"muscle": "ECRL", "excitation_profile": [0.05, 0.6]},
+      {"muscle": "ECRB", "excitation_profile": [0.05, 0.3]},
+      {"muscle": "FCU", "excitation_profile": [0.02]}
+    ]
+  },
+  "ulnar_deviation": {
+    "poses": ["default", "default+udev"],
+    "muscle_components": [
+      {"muscle": "ECU", "excitation_profile": [0.05, 0.6]},
+      {"muscle": "FCU", "excitation_profile": [0.05, 0.3]},
+      {"muscle": "ECRB", "excitation_profile": [0.02]}
+    ]
+  }
+}
