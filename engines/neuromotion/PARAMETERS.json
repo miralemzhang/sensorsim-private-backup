@@ -325,9 +325,52 @@
       "semantic_role": "runtime_config",
       "agent_hint": "Use 'cuda' when GPU is available for much faster simulation. Falls back to 'cpu' automatically if CUDA unavailable."
     },
+    "random_seed": {
+      "type": "int",
+      "description": "Seed for NumPy and PyTorch random state. Set this for repeatable smoke tests and dataset generation.",
+      "default": null,
+      "range": [0, 2147483647],
+      "group": "runtime",
+      "priority": "advanced",
+      "semantic_role": "runtime_config"
+    },
+    "subject_seed": {
+      "type": "int",
+      "description": "Seed for virtual-subject motor-unit properties and BioMime latents. Kept fixed across trials of the same subject. Used when muscle_components is set.",
+      "default": null,
+      "range": [0, 2147483647],
+      "group": "runtime",
+      "priority": "advanced",
+      "semantic_role": "runtime_config"
+    },
+    "trial_seed": {
+      "type": "int",
+      "description": "Seed for trial-level spike timing. Does not resample motor-unit geometry or BioMime latents when muscle_components is set.",
+      "default": null,
+      "range": [0, 2147483647],
+      "group": "runtime",
+      "priority": "advanced",
+      "semantic_role": "runtime_config"
+    },
+    "muscle_components": {
+      "type": "array",
+      "description": "Optional list of {muscle, excitation_profile} components. Each component is synthesized separately and summed on the linear EMG grid. When omitted, the single muscle parameter is used.",
+      "default": null,
+      "group": "physiology",
+      "priority": "advanced",
+      "semantic_role": "physiological_config"
+    },
+    "require_opensim": {
+      "type": "bool",
+      "description": "Fail instead of using identity fibre lengths when OpenSim/pyopensim cannot load the musculoskeletal model. Required for scientific sim-data generation.",
+      "default": false,
+      "group": "runtime",
+      "priority": "advanced",
+      "semantic_role": "runtime_config"
+    },
     "include_intermediates": {
       "type": "bool",
-      "description": "Whether to include intermediate outputs (spike trains, excitation) in result",
+      "description": "Whether to include intermediate outputs (spike trains, excitation) in result. Raw 10x32 EMG grid and the 23-DoF joint angles from poses.csv are always exported regardless of this flag.",
       "default": false,
       "group": "output",
       "priority": "advanced",

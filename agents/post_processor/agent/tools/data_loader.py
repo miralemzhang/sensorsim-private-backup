@@ -193,6 +193,20 @@ class LoadSimulationTool(Tool):
                 if signal_name and name != signal_name:
                     continue
                 if isinstance(sig_data, dict):
+                    if sig_data.get("__ref") == "npz":
+                        npz_name = raw.get("metadata", {}).get("arrays_npz")
+                        npz_path = path.parent / npz_name if npz_name else path.with_suffix(".arrays.npz")
+                        if npz_path.exists():
+                            with np.load(str(npz_path), allow_pickle=False) as pack:
+                                if name in pack.files:
+                                    arr = pack[name]
+                                    self._store["signals"][name] = arr
+                                    lines.append(f"  {name}:")
+                                    lines.append(f"    Shape: {arr.shape} (from {npz_path.name})")
+                                    lines.append(f"    Dtype: {arr.dtype}")
+                                    continue
+                        lines.append(f"  {name}: missing NPZ ref {npz_path}")
+                        continue
                     values = sig_data.get("values", sig_data.get("data", []))
                     arr = np.array(values, dtype=np.float64)
                     self._store["signals"][name] = arr

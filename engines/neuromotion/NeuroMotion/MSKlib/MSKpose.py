@@ -1,7 +1,7 @@
 import os
+import warnings
 import numpy as np
 import pandas as pd
-import pyopensim as osim
 from tqdm import tqdm
 
 from NeuroMotion.MSKlib.pose_params import RANGE_DOF
@@ -16,15 +16,35 @@ class MSKModel:
             default_pose_path = os.path.join(os.path.dirname(__file__), 'models', 'poses.csv')
 
         self.mov = []
+        self.model = None
+        self.all_ms_labels = []
+        self.opensim_available = False
+        self.opensim_error = None
 
         self._init_msk_model(os.path.join(model_path, model_name))
         self._init_pose(default_pose_path)
 
     def _init_msk_model(self, model_path):
-        self.model = osim.Model(model_path)
-        self.all_ms_labels = []
-        for ms in self.model.getMuscles():
-            self.all_ms_labels.append(ms.getName())
+        try:
+            try:
+                import pyopensim as osim
+            except ImportError:
+                import opensim as osim
+            self.model = osim.Model(model_path)
+            self.all_ms_labels = []
+            for ms in self.model.getMuscles():
+                self.all_ms_labels.append(ms.getName())
+            self.opensim_available = True
+        except Exception as exc:
+            self.model = None
+            self.all_ms_labels = []
+            self.opensim_available = False
+            self.opensim_error = f"{type(exc).__name__}: {exc}"
+            warnings.warn(
+                "pyopensim/OpenSim unavailable; sim_mov still produces "
+                "joint-angle trajectories from poses.csv, but mov2len will use "
+                f"identity fibre-length changes. ({self.opensim_error})"
+            )
 
     def _init_pose(self, pose_path):
         self.pose_basis = pd.read_csv(pose_path)
@@ -73,35 +93,47 @@ class MSKModel:
         """
 
         assert len(poses) - 1 == len(durations), 'number of poses not match number of durations'
-        num_pose = len(poses)
+        fs = float(fs)
+        if fs <= 0:
+            raise ValueError(f"movement sampling rate must be positive, got {fs}")
 
-        # Get pd of time and joints
-        mov = []
-        total_time_dim = 0
-        for i in range(num_pose - 1):
-            time_dim = int(durations[i] * fs)
+        segments = []
+        times = []
+        cursor = 0.0
+        for i, duration in enumerate(durations):
+            n = int(round(float(duration) * fs))
+            if n < 1:
+                raise ValueError(
+                    f"duration {duration} s at {fs} Hz produces no movement samples"
+                )
+            cur_ang = self._compose_pose(poses[i])
+            nxt_ang = self._compose_pose(poses[i + 1])
+            # Half-open interval: sample i is the pose at t=i/fs and the segment
+            # reaches the next pose at its exclusive endpoint.
+            alpha = np.arange(n, dtype=np.float64) / n
+            segments.append((1.0 - alpha)[:, None] * cur_ang + alpha[:, None] * nxt_ang)
+            times.append(cursor + np.arange(n, dtype=np.float64) / fs)
+            cursor += n / fs
 
-            curP = poses[i].replace('default', 'open').split('+')
-            nxtP = poses[i + 1].replace('default', 'open').split('+')
-
-            cur_ang = np.zeros(len(self.pose_basis))
-            for p in curP:
-                cur_ang += self.pose_basis.loc[:, p]
-            nxt_ang = np.zeros(len(self.pose_basis))
-            for p in nxtP:
-                nxt_ang += self.pose_basis.loc[:, p]
-
-            mov.append(np.linspace(cur_ang, nxt_ang, num=time_dim))
-            total_time_dim = total_time_dim + time_dim
-        mov = np.concatenate(mov)
-        time = np.linspace(0, np.sum(durations), num=total_time_dim)
-        mov = np.concatenate((time[:, None], mov), axis=1)
+        mov = np.concatenate(
+            (np.concatenate(times)[:, None], np.concatenate(segments, axis=0)),
+            axis=1,
+        )
         mov = pd.DataFrame(data=mov, columns=['time', *self.pose_basis.iloc[:, 0].tolist()])
 
         self.mov = mov
         self._check_range()
 
         return mov
+
+    def _compose_pose(self, pose):
+        parts = str(pose).replace('default', 'open').split('+')
+        ang = np.zeros(len(self.pose_basis), dtype=np.float64)
+        for part in parts:
+            if part not in self.pose_basis.columns:
+                raise ValueError(f"Unknown pose atom '{part}'")
+            ang += self.pose_basis.loc[:, part].to_numpy(dtype=np.float64)
+        return ang
 
     def write_mov(self, res_path):
         mov_fl = self.mov.copy(deep=True)
@@ -116,9 +148,15 @@ class MSKModel:
             f.write(header + content)
 
     def mov2len(self, ms_labels, normalise=True):
+        if not self.opensim_available or self.model is None:
+            if len(self.mov) == 0:
+                raise RuntimeError("mov has not been initialised; call sim_mov() first.")
+            times = self.mov.iloc[:, 0].to_numpy()
+            identity = {label: np.ones(len(times), dtype=np.float64) for label in ms_labels}
+            self.ms_lens = pd.DataFrame({"time": times, **identity})
+            return self.ms_lens
 
         state = self.model.initSystem()
-        ms_lens = pd.DataFrame(columns=['time', *ms_labels])
 
         # Get default muscle length for normalisation
         default_pose_label = 'open'
@@ -131,7 +169,7 @@ class MSKModel:
         self.model.assemble(state)
         self.model.equilibrateMuscles(state)
         for ms in ms_labels:
-            ms_len_default[ms] = self.model.getMuscles().get(ms).getFiberLength(state)
+            ms_len_default[ms] = float(self.model.getMuscles().get(ms).getFiberLength(state))
 
         # Run with time steps
         rows_list = []
@@ -143,13 +181,17 @@ class MSKModel:
             self.model.equilibrateMuscles(state)
             cur = {'time': t}
             for ms in ms_labels:
-                cur[ms] = self.model.getMuscles().get(ms).getFiberLength(state)
+                cur[ms] = float(self.model.getMuscles().get(ms).getFiberLength(state))
             rows_list.append(cur)
-        ms_lens = pd.concat([ms_lens, pd.DataFrame(rows_list)], ignore_index=True)
+        # Build from the numeric rows directly. An empty frame is object-typed,
+        # and concatenating it turns OpenSim lengths into object columns.
+        ms_lens = pd.DataFrame(rows_list, columns=["time", *ms_labels])
+        for ms in ms_labels:
+            ms_lens[ms] = ms_lens[ms].to_numpy(dtype=np.float64)
 
         if normalise:
             for ms in ms_labels:
-                ms_lens.loc[:, ms] = ms_lens.loc[:, ms] / ms_len_default[ms]
+                ms_lens[ms] = ms_lens[ms].to_numpy(dtype=np.float64) / ms_len_default[ms]
 
         self.ms_lens = ms_lens
 
@@ -163,10 +205,12 @@ class MSKModel:
 
         depths = self.ms_lens.copy(deep=True)
         for col in depths.columns[1:]:
-            depths.loc[:, col] = 1 / (np.sqrt(depths.loc[:, col]) + 1e-8)
+            values = depths[col].to_numpy(dtype=np.float64)
+            depths.loc[:, col] = 1 / (np.sqrt(values) + 1e-8)
         cvs = self.ms_lens.copy(deep=True)
         for col in cvs.columns[1:]:
-            cvs.loc[:, col] = 1 / (cvs.loc[:, col] + 1e-8)
+            values = cvs[col].to_numpy(dtype=np.float64)
+            cvs.loc[:, col] = 1 / (values + 1e-8)
 
         param_changes = {
             'depth': depths,

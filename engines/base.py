@@ -123,23 +123,54 @@ class SimulationResult:
         return self.time, self.signals_on_axis(self.primary_axis_id)
 
     def save_json(self, path: str | Path) -> Path:
-        """Save in post_processor-compatible JSON format."""
+        """Save in post_processor-compatible JSON format.
+
+        One-dimensional signals stay inline. Numeric arrays with ndim>1 or more
+        than 250k elements are written to a sibling ``*.arrays.npz`` and the
+        JSON keeps a ``__ref`` plus shape. Multi-axis coordinates stay inline
+        unless ``save_npz_json`` replaces every array with one companion name.
+        """
         path = Path(path)
         path.parent.mkdir(parents=True, exist_ok=True)
-        self._write_json_atomic(path, self._json_document())
+        large_arrays: dict[str, np.ndarray] = {}
+        document = self._json_document(large_arrays=large_arrays)
+        if large_arrays:
+            arrays_npz = path.with_suffix(".arrays.npz")
+            np.savez_compressed(str(arrays_npz), **large_arrays)
+            self.metadata["arrays_npz"] = arrays_npz.name
+            document["metadata"]["arrays_npz"] = arrays_npz.name
+        self._write_json_atomic(path, document)
         return path
 
-    def _json_document(self, array_ref: str | None = None) -> dict[str, Any]:
+    def _json_document(
+        self,
+        array_ref: str | None = None,
+        large_arrays: dict[str, np.ndarray] | None = None,
+    ) -> dict[str, Any]:
         """Build the JSON document.
 
         With ``array_ref`` set, every array (``time_s``, each signal, each
         declared axis coordinate) is replaced by that string -- the name of the
         companion NPZ that holds the arrays under the same keys (see
-        ``save_npz_json``).
+        ``save_npz_json``). Otherwise a signal passed in ``large_arrays`` is
+        stored there when it is multi-dimensional or longer than 250k samples.
         """
-        def arr(values: Any) -> Any:
+        def arr(values: Any, spill_key: str | None = None) -> Any:
             if array_ref is not None:
                 return array_ref
+            if (
+                spill_key is not None
+                and large_arrays is not None
+                and isinstance(values, np.ndarray)
+                and np.issubdtype(values.dtype, np.number)
+                and (values.ndim > 1 or values.size > 250_000)
+            ):
+                large_arrays[spill_key] = values
+                return {
+                    "__ref": "npz",
+                    "shape": list(values.shape),
+                    "dtype": str(values.dtype),
+                }
             return values.tolist() if hasattr(values, 'tolist') else values
 
         output = {
@@ -155,7 +186,7 @@ class SimulationResult:
             "results": {
                 "time_s": arr(self.time) if self.time is not None else [],
                 "signals": {
-                    name: arr(values)
+                    name: arr(values, spill_key=name)
                     for name, values in self.signals.items()
                 },
             },
