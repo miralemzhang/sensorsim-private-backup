@@ -338,10 +338,16 @@ def _unpack_batch(
     num_classes: int,
     expected_channels: int,
     expected_samples: int,
-) -> tuple[torch.Tensor, torch.Tensor]:
-    if not isinstance(batch, (tuple, list)) or len(batch) != 2:
-        raise ValueError(f"{split} batches must be (x, y), got {type(batch).__name__}.")
-    x, y = batch
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor | None]:
+    if not isinstance(batch, (tuple, list)) or len(batch) not in (2, 3):
+        raise ValueError(
+            f"{split} batches must be (x, y) or (x, y, d), got {type(batch).__name__}."
+        )
+    if len(batch) == 3:
+        x, y, d = batch
+    else:
+        x, y = batch
+        d = None
     if not torch.is_tensor(x) or not torch.is_tensor(y):
         raise TypeError(f"{split} x and y must both be torch tensors.")
     if x.ndim != 4:
@@ -362,7 +368,14 @@ def _unpack_batch(
             f"{split} labels must be in [0,{num_classes - 1}], "
             f"got min={int(y.min())}, max={int(y.max())}."
         )
-    return x, y
+    if d is not None:
+        if not torch.is_tensor(d) or d.ndim != 1 or d.shape[0] != x.shape[0]:
+            raise ValueError(
+                f"{split} domain labels d must be 1-D of length B={x.shape[0]}, "
+                f"got {tuple(d.shape) if torch.is_tensor(d) else type(d).__name__}."
+            )
+        d = d.long()
+    return x, y, d
 
 
 def validate_dataset_bundle(
@@ -378,7 +391,7 @@ def validate_dataset_bundle(
         count = 0
         loader = getattr(bundle, split)
         for batch in loader:
-            _, y = _unpack_batch(
+            _, y, _ = _unpack_batch(
                 batch, split=split, stream_names=bundle.stream_names,
                 num_classes=bundle.num_classes, expected_channels=expected_channels,
                 expected_samples=expected_samples,
@@ -511,6 +524,83 @@ def _class_weights(labels: torch.Tensor, num_classes: int) -> torch.Tensor:
     return weights * (float(num_classes) / weights.sum())
 
 
+def _class_conditional_coral(
+    feat: torch.Tensor,
+    y: torch.Tensor,
+    d: torch.Tensor,
+    num_classes: int,
+    min_per: int = 2,
+) -> torch.Tensor:
+    """Class-conditional moment matching (mean + covariance) between the real
+    (d==0) and sim (d==1) samples within a batch, in the fused feature space.
+
+    For each class present in both domains with >= ``min_per`` samples per side,
+    add ``||mu_r - mu_s||^2 / D + ||C_r - C_s||_F^2 / (4 D^2)`` (Deep-CORAL
+    covariance term plus a mean term that targets the measured centroid gap).
+    Returns the mean over qualifying classes (scalar); 0 if none qualify.
+    """
+    dim = int(feat.shape[1])
+    total = feat.new_zeros(())
+    n_used = 0
+    for c in range(num_classes):
+        m = y == c
+        fr = feat[m & (d == 0)]  # real
+        fs = feat[m & (d == 1)]  # sim
+        if fr.shape[0] < min_per or fs.shape[0] < min_per:
+            continue
+        mean_term = ((fr.mean(0) - fs.mean(0)) ** 2).sum() / dim
+        cov_r = torch.cov(fr.T)
+        cov_s = torch.cov(fs.T)
+        cov_term = ((cov_r - cov_s) ** 2).sum() / (4.0 * dim * dim)
+        total = total + mean_term + cov_term
+        n_used += 1
+    if n_used == 0:
+        return feat.new_zeros(())
+    return total / n_used
+
+
+class _GradReverse(torch.autograd.Function):
+    """Gradient Reversal Layer (Ganin & Lempitsky, 2015). Forward: identity.
+    Backward: multiply the incoming gradient by ``-lambd``."""
+
+    @staticmethod
+    def forward(ctx, x: torch.Tensor, lambd: float) -> torch.Tensor:
+        ctx.lambd = float(lambd)
+        return x.view_as(x)
+
+    @staticmethod
+    def backward(ctx, grad_output):
+        return grad_output.neg() * ctx.lambd, None
+
+
+def grad_reverse(x: torch.Tensor, lambd: float) -> torch.Tensor:
+    return _GradReverse.apply(x, lambd)
+
+
+class DomainDiscriminator(nn.Module):
+    """Binary (real vs sim) domain classifier used for DANN adversarial
+    alignment. Sits behind a GRL so minimizing its loss makes the fused
+    features domain-invariant."""
+
+    def __init__(self, in_dim: int, hidden: int = 256, p_drop: float = 0.5):
+        super().__init__()
+        self.net = nn.Sequential(
+            nn.Linear(in_dim, hidden), nn.ReLU(inplace=True), nn.Dropout(p_drop),
+            nn.Linear(hidden, hidden), nn.ReLU(inplace=True), nn.Dropout(p_drop),
+            nn.Linear(hidden, 2),
+        )
+
+    def forward(self, feat: torch.Tensor) -> torch.Tensor:
+        return self.net(feat)
+
+
+def _dann_lambda(progress: float, ceiling: float, gamma: float = 10.0) -> float:
+    """Ganin schedule lambda_p = 2/(1+exp(-gamma*p)) - 1, scaled to ``ceiling``.
+    ``progress`` in [0,1] over the whole run; ramps adversary strength from 0."""
+    p = min(1.0, max(0.0, float(progress)))
+    return float(ceiling) * (2.0 / (1.0 + math.exp(-gamma * p)) - 1.0)
+
+
 def _jsonable(value: Any) -> Any:
     if isinstance(value, Mapping):
         return {str(k): _jsonable(v) for k, v in value.items()}
@@ -540,7 +630,7 @@ def _evaluate(
     labels = []
     with torch.no_grad():
         for batch in loader:
-            x, y = _unpack_batch(
+            x, y, _ = _unpack_batch(
                 batch, split=split, stream_names=bundle.stream_names,
                 num_classes=bundle.num_classes, expected_channels=expected_channels,
                 expected_samples=expected_samples,
@@ -681,6 +771,14 @@ def run_joint_full_finetune(
     patience = int(ecfg.get("patience", 20))
     min_epochs = int(ecfg.get("min_epochs", 50))
     min_delta = float(ecfg.get("min_delta", 0.0))
+    coral_lambda = float(tcfg.get("coral_lambda", 0.0))  # 0 => off (byte-identical to before)
+    if coral_lambda < 0.0:
+        raise ValueError("coral_lambda must be >= 0.")
+    dann_lambda = float(tcfg.get("dann_lambda", 0.0))  # 0 => off; ceiling of GRL schedule
+    if dann_lambda < 0.0:
+        raise ValueError("dann_lambda must be >= 0.")
+    if coral_lambda > 0.0 and dann_lambda > 0.0:
+        raise ValueError("Use only one domain-alignment loss at a time (coral_lambda XOR dann_lambda).")
     seed = int(tcfg.get("seed", 0))
     random.seed(seed)
     np.random.seed(seed)
@@ -696,21 +794,79 @@ def run_joint_full_finetune(
         "cuda" if requested_device == "auto" and torch.cuda.is_available()
         else "cpu" if requested_device == "auto" else requested_device
     )
-    method = str((cfg.get("method", {}) or {}).get("name", "")).lower()
-    base_encoder = extract_finetune_encoder(method, pretrained_module)
-    model = MultiStreamEncoderClassifier(
-        base_encoder, bundle.stream_names, bundle.num_classes,
-        expected_channels=expected_channels, expected_samples=expected_samples,
-    ).to(device)
-    del pretrained_module
+    # Two model paths share one training loop, CORAL/DANN, eval and I/O:
+    #  (1) Inertia-1 transfer: K per-stream pretrained encoders + concat (method
+    #      in SUPPORTED_METHODS, checkpoint provided).
+    #  (2) From-scratch early fusion: all K streams concatenated on the channel
+    #      axis into ONE randomly-initialized HAR encoder (multistream.scratch.model
+    #      set; no checkpoint). The scratch package lives outside the repo and is
+    #      imported here only when requested.
+    scratch_cfg = (mcfg.get("scratch", {}) or {})
+    scratch_model = scratch_cfg.get("model", None)
+    # Optional two-stage transfer for scratch models: initialize the encoder from a
+    # prior scratch checkpoint (e.g. a supervised sim-pretrain run), then finetune on
+    # real. reinit_head (default) transfers ONLY the backbone; freeze_backbone trains
+    # just the linear head (linear-probe). All are no-ops when init_from is unset.
+    scratch_init_from = scratch_cfg.get("init_from", None)
+    scratch_freeze_backbone = bool(scratch_cfg.get("freeze_backbone", False))
+    scratch_reinit_head = bool(scratch_cfg.get("reinit_head", True))
+    if scratch_model:
+        from ts_ssl_scratch import EarlyFusionScratchClassifier, build_scratch_encoder
 
-    first_x, _ = _unpack_batch(
+        in_channels = expected_channels * len(bundle.stream_names)
+        encoder = build_scratch_encoder(
+            str(scratch_model), in_channels, expected_samples, scratch_cfg.get("params")
+        )
+        model = EarlyFusionScratchClassifier(
+            encoder, bundle.stream_names, bundle.num_classes,
+            expected_channels=expected_channels, expected_samples=expected_samples,
+        ).to(device)
+        method = f"scratch_{str(scratch_model).lower()}"
+        pretrained_ref = f"scratch:{str(scratch_model).lower()}"
+        if pretrained_module is not None:
+            del pretrained_module
+    else:
+        method = str((cfg.get("method", {}) or {}).get("name", "")).lower()
+        base_encoder = extract_finetune_encoder(method, pretrained_module)
+        model = MultiStreamEncoderClassifier(
+            base_encoder, bundle.stream_names, bundle.num_classes,
+            expected_channels=expected_channels, expected_samples=expected_samples,
+        ).to(device)
+        pretrained_ref = str(Path(checkpoint_path).expanduser().resolve())
+        del pretrained_module
+
+    first_x, _, _ = _unpack_batch(
         next(iter(bundle.train)), split="train", stream_names=bundle.stream_names,
         num_classes=bundle.num_classes, expected_channels=expected_channels,
         expected_samples=expected_samples,
     )
     fused_dim = model.initialize_head(first_x[: min(2, len(first_x))].to(device, dtype=torch.float32))
-    optimizer = torch.optim.AdamW(model.parameters(), lr=lr, weight_decay=weight_decay)
+    if scratch_model and scratch_init_from:
+        init_path = Path(str(scratch_init_from)).expanduser().resolve()
+        if not init_path.is_file():
+            raise FileNotFoundError(f"scratch.init_from checkpoint not found: {init_path}")
+        try:
+            ck = torch.load(init_path, map_location=device, weights_only=False)
+        except TypeError:
+            ck = torch.load(init_path, map_location=device)
+        state = ck["model_state_dict"] if isinstance(ck, dict) and "model_state_dict" in ck else ck
+        if scratch_reinit_head:
+            state = {k: v for k, v in state.items() if not k.startswith("head.")}
+        missing, unexpected = model.load_state_dict(state, strict=False)
+        if scratch_freeze_backbone:
+            model.encoder.requires_grad_(False)
+        pretrained_ref = f"scratch:{str(scratch_model).lower()}<-{init_path}"
+        print(
+            f"[scratch:init_from] loaded {init_path} reinit_head={scratch_reinit_head} "
+            f"freeze_backbone={scratch_freeze_backbone} missing={len(missing)} "
+            f"unexpected={len(unexpected)}",
+            flush=True,
+        )
+    domain_head = DomainDiscriminator(fused_dim).to(device) if dann_lambda > 0.0 else None
+    trainable = [p for p in model.parameters() if p.requires_grad]
+    if domain_head is not None:
+        trainable += list(domain_head.parameters())
+    optimizer = torch.optim.AdamW(trainable, lr=lr, weight_decay=weight_decay)
     steps_per_epoch = len(bundle.train)
     scheduler = make_warmup_cosine_scheduler(
         optimizer, total_steps=epochs * steps_per_epoch,
@@ -730,14 +886,23 @@ def run_joint_full_finetune(
     bad_epochs = 0
     history: list[Dict[str, float]] = []
     started = time.time()
+    total_steps = max(1, epochs * steps_per_epoch)
+    global_step = 0
 
     for epoch in range(epochs):
         model.train()
+        if domain_head is not None:
+            domain_head.train()
         train_loss_sum = 0.0
         train_total = 0
+        train_coral_sum = 0.0
+        train_coral_batches = 0
+        train_domain_sum = 0.0
+        train_domain_batches = 0
+        last_dann_lambda = 0.0
         last_grad_norm = 0.0
         for batch in bundle.train:
-            x, y = _unpack_batch(
+            x, y, d = _unpack_batch(
                 batch, split="train", stream_names=bundle.stream_names,
                 num_classes=bundle.num_classes, expected_channels=expected_channels,
                 expected_samples=expected_samples,
@@ -745,12 +910,39 @@ def run_joint_full_finetune(
             x = x.to(device=device, dtype=torch.float32, non_blocking=True)
             y = y.to(device=device, non_blocking=True)
             optimizer.zero_grad(set_to_none=True)
-            logits = model(x)
+            feat = model.encode_fused(x)
+            logits = model.head(feat)
             loss = loss_fn(logits, y)
+            if coral_lambda > 0.0:
+                if d is None:
+                    raise ValueError(
+                        "coral_lambda>0 requires domain labels; set "
+                        "multistream.dataset.return_domain=true (mode=real_plus_sim)."
+                    )
+                d = d.to(device=device, non_blocking=True)
+                coral = _class_conditional_coral(feat, y, d, bundle.num_classes)
+                loss = loss + coral_lambda * coral
+                train_coral_sum += float(coral.detach())
+                train_coral_batches += 1
+            if dann_lambda > 0.0:
+                if d is None:
+                    raise ValueError(
+                        "dann_lambda>0 requires domain labels; set "
+                        "multistream.dataset.return_domain=true (mode=real_plus_sim)."
+                    )
+                d = d.to(device=device, non_blocking=True)
+                lambd = _dann_lambda(global_step / total_steps, dann_lambda)
+                last_dann_lambda = lambd
+                dom_logits = domain_head(grad_reverse(feat, lambd))
+                domain_loss = F.cross_entropy(dom_logits, d)
+                loss = loss + domain_loss
+                train_domain_sum += float(domain_loss.detach())
+                train_domain_batches += 1
             loss.backward()
             last_grad_norm = float(nn.utils.clip_grad_norm_(model.parameters(), max_grad_norm))
             optimizer.step()
             scheduler.step()
+            global_step += 1
             train_loss_sum += float(loss.detach()) * int(y.numel())
             train_total += int(y.numel())
 
@@ -758,9 +950,13 @@ def run_joint_full_finetune(
             model, bundle.val, loss_fn, device, bundle, "val", expected_channels, expected_samples
         )
         train_loss = train_loss_sum / max(1, train_total)
+        train_coral = train_coral_sum / max(1, train_coral_batches)
+        train_domain = train_domain_sum / max(1, train_domain_batches)
         row = {
             "epoch": float(epoch + 1), "train_loss": train_loss, "val_loss": val_loss,
             "lr": float(optimizer.param_groups[0]["lr"]), "grad_norm_before_clip": last_grad_norm,
+            "train_coral": train_coral, "train_domain": train_domain,
+            "dann_lambda": float(last_dann_lambda),
         }
         history.append(row)
         improved = val_loss < best_loss - min_delta
@@ -775,9 +971,14 @@ def run_joint_full_finetune(
             bad_epochs += 1
 
         if epoch == 0 or (epoch + 1) % 5 == 0:
+            coral_msg = f" coral={train_coral:.5f}(x{coral_lambda:g})" if coral_lambda > 0.0 else ""
+            dann_msg = (
+                f" dom={train_domain:.5f}(lam={last_dann_lambda:.3f}/{dann_lambda:g})"
+                if dann_lambda > 0.0 else ""
+            )
             print(
                 f"[multistream] epoch={epoch + 1:03d}/{epochs} train_loss={train_loss:.5f} "
-                f"val_loss={val_loss:.5f} lr={optimizer.param_groups[0]['lr']:.3e}",
+                f"val_loss={val_loss:.5f} lr={optimizer.param_groups[0]['lr']:.3e}{coral_msg}{dann_msg}",
                 flush=True,
             )
         if epoch + 1 >= min_epochs and bad_epochs >= patience:
@@ -801,7 +1002,7 @@ def run_joint_full_finetune(
         "num_classes": bundle.num_classes,
         "class_names": None if bundle.class_names is None else list(bundle.class_names),
         "fusion_embedding_dim": fused_dim,
-        "pretrained_checkpoint": str(Path(checkpoint_path).expanduser().resolve()),
+        "pretrained_checkpoint": pretrained_ref,
         "resolved_config": _jsonable(cfg),
         "best_epoch": best_epoch,
         "best_val_loss": best_loss,
@@ -821,7 +1022,9 @@ def run_joint_full_finetune(
         "epochs_ran": len(history),
         "best_val_loss": best_loss,
         "elapsed_seconds": time.time() - started,
-        "pretrained_checkpoint": str(Path(checkpoint_path).expanduser().resolve()),
+        "pretrained_checkpoint": pretrained_ref,
+        "coral_lambda": coral_lambda,
+        "dann_lambda": dann_lambda,
         "metrics": metrics,
         "resolved_config": _jsonable(cfg),
     }
@@ -843,7 +1046,7 @@ def run_joint_full_finetune(
         "best_epoch": best_epoch,
         "epochs_ran": len(history),
         "best_val_loss": best_loss,
-        "pretrained_checkpoint": str(Path(checkpoint_path).expanduser().resolve()),
+        "pretrained_checkpoint": pretrained_ref,
         **metrics,
     }
     with (output_dir / "metadata.csv").open("w", newline="", encoding="utf-8") as handle:

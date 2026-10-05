@@ -1,0 +1,12 @@
+# From-scratch 1D-CNN with GroupNorm (same widths/dropout/lr as cnn1d.yaml).
+multistream:
+  scratch:
+    model: cnn1d_gn
+    params:
+      widths: [64, 128, 128]
+      kernel_size: 5
+      dropout: 0.5
+      num_groups: 8
+  training:
+    lr: 1.0e-3
+    weight_decay: 1.0e-4

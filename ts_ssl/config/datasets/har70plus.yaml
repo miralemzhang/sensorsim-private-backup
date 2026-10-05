@@ -1,0 +1,22 @@
+# har70plus multi-stream dataset config.
+# 2 sensor placements (lower back, right thigh), 7 classes.
+# Sensor->SMPL node follows the realworld/Opp_g anatomical convention:
+#   back(lower) -> Spine1(3), thigh(right) -> R_Hip(2).
+# Override mode/sim_ratio/real_frac/sim_root_hml from the CLI (dotlist).
+multistream:
+  window_sec: 10
+  sampling_rate: 20
+  channels: 3
+  dataset_factory: ts_ssl.eval.multistream_datasets:build_multistream_loaders
+  dataset:
+    name: har70plus
+    real_root: /projects/besp/miralemzhang/UniMTS_orig_eval/UniMTS_data
+    sim_root: /projects/besp/miralemzhang/UniMTS_22lk/ppdaplus_22lk_v2
+    mode: real_only            # real_only | real_plus_sim | sim_only
+    sim_ratio: 0.0             # real_plus_sim: sim count = ratio * |real full train|
+    val_frac: 0.1
+    batch_size: 128
+    num_workers: 4
+    seed: 0
+    accel_unit: g              # g | m/s2  (match wrist-checkpoint preprocessing)
+    sim_max_train: null        # optional cap on sim pool size (sim_only/mix)

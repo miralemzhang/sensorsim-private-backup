@@ -1,0 +1,13 @@
+# From-scratch Attend-and-Discriminate (SOTA HAR), early fusion.
+multistream:
+  scratch:
+    model: attend
+    params:
+      hidden_dim: 128
+      filter_num: 64
+      filter_size: 5
+      enc_num_layers: 2
+      sa_div: 1
+  training:
+    lr: 1.0e-3
+    weight_decay: 1.0e-4

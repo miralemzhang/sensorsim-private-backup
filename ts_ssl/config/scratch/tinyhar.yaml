@@ -1,0 +1,14 @@
+# From-scratch TinyHAR (SOTA HAR), early fusion. Deep-merged over
+# ts_ssl/config/multistream_full_finetune.yaml, so only overrides live here.
+multistream:
+  scratch:
+    model: tinyhar
+    params:
+      filter_num: 64
+      cross_channel_interaction_type: attn
+      cross_channel_aggregation_type: FC
+      temporal_info_interaction_type: gru
+      temporal_info_aggregation_type: FC
+  training:
+    lr: 1.0e-3
+    weight_decay: 1.0e-4

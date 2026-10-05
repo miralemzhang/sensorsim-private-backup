@@ -1,0 +1,14 @@
+# From-scratch DeepConvLSTM (basic baseline), early fusion.
+multistream:
+  scratch:
+    model: deepconvlstm
+    params:
+      num_filters: 64
+      filter_size: 5
+      num_conv_layers: 4
+      lstm_hidden: 128
+      num_lstm_layers: 2
+      dropout: 0.5
+  training:
+    lr: 1.0e-3
+    weight_decay: 1.0e-4

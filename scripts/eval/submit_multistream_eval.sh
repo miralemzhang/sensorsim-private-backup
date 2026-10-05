@@ -24,10 +24,21 @@ DATASET_CONFIG="$(realpath "$DATASET_CONFIG")"
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
-mkdir -p "$REPO_ROOT/logs"
+# SLURM logs must live on a filesystem with quota headroom. /projects/besp is a
+# shared allocation that can exceed its inode quota (breaking --output creation
+# and killing jobs at ~6s with no log); default logs to /work/hdd instead and
+# allow an explicit override via LOG_DIR.
+LOG_DIR="${LOG_DIR:-/work/hdd/bgbj/miralemzhang/multistream_logs}"
+mkdir -p "$LOG_DIR"
+
+SB_EXTRA=()
+[[ -n "${SLURM_ACCOUNT_OVERRIDE:-}" ]] && SB_EXTRA+=(--account "$SLURM_ACCOUNT_OVERRIDE")
+[[ -n "${SLURM_PARTITION_OVERRIDE:-}" ]] && SB_EXTRA+=(--partition "$SLURM_PARTITION_OVERRIDE")
+[[ -n "${SLURM_TIME_OVERRIDE:-}" ]] && SB_EXTRA+=(--time "$SLURM_TIME_OVERRIDE")
 
 sbatch \
+  ${SB_EXTRA[@]+"${SB_EXTRA[@]}"} \
   --job-name="msft_${METHOD}_${JOB_TAG}" \
-  --output="$REPO_ROOT/logs/%x_%j.out" \
-  --export="ALL,METHOD=$METHOD,CKPT_PATH=$CKPT_PATH,DATASET_FACTORY=$DATASET_FACTORY,DATASET_CONFIG=$DATASET_CONFIG,JOB_TAG=$JOB_TAG" \
+  --output="$LOG_DIR/%x_%j.out" \
+  --export="ALL,METHOD=$METHOD,CKPT_PATH=$CKPT_PATH,DATASET_FACTORY=$DATASET_FACTORY,DATASET_CONFIG=$DATASET_CONFIG,JOB_TAG=$JOB_TAG,REPO_ROOT=$REPO_ROOT" \
   "$SCRIPT_DIR/eval_multistream_full_finetune.sbatch"

@@ -1,0 +1,22 @@
+# RealWorld (HAR) multi-stream dataset config.
+# 7 sensor placements (chest, forearm, head, shin, thigh, upperarm, waist), 8 classes.
+# Override mode/sim_ratio from the CLI (dotlist), e.g.:
+#   multistream.dataset.mode=real_plus_sim multistream.dataset.sim_ratio=0.5
+#   multistream.dataset.mode=sim_only
+multistream:
+  window_sec: 10
+  sampling_rate: 20
+  channels: 3
+  dataset_factory: ts_ssl.eval.multistream_datasets:build_multistream_loaders
+  dataset:
+    name: realworld
+    real_root: /projects/besp/miralemzhang/UniMTS_orig_eval/UniMTS_data
+    sim_root: /projects/besp/miralemzhang/UniMTS_22lk/ppdaplus_22lk_v2
+    mode: real_only            # real_only | real_plus_sim | sim_only
+    sim_ratio: 0.0             # real_plus_sim: sim count = ratio * |real train|
+    val_frac: 0.1
+    batch_size: 128
+    num_workers: 4
+    seed: 0
+    accel_unit: g              # g | m/s2  (match wrist-checkpoint preprocessing)
+    sim_max_train: null        # optional cap on sim pool size (sim_only/mix)

@@ -18,7 +18,9 @@ set -euo pipefail
 : "${DATASET_CONFIG:?DATASET_CONFIG YAML path is required}"
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-REPO_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
+# SLURM copies the batch script to a spool dir, so BASH_SOURCE cannot locate the
+# repo. The submitter exports the real REPO_ROOT; fall back to path inference.
+REPO_ROOT="${REPO_ROOT:-$(cd "$SCRIPT_DIR/../.." && pwd)}"
 PRESET="${PRESET:-small}"
 PYTHON_BIN="${PYTHON_BIN:-python}"
 JOB_TAG="${JOB_TAG:-manual}"
@@ -35,8 +37,11 @@ if [[ ! -f "$DATASET_CONFIG" ]]; then
 fi
 
 if command -v module >/dev/null 2>&1; then
-  module purge
-  module load "${CUDA_MODULE:-cuda/12.2.0}"
+  # NOTE: do NOT `module purge` here. On the Cray PE (DeltaAI) stack the
+  # miniforge pytorch module depends on the default compiler/craype modules
+  # (gcc-native, craype-accel-nvidia90); purging them makes its load fail.
+  # Load the runtime env module on top of the batch default environment.
+  module load "${ENV_MODULE:-python/miniforge3_pytorch/2.12.0}"
 fi
 
 cd "$REPO_ROOT"

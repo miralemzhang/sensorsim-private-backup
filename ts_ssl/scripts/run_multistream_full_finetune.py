@@ -18,10 +18,10 @@ from ts_ssl.run import apply_preset, infer_preset_name_from_paths, load_configs
 
 
 def main() -> None:
-    repo_root = Path(__file__).resolve().parents[2]
+    pkg_root = Path(__file__).resolve().parents[1]  # ts_ssl/ (holds config/default.yaml)
     parser = argparse.ArgumentParser("ts_ssl.scripts.run_multistream_full_finetune")
     parser.add_argument(
-        "--config", action="append", default=[str(repo_root / "config" / "default.yaml")],
+        "--config", action="append", default=[str(pkg_root / "config" / "default.yaml")],
         help="YAML config(s), merged from left to right.",
     )
     parser.add_argument("--checkpoint", default=None, help="Wrist-pretrained Lightning checkpoint.")
@@ -41,26 +41,29 @@ def main() -> None:
     cfg.setdefault("data", {})["channels"] = 3
     cfg["data"]["axes"] = 3
 
+    mcfg = cfg.setdefault("multistream", {})
+    scratch_model = (mcfg.get("scratch", {}) or {}).get("model")
     method = str((cfg.get("method", {}) or {}).get("name", "")).lower()
-    if method not in SUPPORTED_METHODS:
+    if not scratch_model and method not in SUPPORTED_METHODS:
         raise ValueError(
             f"method.name must be one of {sorted(SUPPORTED_METHODS)}, got {method!r}."
         )
-    mcfg = cfg.setdefault("multistream", {})
+    run_method = f"scratch_{str(scratch_model).lower()}" if scratch_model else method
     checkpoint = args.checkpoint or mcfg.get("checkpoint_path") or (cfg.get("run", {}) or {}).get("ckpt_path")
-    if not checkpoint:
+    if not scratch_model and not checkpoint:
         raise ValueError("Provide --checkpoint or set multistream.checkpoint_path.")
     factory_spec = args.dataset_factory or mcfg.get("dataset_factory")
     if not factory_spec:
         raise ValueError("Provide --dataset-factory or set multistream.dataset_factory.")
-    mcfg["checkpoint_path"] = str(checkpoint)
+    if checkpoint:
+        mcfg["checkpoint_path"] = str(checkpoint)
     mcfg["dataset_factory"] = str(factory_spec)
 
     output_dir = args.output_dir or mcfg.get("output_dir")
     if not output_dir:
         output_root = Path(mcfg.get("output_root", "outputs/multistream"))
         timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-        output_dir = output_root / f"{method}__{timestamp}"
+        output_dir = output_root / f"{run_method}__{timestamp}"
     mcfg["output_dir"] = str(output_dir)
 
     print("[multistream] resolved config:\n" + yaml.safe_dump(cfg, sort_keys=False), flush=True)
@@ -70,8 +73,12 @@ def main() -> None:
         f"[multistream] streams={bundle.stream_names}, classes={bundle.num_classes}",
         flush=True,
     )
-    print(f"[multistream] loading {method} checkpoint {checkpoint}", flush=True)
-    module = load_pretrained_module(cfg, checkpoint)
+    if scratch_model:
+        print(f"[multistream] from-scratch model={scratch_model} (no pretrained checkpoint)", flush=True)
+        module = None
+    else:
+        print(f"[multistream] loading {method} checkpoint {checkpoint}", flush=True)
+        module = load_pretrained_module(cfg, checkpoint)
     metadata = run_joint_full_finetune(cfg, bundle, module, checkpoint, output_dir)
     print(
         f"[multistream] done: output={Path(output_dir).resolve()} metrics={metadata['metrics']}",
