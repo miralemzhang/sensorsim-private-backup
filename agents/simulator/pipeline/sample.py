@@ -15,6 +15,8 @@ by drawing ONE bank entry and overwriting both ``poses`` and
 
 from __future__ import annotations
 
+from typing import Any
+
 import functools
 import json
 import logging
@@ -31,6 +33,145 @@ from agents.simulator.sampling.schema import load_engine_schema
 logger = logging.getLogger(__name__)
 
 
+def _drop_unsupported_cohort_path(candidates: list[dict], schema) -> int:
+    """Null the preset-path trigger when the chosen model has no preset files.
+
+    Uses the schema's ``cohort_paths`` metadata generically: a path block
+    with ``trigger: "<param> is non-null"`` and ``available_models: [...]``
+    means ``<param>`` may only be set when ``model_name`` is one of those.
+    (mgipsim: patient_names under T1DM.IVP is silently ignored by the engine
+    and FAILed by the critic; 5% of a batch.) Returns the number changed.
+    """
+    import re as _re
+    cp = schema.cohort_paths if isinstance(getattr(schema, "cohort_paths", None), dict) else {}
+    changed = 0
+    for block in cp.values():
+        if not isinstance(block, dict):
+            continue
+        m = _re.match(r"^\s*([A-Za-z0-9_]+)\s+is\s+non-null", str(block.get("trigger", "")), _re.I)
+        models = block.get("available_models")
+        if not m or not isinstance(models, list):
+            continue
+        pname = m.group(1)
+        for params in candidates:
+            if params.get(pname) is not None and params.get("model_name") not in models:
+                params[pname] = None
+                changed += 1
+    return changed
+
+
+def _bank_entry_ok(entry: Any, spec) -> bool:
+    """Is a bank entry inside the parameter's schema options / range?"""
+    if spec.options and isinstance(entry, (str, int, float, bool)):
+        return entry in set(spec.options)
+    if spec.range is not None:
+        lo, hi = float(spec.range[0]), float(spec.range[1])
+        if isinstance(entry, bool):
+            return True
+        if isinstance(entry, (int, float)):
+            return lo <= float(entry) <= hi
+        if isinstance(entry, list) and entry and all(isinstance(x, (int, float)) and not isinstance(x, bool) for x in entry):
+            return all(lo <= float(x) <= hi for x in entry)
+    return True
+
+
+def _drop_bank_entries_outside_options(bank: dict, schema) -> dict[str, list]:
+    """Remove bank entries whose value is not in the parameter's schema
+    options or (for numeric scalars / numeric arrays) outside its range.
+
+    Returns ``{param: [dropped values]}``. Object banks are left to the
+    engine-specific sanitizers. Observed: bank_synth proposed ``days: 2``
+    (range [1, 1]) and ``bolus_multiplier: 1.5`` (range [0, 1.3]) and every
+    candidate that drew them was invalid (10-27 per 100 on mgipsim).
+    """
+    dropped: dict[str, list] = {}
+    for name, entries in list(bank.items()):
+        spec = schema.parameters.get(name)
+        if spec is None or not isinstance(entries, list):
+            continue
+        keep = [e for e in entries if _bank_entry_ok(e, spec)]
+        bad = [e for e in entries if not _bank_entry_ok(e, spec)]
+        if bad:
+            dropped[name] = bad
+            bank[name] = keep
+    return dropped
+
+
+def _split_joint_pools(bank: dict, schema) -> tuple[dict[str, list[dict]], dict[str, list]]:
+    """Pop ``"p1+p2"`` keys out of ``bank``. Keeps entries that are dicts
+    naming exactly the key's parameters with values inside their schema
+    options / ranges. Returns ``(joint_pools, dropped)``."""
+    joint: dict[str, list[dict]] = {}
+    dropped: dict[str, list] = {}
+    for key in [k for k in bank if isinstance(k, str) and "+" in k]:
+        entries = bank.pop(key)
+        names = [n.strip() for n in key.split("+") if n.strip()]
+        if not isinstance(entries, list) or any(n not in schema.parameters for n in names) or len(names) < 2:
+            dropped[key] = entries if isinstance(entries, list) else [entries]
+            continue
+        keep, bad = [], []
+        for e in entries:
+            ok = isinstance(e, dict) and set(e) == set(names) and all(_bank_entry_ok(e[n], schema.parameters[n]) for n in names)
+            (keep if ok else bad).append(e)
+        if bad:
+            dropped[key] = bad
+        if keep:
+            joint[key] = keep
+    return joint, dropped
+
+
+def _filter_bank_by_constraints(bank: dict, joint: dict[str, list[dict]], rules) -> dict[str, int]:
+    """Drop pool entries that violate a HARD constraint decidable from the
+    entry alone: single-parameter rules against per-parameter pools, and
+    rules whose parameters are all inside a joint pool's entry. Returns
+    ``{pool_key: dropped_count}``."""
+    dropped: dict[str, int] = {}
+    for r in rules or []:
+        pred = getattr(r, "predicate", None)
+        if pred is None:
+            continue
+        ps = set(pred.params)
+        if len(ps) == 1:
+            (name,) = tuple(ps)
+            entries = bank.get(name)
+            if isinstance(entries, list) and entries:
+                keep = [e for e in entries if pred.evaluate({name: e}) is not False]
+                if len(keep) != len(entries):
+                    dropped[name] = dropped.get(name, 0) + len(entries) - len(keep)
+                    bank[name] = keep
+        for key, entries in list(joint.items()):
+            if ps <= set(key.split("+")):
+                keep = [e for e in entries if pred.evaluate(e) is not False]
+                if len(keep) != len(entries):
+                    dropped[key] = dropped.get(key, 0) + len(entries) - len(keep)
+                    joint[key] = keep
+                    if not keep:
+                        del joint[key]
+    return dropped
+
+
+def _fill_missing_active_params(candidates: list[dict], schema, graph, rng: random.Random, plan) -> int:
+    """Sample any ``always_set`` parameter that is active for a candidate but
+    has no value. Engine-specific post-processing can flip a gate after the
+    mechanical sampler ran (mgipsim: ``patient_names`` nulled for a model
+    without presets, which makes the demographic_override fields required
+    again) and the sampler never revisits them. Returns the number filled."""
+    from agents.simulator.sampling.samplers import _sample_one
+    filled = 0
+    for params in candidates:
+        for name, spec in schema.parameters.items():
+            if spec.priority != "always_set" or params.get(name) is not None:
+                continue
+            try:
+                if not graph.is_active(name, params):
+                    continue
+                params[name] = _sample_one(spec, rng, plan)
+                filled += 1
+            except Exception as exc:
+                logger.debug("fill_missing: %s skipped (%s)", name, exc)
+    return filled
+
+
 def run_sample(deps: AgentDeps, bb: BatchBlackboard, *, seed: int | None = None) -> None:
     schema = load_engine_schema(bb.engine_name)
     graph = build_dependency_graph(schema)
@@ -40,6 +181,16 @@ def run_sample(deps: AgentDeps, bb: BatchBlackboard, *, seed: int | None = None)
     poses_durations_pool = bank.pop("poses_and_durations", None)
     placement_perturbation_pool = bank.pop("placement_perturbation_pair", None)
 
+    # Engine-agnostic bank sanitation: a bank entry for a parameter with a
+    # schema `options` list must be one of those options (bank_synth prompts
+    # drift behind PARAMETERS.json — e.g. an mgipsim controller that was
+    # removed from the schema was still being proposed and made 11% of a
+    # batch invalid before any LLM judged it).
+    dropped = _drop_bank_entries_outside_options(bank, schema)
+    if dropped:
+        logger.warning("bank sanitation dropped entries outside schema options / ranges: %s", dropped)
+        bb.stats.setdefault("sample", {})["bank_dropped_not_in_options"] = dropped
+
     # Engine-specific bank sanitation (drop invalid bank entries up front so
     # the sampler doesn't propagate them into N candidates).
     if bb.engine_name == "virtualhome":
@@ -47,9 +198,31 @@ def run_sample(deps: AgentDeps, bb: BatchBlackboard, *, seed: int | None = None)
     elif bb.engine_name == "pulse":
         _sanitize_pulse_bank(bank, schema)
 
+    # Joint pools ("p1+p2") from bank_synth, then HARD-constraint filtering
+    # of every pool entry that a rule can judge on its own (single-parameter
+    # rules; rules inside one joint entry). Violating entries would only be
+    # rejected by Stage 5 anyway, N times over.
+    joint, bad_joint = _split_joint_pools(bank, schema)
+    if bad_joint:
+        logger.warning("joint bank pools dropped malformed / out-of-range entries: %s", bad_joint)
+        bb.stats.setdefault("sample", {})["joint_bank_dropped"] = bad_joint
+    try:
+        from agents.simulator.pipeline.prune import load_batch_constraints
+        hard_rules = load_batch_constraints(deps, bb.engine_name, user_query=bb.user_query)
+    except Exception as exc:  # pragma: no cover - fail-open
+        logger.warning("constraints unavailable for bank filtering: %s", exc)
+        hard_rules = []
+    by_rule = _filter_bank_by_constraints(bank, joint, hard_rules)
+    if by_rule:
+        logger.info("bank entries dropped for violating a HARD constraint: %s", by_rule)
+        bb.stats.setdefault("sample", {})["bank_dropped_by_constraint"] = by_rule
+    if joint:
+        bb.stats.setdefault("sample", {})["joint_pools"] = {k: len(v) for k, v in joint.items()}
+
     plan = SamplingPlan(
         n_candidates=deps.settings.batch.n_candidates,
         param_bank=bank,
+        joint_bank=joint or None,
         path_split_ratios=deps.settings.path_split_ratios or None,
         seed=seed,
     )
@@ -66,10 +239,16 @@ def run_sample(deps: AgentDeps, bb: BatchBlackboard, *, seed: int | None = None)
             sampled, placement_perturbation_pool, seed=seed
         )
     elif bb.engine_name == "mgipsim":
-        _synthesize_mgipsim_demographics(sampled, rng=random.Random(seed))
+        _drop_unsupported_cohort_path(sampled, schema)
+        _synthesize_mgipsim_demographics(sampled, rng=random.Random(seed), schema=schema)
         _enforce_mgipsim_dose_band(sampled, schema, rng=random.Random(seed))
     elif bb.engine_name == "virtualhome":
         _enforce_virtualhome_pir_timings(sampled, schema, rng=random.Random(seed))
+
+    filled = _fill_missing_active_params(sampled, schema, graph, random.Random(seed), plan)
+    if filled:
+        logger.info("sample: filled %d always_set value(s) that became active after post-processing", filled)
+        bb.stats.setdefault("sample", {})["filled_missing_active"] = filled
 
     # Run engine.validate_params to mark obvious junk as invalid up front.
     try:
@@ -118,10 +297,11 @@ def run_sample(deps: AgentDeps, bb: BatchBlackboard, *, seed: int | None = None)
             )
         )
 
-    bb.stats["sample"] = {
+    # Keep the bank / fill diagnostics recorded above (this used to overwrite them).
+    bb.stats.setdefault("sample", {}).update({
         "n_candidates": len(bb.candidates),
         "invalid": sum(1 for c in bb.candidates if c.status == "invalid"),
-    }
+    })
     bb.record_stage("stage4_sample")
     bb.persist()
 
@@ -554,12 +734,18 @@ def _enforce_mgipsim_dose_band(
         if not isinstance(params.get("carb_insulin_ratio"), (int, float)):
             params["carb_insulin_ratio"] = rng.uniform(*_MGIPSIM_ICR_RANGE)
         # Re-couple basal_rate to body weight: cap at the body-scaled ceiling.
-        basal_cap = max(bw * _MGIPSIM_BASAL_PER_KG_CAP, _MGIPSIM_SCHEMA_BASAL_MIN)
+        # Cap at the body-scaled ceiling, but never leave the schema range (the
+        # hard-coded floor 0.1 predates the current [0.5, 1.5] U/h range).
+        spec = schema.parameters.get("basal_rate") if schema is not None else None
+        floor, ceil = (spec.range if (spec is not None and spec.range) else (_MGIPSIM_SCHEMA_BASAL_MIN, None))
+        basal_cap = max(bw * _MGIPSIM_BASAL_PER_KG_CAP, floor)
+        if ceil is not None:
+            basal_cap = min(basal_cap, ceil)
         br = params.get("basal_rate")
         if isinstance(br, (int, float)):
-            params["basal_rate"] = min(br, basal_cap)
+            params["basal_rate"] = max(min(br, basal_cap), floor)
         else:
-            params["basal_rate"] = bw * _MGIPSIM_BASAL_PER_KG_INJECT
+            params["basal_rate"] = max(min(bw * _MGIPSIM_BASAL_PER_KG_INJECT, basal_cap), floor)
 
 
 def _validate_mgipsim_dose(params: dict) -> str | None:
@@ -686,6 +872,8 @@ def _synthesize_mgipsim_demographics(
     candidates: list[dict],
     *,
     rng: random.Random,
+    schema=None,
+    max_redraws: int = 20,
 ) -> None:
     """Replace the independently-sampled demographics with draws from the preset-fit
     joint (see :func:`_fit_mgipsim_demographic_joint`) on the random-patient branch.
@@ -705,12 +893,40 @@ def _synthesize_mgipsim_demographics(
     import numpy as np
 
     mu, cov, lo, hi = fit
+    # The preset patients' support is not the schema's: presets have
+    # total_daily_basal 6.5–35 U while PARAMETERS.json allows [15, 80],
+    # HbA1c 5.7–7.6 % vs [6.5, 15], basal 0.39–2.0 vs [0.5, 1.5] U/h.
+    # Clipping to the preset support alone produced values that
+    # engine.validate_params then rejected (half of a batch, more with an
+    # empty bank). Bound every field by the INTERSECTION of preset support
+    # and schema range, and redraw rather than clip so the joint shape
+    # survives.
+    lo, hi = np.array(lo, dtype=float), np.array(hi, dtype=float)
+    if schema is not None:
+        for i, (_, pkey) in enumerate(_MGIPSIM_DEMO_FIELDS):
+            spec = schema.parameters.get(pkey)
+            if spec is not None and spec.range is not None:
+                lo[i] = max(lo[i], spec.range[0])
+                hi[i] = min(hi[i], spec.range[1])
+                if lo[i] > hi[i]:  # disjoint: schema wins
+                    logger.warning("mgipsim synthesis: preset support and schema range are "
+                                   "disjoint for %s; using the schema range", pkey)
+                    lo[i], hi[i] = spec.range
     gen = np.random.default_rng(rng.getrandbits(64))
     bw_lo, bw_hi = float(lo[0]), float(hi[0])
     mu_a, cov_aa, cov_ba = mu[0], cov[0, 0], cov[1:, 0]
     # The conditional covariance does not depend on the conditioning value, so it is
     # the same for every weight-conditioned candidate — compute it once.
     cond_cov = cov[1:, 1:] - np.outer(cov_ba, cov_ba) / cov_aa
+
+    def draw(m, c, lo_v, hi_v):
+        """Redraw until inside the bounds (truncation); clip as a last resort."""
+        v = None
+        for _ in range(max_redraws):
+            v = np.exp(gen.multivariate_normal(m, c))
+            if np.all(v >= lo_v) and np.all(v <= hi_v):
+                return v
+        return np.clip(v, lo_v, hi_v)
 
     for params in candidates:
         if params.get("patient_names"):  # preset path: respect loaded demographics
@@ -722,12 +938,11 @@ def _synthesize_mgipsim_demographics(
                 # to preset support so an out-of-range weight can't extrapolate the fit.
                 xa = np.log(min(max(float(bw), bw_lo), bw_hi))
                 cond_mu = mu[1:] + cov_ba * (xa - mu_a) / cov_aa
-                vals = np.clip(np.exp(gen.multivariate_normal(cond_mu, cond_cov)),
-                               lo[1:], hi[1:])
+                vals = draw(cond_mu, cond_cov, lo[1:], hi[1:])
                 for j, (_, pkey) in enumerate(_MGIPSIM_DEMO_FIELDS[1:]):
                     params[pkey] = float(vals[j])
             else:
-                vals = np.clip(np.exp(gen.multivariate_normal(mu, cov)), lo, hi)
+                vals = draw(mu, cov, lo, hi)
                 for i, (_, pkey) in enumerate(_MGIPSIM_DEMO_FIELDS):
                     params[pkey] = float(vals[i])
         except Exception as exc:  # singular draw / numerical issue — keep sampled vals

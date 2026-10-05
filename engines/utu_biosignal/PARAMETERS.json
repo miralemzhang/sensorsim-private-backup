@@ -1,0 +1,1021 @@
+{
+  "engine": "utu_biosignal",
+  "version": "1.0.0",
+  "modality": "ecg_ppg",
+  "description": "UTU flexible framework for synthetic ECG and PPG (Karhinoja et al., arXiv:2408.16291): Gaussian-derivative waveform model driven by a shared stochastic beat-interval generator, plus PSD-based measured/model noise and MIT-BIH NSTDB artifacts.",
+  "modality_description": "Simultaneous single-lead ECG and PPG on one shared beat-interval sequence at 200 Hz for 30 s. Clean morphology is min-max normalized to [0,1] with additive noise (not renormalized), plus per-sample wave labels and noise/artifact amplitude traces. ECG and PPG share RR intervals but are independently cropped by upstream with a random 0-0.25 s start, so their relative phase is random (reported in metadata).",
+  "routing_hints": {
+    "keywords": [
+      "ECG",
+      "PPG",
+      "photoplethysmogram",
+      "electrocardiogram",
+      "synthetic biosignal",
+      "heart rate variability",
+      "motion artifact",
+      "baseline wander",
+      "pulse oximeter",
+      "wearable"
+    ],
+    "signal_types": [
+      "ecg",
+      "ppg"
+    ],
+    "patient_context": [
+      "wearable",
+      "ambulatory",
+      "resting",
+      "exercise"
+    ]
+  },
+  "parameters": {
+    "duration_s": {
+      "type": "float",
+      "description": "Output length in seconds. Pinned to 30 s. The wrapper generates ECG and PPG with a length margin and crops every output channel to exactly duration_s * sampling_rate_hz samples.",
+      "default": 30.0,
+      "range": [
+        30,
+        30
+      ],
+      "unit": "s",
+      "group": "simulation",
+      "priority": "always_set",
+      "semantic_role": "duration",
+      "agent_hint": "Always 30.0 (pinned)."
+    },
+    "sampling_rate_hz": {
+      "type": "int",
+      "description": "Sampling rate of all output channels (UTU `fs`). Pinned to 200 Hz, the upstream default. Upstream's measured-PSD noise types silently truncate the output below 100 Hz.",
+      "default": 200,
+      "range": [
+        200,
+        200
+      ],
+      "unit": "Hz",
+      "group": "simulation",
+      "priority": "always_set",
+      "semantic_role": "sample_rate",
+      "agent_hint": "Always 200 (pinned)."
+    },
+    "random_seed": {
+      "type": "int",
+      "description": "Seed applied to numpy.random and Python's random module immediately before generation (UTU has no seed API; this is a wrapper-only extension). Same seed + same parameters => identical output.",
+      "default": 0,
+      "range": [
+        0,
+        999999
+      ],
+      "group": "simulation",
+      "priority": "always_set",
+      "semantic_role": "seed"
+    },
+    "ecg_distance_p": {
+      "type": "float",
+      "description": "Location of the P wave as a fraction of the beat interval relative to the R peak (UTU ECGWavePrms.distance; 0 = R peak, negative = before R). Range = upstream randomization range (ecg_distance_low/high).",
+      "default": -0.12,
+      "range": [
+        -0.18,
+        -0.12
+      ],
+      "unit": "beat_fraction",
+      "group": "ecg_waveform",
+      "priority": "always_set",
+      "semantic_role": "waveform"
+    },
+    "ecg_distance_q": {
+      "type": "float",
+      "description": "Location of the Q wave as a fraction of the beat interval relative to the R peak (UTU ECGWavePrms.distance; 0 = R peak, negative = before R). Range = upstream randomization range (ecg_distance_low/high).",
+      "default": -0.04,
+      "range": [
+        -0.05,
+        -0.03
+      ],
+      "unit": "beat_fraction",
+      "group": "ecg_waveform",
+      "priority": "always_set",
+      "semantic_role": "waveform"
+    },
+    "ecg_distance_r": {
+      "type": "float",
+      "description": "Location of the R wave as a fraction of the beat interval relative to the R peak (UTU ECGWavePrms.distance; 0 = R peak, negative = before R). Range = upstream randomization range (ecg_distance_low/high). Upstream pins the R wave at 0.",
+      "default": 0.0,
+      "range": [
+        0.0,
+        0.0
+      ],
+      "unit": "beat_fraction",
+      "group": "ecg_waveform",
+      "priority": "always_set",
+      "semantic_role": "waveform"
+    },
+    "ecg_distance_s": {
+      "type": "float",
+      "description": "Location of the S wave as a fraction of the beat interval relative to the R peak (UTU ECGWavePrms.distance; 0 = R peak, negative = before R). Range = upstream randomization range (ecg_distance_low/high).",
+      "default": 0.03,
+      "range": [
+        0.03,
+        0.05
+      ],
+      "unit": "beat_fraction",
+      "group": "ecg_waveform",
+      "priority": "always_set",
+      "semantic_role": "waveform"
+    },
+    "ecg_distance_t": {
+      "type": "float",
+      "description": "Location of the T wave as a fraction of the beat interval relative to the R peak (UTU ECGWavePrms.distance; 0 = R peak, negative = before R). Range = upstream randomization range (ecg_distance_low/high).",
+      "default": 0.25,
+      "range": [
+        0.2,
+        0.25
+      ],
+      "unit": "beat_fraction",
+      "group": "ecg_waveform",
+      "priority": "always_set",
+      "semantic_role": "waveform"
+    },
+    "ecg_width_p": {
+      "type": "float",
+      "description": "Width of the P wave Gaussian in phase units over the beat's [-pi, pi] phase (UTU ECGWavePrms.width). Range = upstream randomization range (ecg_width_low/high); the upstream single default lies outside this range, so the default here is the range midpoint.",
+      "default": 0.075,
+      "range": [
+        0.065,
+        0.085
+      ],
+      "unit": "rad",
+      "group": "ecg_waveform",
+      "priority": "always_set",
+      "semantic_role": "waveform"
+    },
+    "ecg_width_q": {
+      "type": "float",
+      "description": "Width of the Q wave Gaussian in phase units over the beat's [-pi, pi] phase (UTU ECGWavePrms.width). Range = upstream randomization range (ecg_width_low/high); the upstream single default lies outside this range, so the default here is the range midpoint.",
+      "default": 0.055,
+      "range": [
+        0.03,
+        0.08
+      ],
+      "unit": "rad",
+      "group": "ecg_waveform",
+      "priority": "always_set",
+      "semantic_role": "waveform"
+    },
+    "ecg_width_r": {
+      "type": "float",
+      "description": "Width of the R wave Gaussian in phase units over the beat's [-pi, pi] phase (UTU ECGWavePrms.width). Range = upstream randomization range (ecg_width_low/high); the upstream single default lies outside this range, so the default here is the range midpoint.",
+      "default": 0.0725,
+      "range": [
+        0.06,
+        0.085
+      ],
+      "unit": "rad",
+      "group": "ecg_waveform",
+      "priority": "always_set",
+      "semantic_role": "waveform"
+    },
+    "ecg_width_s": {
+      "type": "float",
+      "description": "Width of the S wave Gaussian in phase units over the beat's [-pi, pi] phase (UTU ECGWavePrms.width). Range = upstream randomization range (ecg_width_low/high); the upstream single default lies outside this range, so the default here is the range midpoint.",
+      "default": 0.055,
+      "range": [
+        0.03,
+        0.08
+      ],
+      "unit": "rad",
+      "group": "ecg_waveform",
+      "priority": "always_set",
+      "semantic_role": "waveform"
+    },
+    "ecg_width_t": {
+      "type": "float",
+      "description": "Width of the T wave Gaussian in phase units over the beat's [-pi, pi] phase (UTU ECGWavePrms.width). Range = upstream randomization range (ecg_width_low/high); the upstream single default lies outside this range, so the default here is the range midpoint.",
+      "default": 0.1475,
+      "range": [
+        0.085,
+        0.21
+      ],
+      "unit": "rad",
+      "group": "ecg_waveform",
+      "priority": "always_set",
+      "semantic_role": "waveform"
+    },
+    "ecg_amplitude_p": {
+      "type": "float",
+      "description": "Amplitude coefficient of the P wave (UTU ECGWavePrms.amplitude; negative = downward deflection). Upstream integrates the wave derivative over time, so the realized height also scales with each beat's RR interval; the clean signal is then min-max normalized to [0,1]. Range = upstream randomization range (ecg_amplitude_low/high).",
+      "default": 0.1,
+      "range": [
+        0.05,
+        0.2
+      ],
+      "unit": "au",
+      "group": "ecg_waveform",
+      "priority": "always_set",
+      "semantic_role": "waveform"
+    },
+    "ecg_amplitude_q": {
+      "type": "float",
+      "description": "Amplitude coefficient of the Q wave (UTU ECGWavePrms.amplitude; negative = downward deflection). Upstream integrates the wave derivative over time, so the realized height also scales with each beat's RR interval; the clean signal is then min-max normalized to [0,1]. Range = upstream randomization range (ecg_amplitude_low/high).",
+      "default": -0.08,
+      "range": [
+        -0.2,
+        -0.05
+      ],
+      "unit": "au",
+      "group": "ecg_waveform",
+      "priority": "always_set",
+      "semantic_role": "waveform"
+    },
+    "ecg_amplitude_r": {
+      "type": "float",
+      "description": "Amplitude coefficient of the R wave (UTU ECGWavePrms.amplitude; negative = downward deflection). Upstream integrates the wave derivative over time, so the realized height also scales with each beat's RR interval; the clean signal is then min-max normalized to [0,1]. Range = upstream randomization range (ecg_amplitude_low/high).",
+      "default": 1.0,
+      "range": [
+        0.8,
+        1.2
+      ],
+      "unit": "au",
+      "group": "ecg_waveform",
+      "priority": "always_set",
+      "semantic_role": "waveform"
+    },
+    "ecg_amplitude_s": {
+      "type": "float",
+      "description": "Amplitude coefficient of the S wave (UTU ECGWavePrms.amplitude; negative = downward deflection). Upstream integrates the wave derivative over time, so the realized height also scales with each beat's RR interval; the clean signal is then min-max normalized to [0,1]. Range = upstream randomization range (ecg_amplitude_low/high).",
+      "default": -0.08,
+      "range": [
+        -0.2,
+        -0.05
+      ],
+      "unit": "au",
+      "group": "ecg_waveform",
+      "priority": "always_set",
+      "semantic_role": "waveform"
+    },
+    "ecg_amplitude_t": {
+      "type": "float",
+      "description": "Amplitude coefficient of the T wave (UTU ECGWavePrms.amplitude; negative = downward deflection). Upstream integrates the wave derivative over time, so the realized height also scales with each beat's RR interval; the clean signal is then min-max normalized to [0,1]. Range = upstream randomization range (ecg_amplitude_low/high).",
+      "default": 0.3,
+      "range": [
+        0.1,
+        0.6
+      ],
+      "unit": "au",
+      "group": "ecg_waveform",
+      "priority": "always_set",
+      "semantic_role": "waveform"
+    },
+    "ecg_symmetry_p": {
+      "type": "float",
+      "description": "Asymmetry factor of the P wave: 1 = symmetric Gaussian, >1 = steeper falling edge (UTU ECGWavePrms.symmetry). Upstream pins this wave to 1 (ecg_symmetry_low == ecg_symmetry_high == 1).",
+      "default": 1.0,
+      "range": [
+        1.0,
+        1.0
+      ],
+      "unit": "ratio",
+      "group": "ecg_waveform",
+      "priority": "always_set",
+      "semantic_role": "waveform"
+    },
+    "ecg_symmetry_q": {
+      "type": "float",
+      "description": "Asymmetry factor of the Q wave: 1 = symmetric Gaussian, >1 = steeper falling edge (UTU ECGWavePrms.symmetry). Upstream pins this wave to 1 (ecg_symmetry_low == ecg_symmetry_high == 1).",
+      "default": 1.0,
+      "range": [
+        1.0,
+        1.0
+      ],
+      "unit": "ratio",
+      "group": "ecg_waveform",
+      "priority": "always_set",
+      "semantic_role": "waveform"
+    },
+    "ecg_symmetry_r": {
+      "type": "float",
+      "description": "Asymmetry factor of the R wave: 1 = symmetric Gaussian, >1 = steeper falling edge (UTU ECGWavePrms.symmetry). Upstream pins this wave to 1 (ecg_symmetry_low == ecg_symmetry_high == 1).",
+      "default": 1.0,
+      "range": [
+        1.0,
+        1.0
+      ],
+      "unit": "ratio",
+      "group": "ecg_waveform",
+      "priority": "always_set",
+      "semantic_role": "waveform"
+    },
+    "ecg_symmetry_s": {
+      "type": "float",
+      "description": "Asymmetry factor of the S wave: 1 = symmetric Gaussian, >1 = steeper falling edge (UTU ECGWavePrms.symmetry). Upstream pins this wave to 1 (ecg_symmetry_low == ecg_symmetry_high == 1).",
+      "default": 1.0,
+      "range": [
+        1.0,
+        1.0
+      ],
+      "unit": "ratio",
+      "group": "ecg_waveform",
+      "priority": "always_set",
+      "semantic_role": "waveform"
+    },
+    "ecg_symmetry_t": {
+      "type": "float",
+      "description": "Asymmetry factor of the T wave: 1 = symmetric Gaussian, >1 = steeper falling edge (UTU ECGWavePrms.symmetry). Upstream randomizes only the T wave in [1, 5]; paper Table II gives [1, 3].",
+      "default": 3.0,
+      "range": [
+        1.0,
+        5.0
+      ],
+      "unit": "ratio",
+      "group": "ecg_waveform",
+      "priority": "always_set",
+      "semantic_role": "waveform"
+    },
+    "ppg_amplitude_fst": {
+      "type": "float",
+      "description": "Amplitude coefficient of the PPG systolic (first) wave (UTU PPGWavePrms.amplitude). Same RR-scaling and [0,1] normalization caveat as the ECG amplitudes. Upstream draws all PPG waveform parameters jointly from one uniform number; SensorSim samples them independently.",
+      "default": 0.8,
+      "range": [
+        0.5,
+        1.0
+      ],
+      "unit": "au",
+      "group": "ppg_waveform",
+      "priority": "always_set",
+      "semantic_role": "waveform"
+    },
+    "ppg_amplitude_snd": {
+      "type": "float",
+      "description": "Amplitude coefficient of the PPG diastolic (second) wave (UTU PPGWavePrms.amplitude). Same RR-scaling and [0,1] normalization caveat as the ECG amplitudes. Upstream draws all PPG waveform parameters jointly from one uniform number; SensorSim samples them independently.",
+      "default": 0.8,
+      "range": [
+        0.5,
+        0.9
+      ],
+      "unit": "au",
+      "group": "ppg_waveform",
+      "priority": "always_set",
+      "semantic_role": "waveform"
+    },
+    "ppg_width_fst": {
+      "type": "float",
+      "description": "Width of the PPG systolic (first) wave Gaussian in phase units (UTU PPGWavePrms.width). Range = upstream randomization range (ppg_width_low/high).",
+      "default": 0.7,
+      "range": [
+        0.5,
+        0.9
+      ],
+      "unit": "rad",
+      "group": "ppg_waveform",
+      "priority": "always_set",
+      "semantic_role": "waveform"
+    },
+    "ppg_width_snd": {
+      "type": "float",
+      "description": "Width of the PPG diastolic (second) wave Gaussian in phase units (UTU PPGWavePrms.width). Range = upstream randomization range (ppg_width_low/high).",
+      "default": 1.9,
+      "range": [
+        1.7,
+        2.1
+      ],
+      "unit": "rad",
+      "group": "ppg_waveform",
+      "priority": "always_set",
+      "semantic_role": "waveform"
+    },
+    "ppg_distance_fst": {
+      "type": "float",
+      "description": "Location of the PPG systolic (first) wave as a fraction of the beat interval relative to the beat centre (UTU PPGWavePrms.distance). Range = upstream randomization range (ppg_distance_low/high).",
+      "default": -0.26,
+      "range": [
+        -0.32,
+        -0.22
+      ],
+      "unit": "beat_fraction",
+      "group": "ppg_waveform",
+      "priority": "always_set",
+      "semantic_role": "waveform"
+    },
+    "ppg_distance_snd": {
+      "type": "float",
+      "description": "Location of the PPG diastolic (second) wave as a fraction of the beat interval relative to the beat centre (UTU PPGWavePrms.distance). Range = upstream randomization range (ppg_distance_low/high).",
+      "default": 0.11,
+      "range": [
+        0.06,
+        0.16
+      ],
+      "unit": "beat_fraction",
+      "group": "ppg_waveform",
+      "priority": "always_set",
+      "semantic_role": "waveform"
+    },
+    "bi_mu": {
+      "type": "float",
+      "description": "Mean beat (RR) interval in seconds (UTU BeatIntervalGenerator.mu). 0.4-1.2 s corresponds to 150-50 bpm. Shared by ECG and PPG (PPG reuses the ECG beat sequence).",
+      "default": 1.0,
+      "range": [
+        0.4,
+        1.2
+      ],
+      "unit": "s",
+      "group": "beat_interval",
+      "priority": "always_set",
+      "semantic_role": "hrv",
+      "agent_hint": "Resting adult ~0.8-1.1 s; exercise/tachycardia 0.4-0.6 s."
+    },
+    "bi_a": {
+      "type": "float",
+      "description": "Pareto shape parameter of the memory-length distribution in the long-term-correlation RR model (UTU BeatIntervalGenerator.a). Effective only when bi_hrv_method1=true.",
+      "default": 1.2,
+      "range": [
+        1.0,
+        1.4
+      ],
+      "unit": "pareto_shape",
+      "group": "beat_interval",
+      "priority": "always_set",
+      "semantic_role": "hrv"
+    },
+    "bi_std": {
+      "type": "float",
+      "description": "Standard deviation of the Gaussian innovations in the long-term-correlation RR model (UTU BeatIntervalGenerator.std). Effective only when bi_hrv_method1=true.",
+      "default": 0.5,
+      "range": [
+        0.45,
+        0.55
+      ],
+      "unit": "s",
+      "group": "beat_interval",
+      "priority": "always_set",
+      "semantic_role": "hrv"
+    },
+    "bi_b": {
+      "type": "float",
+      "description": "Coefficient b of the long-term-correlation RR model (UTU BeatIntervalGenerator.b). Effective only when bi_hrv_method1=true.",
+      "default": 0.075,
+      "range": [
+        0.05,
+        0.1
+      ],
+      "unit": "coefficient",
+      "group": "beat_interval",
+      "priority": "always_set",
+      "semantic_role": "hrv"
+    },
+    "bi_yc": {
+      "type": "float",
+      "description": "Weight of the long-term-correlation term in the RR recurrence (UTU BeatIntervalGenerator.yc). Upstream never randomizes it, so it is pinned to 1. Upstream zeroes it when bi_hrv_method1=false.",
+      "default": 1.0,
+      "range": [
+        1.0,
+        1.0
+      ],
+      "unit": "ratio",
+      "group": "beat_interval",
+      "priority": "always_set",
+      "semantic_role": "hrv"
+    },
+    "bi_hrv_method1": {
+      "type": "bool",
+      "description": "HRV method switch (UTU BeatIntervalGenerator.hrv_method1). true = respiratory modulation (bi_bc, bi_bf) plus long-term correlation (bi_yc); false = spectral LF/HF/VLF components (bi_lf/hf/vlf, *_power, bi_hrvc). Upstream never flips it (always true) and the paper describes only the true branch; SensorSim's config.yaml path_split_ratios pins it true.",
+      "default": true,
+      "group": "beat_interval",
+      "priority": "always_set",
+      "semantic_role": "hrv",
+      "path_root": true
+    },
+    "bi_bc": {
+      "type": "float",
+      "description": "Amplitude of the respiratory (breathing) modulation of RR in seconds (UTU BeatIntervalGenerator.bc). Effective only when bi_hrv_method1=true. Paper fixes it at 0.1; upstream code randomizes it.",
+      "default": 0.1,
+      "range": [
+        0.01,
+        0.1
+      ],
+      "unit": "s",
+      "group": "beat_interval",
+      "priority": "always_set",
+      "semantic_role": "hrv"
+    },
+    "bi_bf": {
+      "type": "float",
+      "description": "Breathing frequency in Hz (UTU BeatIntervalGenerator.bf). Effective only when bi_hrv_method1=true. Upstream range is written as [1/3, 1/5]; listed here in ascending order. Paper fixes it at 0.28 Hz.",
+      "default": 0.2778,
+      "range": [
+        0.2,
+        0.3333
+      ],
+      "unit": "Hz",
+      "group": "beat_interval",
+      "priority": "always_set",
+      "semantic_role": "hrv"
+    },
+    "bi_lf": {
+      "type": "float",
+      "description": "Centre frequency of the LF HRV spectral component in Hz (UTU BeatIntervalGenerator.lf). Effective only when bi_hrv_method1=false. Not described in the paper.",
+      "default": 0.1,
+      "range": [
+        0.04,
+        0.14
+      ],
+      "unit": "Hz",
+      "group": "beat_interval",
+      "priority": "always_set",
+      "semantic_role": "hrv"
+    },
+    "bi_hf": {
+      "type": "float",
+      "description": "Centre frequency of the HF HRV spectral component in Hz (UTU BeatIntervalGenerator.hf). Effective only when bi_hrv_method1=false. Not described in the paper.",
+      "default": 0.25,
+      "range": [
+        0.16,
+        0.4
+      ],
+      "unit": "Hz",
+      "group": "beat_interval",
+      "priority": "always_set",
+      "semantic_role": "hrv"
+    },
+    "bi_vlf": {
+      "type": "float",
+      "description": "Centre frequency of the VLF HRV spectral component in Hz (UTU BeatIntervalGenerator.vlf). Effective only when bi_hrv_method1=false. Not described in the paper.",
+      "default": 0.01,
+      "range": [
+        0.0003,
+        0.038
+      ],
+      "unit": "Hz",
+      "group": "beat_interval",
+      "priority": "always_set",
+      "semantic_role": "hrv"
+    },
+    "bi_lf_power": {
+      "type": "float",
+      "description": "Relative power of the LF HRV spectral component (UTU BeatIntervalGenerator.lf_power). Only the ratios between the three powers matter: the HRV realization is min-max normalized to [-1, 1] and scaled by bi_hrvc. Effective only when bi_hrv_method1=false.",
+      "default": 0.05,
+      "range": [
+        0.01,
+        0.1
+      ],
+      "unit": "au",
+      "group": "beat_interval",
+      "priority": "always_set",
+      "semantic_role": "hrv"
+    },
+    "bi_hf_power": {
+      "type": "float",
+      "description": "Relative power of the HF HRV spectral component (UTU BeatIntervalGenerator.hf_power). Only the ratios between the three powers matter: the HRV realization is min-max normalized to [-1, 1] and scaled by bi_hrvc. Effective only when bi_hrv_method1=false.",
+      "default": 0.1,
+      "range": [
+        0.01,
+        0.1
+      ],
+      "unit": "au",
+      "group": "beat_interval",
+      "priority": "always_set",
+      "semantic_role": "hrv"
+    },
+    "bi_vlf_power": {
+      "type": "float",
+      "description": "Relative power of the VLF HRV spectral component (UTU BeatIntervalGenerator.vlf_power). Only the ratios between the three powers matter: the HRV realization is min-max normalized to [-1, 1] and scaled by bi_hrvc. Effective only when bi_hrv_method1=false.",
+      "default": 0.05,
+      "range": [
+        0.01,
+        0.1
+      ],
+      "unit": "au",
+      "group": "beat_interval",
+      "priority": "always_set",
+      "semantic_role": "hrv"
+    },
+    "bi_hrvc": {
+      "type": "float",
+      "description": "Amplitude in seconds of the spectral HRV component added to RR (UTU BeatIntervalGenerator.hrvc). Effective only when bi_hrv_method1=false (upstream zeroes it otherwise).",
+      "default": 0.5,
+      "range": [
+        0.1,
+        1.0
+      ],
+      "unit": "s",
+      "group": "beat_interval",
+      "priority": "always_set",
+      "semantic_role": "hrv"
+    },
+    "bi_step": {
+      "type": "bool",
+      "description": "Whether a sigmoid step change of the mean RR from bi_mu to bi_mu_new occurs during the recording (UTU BeatIntervalGenerator.step). Upstream randomizes it with probability 0.5.",
+      "default": false,
+      "group": "beat_interval",
+      "priority": "always_set",
+      "semantic_role": "hrv",
+      "path_root": true
+    },
+    "bi_mu_new": {
+      "type": "float",
+      "description": "Mean RR interval after the step change in seconds (UTU BeatIntervalGenerator.mu_new). Used only when bi_step=true. Upstream's randomize() never reaches it (typo writes `step_size`); range = upstream mu_new_rng.",
+      "default": 0.75,
+      "range": [
+        0.3,
+        2.0
+      ],
+      "unit": "s",
+      "group": "beat_interval",
+      "priority": "always_set",
+      "semantic_role": "hrv"
+    },
+    "bi_step_i": {
+      "type": "float",
+      "description": "Position of the step change as a fraction of the generated beats (UTU BeatIntervalGenerator.step_i). Used only when bi_step=true.",
+      "default": 0.5,
+      "range": [
+        0.0,
+        1.0
+      ],
+      "unit": "beat_fraction",
+      "group": "beat_interval",
+      "priority": "always_set",
+      "semantic_role": "hrv"
+    },
+    "bi_step_f": {
+      "type": "float",
+      "description": "Steepness denominator of the sigmoid step in beats (UTU BeatIntervalGenerator.step_f; larger = slower transition). Used only when bi_step=true.",
+      "default": 1.0,
+      "range": [
+        1.0,
+        10.0
+      ],
+      "unit": "beats",
+      "group": "beat_interval",
+      "priority": "always_set",
+      "semantic_role": "hrv"
+    },
+    "ecg_noise_enabled": {
+      "type": "bool",
+      "description": "Whether noise is added to the ECG channel. Wrapper-only switch: false sets the UTU noise_generator to None, so the ECG output is the clean min-max normalized signal in [0,1]. Upstream always adds noise; SensorSim's config.yaml path_split_ratios pins it true.",
+      "default": true,
+      "group": "ecg_noise",
+      "priority": "always_set",
+      "semantic_role": "noise_config",
+      "path_root": true
+    },
+    "ecg_noise_name": {
+      "type": "string",
+      "description": "Noise source for the ECG channel (UTU NoiseType.name). 'model' = synthetic PSD c/f^alpha + wn; 'walking' and 'hand_movement' = PSDs measured from PPG during walking / hand motion; 'muscle_artifact' and 'baseline_wander' = PSDs from MIT-BIH NSTDB ECG noise. Upstream allows any name for either channel and draws them with weights model 0.4 / others 0.15 each.",
+      "default": "model",
+      "options": [
+        "model",
+        "walking",
+        "hand_movement",
+        "muscle_artifact",
+        "baseline_wander"
+      ],
+      "group": "ecg_noise",
+      "priority": "always_set",
+      "semantic_role": "noise_config",
+      "path_root": true
+    },
+    "ecg_noise_amplitude": {
+      "type": "float",
+      "description": "Noise standard deviation on the ECG channel in units of the [0,1]-normalized clean signal (UTU NoiseType.amplitude: the noise realization is divided by its std and multiplied by this value).",
+      "default": 0.1,
+      "range": [
+        0.005,
+        0.25
+      ],
+      "unit": "normalized_std",
+      "group": "ecg_noise",
+      "priority": "always_set",
+      "semantic_role": "noise_config"
+    },
+    "ecg_noise_alpha": {
+      "type": "float",
+      "description": "Exponent of the 1/f^alpha model PSD for the ECG channel (UTU NoiseType.alpha; 0 = white, 1 = pink). Used only when ecg_noise_name='model'. Range = upstream alpha_rng.",
+      "default": 1.0,
+      "range": [
+        0.0,
+        1.0
+      ],
+      "unit": "exponent",
+      "group": "ecg_noise",
+      "priority": "always_set",
+      "semantic_role": "noise_config"
+    },
+    "ecg_noise_c": {
+      "type": "float",
+      "description": "Mean power of the 1/f^alpha component of the model PSD for the ECG channel (UTU NoiseType.c). Only its ratio to ecg_noise_wn matters after std normalization. Used only when ecg_noise_name='model'.",
+      "default": 0.04,
+      "range": [
+        0.0,
+        0.15
+      ],
+      "unit": "psd_scale",
+      "group": "ecg_noise",
+      "priority": "always_set",
+      "semantic_role": "noise_config"
+    },
+    "ecg_noise_wn": {
+      "type": "float",
+      "description": "White-noise floor added to the model PSD for the ECG channel (UTU NoiseType.wn). Used only when ecg_noise_name='model'.",
+      "default": 0.01,
+      "range": [
+        0.0,
+        0.1
+      ],
+      "unit": "psd_floor",
+      "group": "ecg_noise",
+      "priority": "always_set",
+      "semantic_role": "noise_config"
+    },
+    "ecg_noise_point_bool": {
+      "type": "bool",
+      "description": "Whether a single spectral line (e.g. powerline interference) is inserted into the ECG noise PSD (UTU NoiseType.point_bool). Upstream draws it with probability 0.25.",
+      "default": false,
+      "group": "ecg_noise",
+      "priority": "always_set",
+      "semantic_role": "noise_config",
+      "path_root": true
+    },
+    "ecg_noise_point_freq": {
+      "type": "float",
+      "description": "Spectral-line frequency for the ECG channel as a fraction of the noise source's own Nyquist frequency (UTU NoiseType.point_freq): fs/2 for 'model', 100 Hz for muscle_artifact/baseline_wander, ~50 Hz for walking/hand_movement. Used only when ecg_noise_point_bool=true.",
+      "default": 0.5,
+      "range": [
+        0.0001,
+        1.0
+      ],
+      "unit": "nyquist_fraction",
+      "group": "ecg_noise",
+      "priority": "always_set",
+      "semantic_role": "noise_config"
+    },
+    "ecg_noise_point_value": {
+      "type": "float",
+      "description": "PSD value written into the spectral-line bin for the ECG channel (UTU NoiseType.point_value; it replaces the bin rather than adding to it). Used only when ecg_noise_point_bool=true.",
+      "default": 1.0,
+      "range": [
+        0.1,
+        1.0
+      ],
+      "unit": "psd_power",
+      "group": "ecg_noise",
+      "priority": "always_set",
+      "semantic_role": "noise_config"
+    },
+    "ecg_artifact_bool": {
+      "type": "bool",
+      "description": "Whether a real MIT-BIH NSTDB artifact excerpt is added to the ECG noise stream (UTU NoiseGenerator.artifact_bool). Upstream draws it with probability 0.5. Ignored when ecg_noise_enabled=false.",
+      "default": false,
+      "group": "ecg_artifact",
+      "priority": "always_set",
+      "semantic_role": "artifact_config",
+      "path_root": true
+    },
+    "ecg_artifact_type": {
+      "type": "string",
+      "description": "Artifact source record for the ECG channel (UTU NoiseGenerator.artifact_type): 'ma' = muscle artifact, 'bw' = baseline wander, both from MIT-BIH NSTDB.",
+      "default": "ma",
+      "options": [
+        "ma",
+        "bw"
+      ],
+      "group": "ecg_artifact",
+      "priority": "always_set",
+      "semantic_role": "artifact_config"
+    },
+    "ecg_artifact_amp": {
+      "type": "float",
+      "description": "Peak-to-peak scale of the artifact excerpt on the ECG channel after [0,1] normalization and zero-meaning (UTU NoiseGenerator.artifact_amp). Used only when ecg_artifact_bool=true.",
+      "default": 1.0,
+      "range": [
+        0.1,
+        1.0
+      ],
+      "unit": "au",
+      "group": "ecg_artifact",
+      "priority": "always_set",
+      "semantic_role": "artifact_config"
+    },
+    "ecg_artifact_start": {
+      "type": "float",
+      "description": "Artifact start position on the ECG channel as a fraction of the allowed start positions (0 = signal start, 1 = flush with the end; UTU NoiseGenerator.artifact_start). Used only when ecg_artifact_bool=true.",
+      "default": 0.5,
+      "range": [
+        0.0,
+        1.0
+      ],
+      "unit": "signal_fraction",
+      "group": "ecg_artifact",
+      "priority": "always_set",
+      "semantic_role": "artifact_config"
+    },
+    "ecg_artifact_length": {
+      "type": "float",
+      "description": "Artifact duration on the ECG channel in seconds (UTU NoiseGenerator.artifact_length; upstream clamps it to the signal length). Used only when ecg_artifact_bool=true.",
+      "default": 3.0,
+      "range": [
+        1.0,
+        10.0
+      ],
+      "unit": "s",
+      "group": "ecg_artifact",
+      "priority": "always_set",
+      "semantic_role": "artifact_config"
+    },
+    "ecg_artifact_idx": {
+      "type": "float",
+      "description": "Which part of the NSTDB record to excerpt for the ECG channel, as a fraction of the record (UTU NoiseGenerator.artifact_idx). Used only when ecg_artifact_bool=true.",
+      "default": 0.5,
+      "range": [
+        0.0,
+        1.0
+      ],
+      "unit": "record_fraction",
+      "group": "ecg_artifact",
+      "priority": "always_set",
+      "semantic_role": "artifact_config"
+    },
+    "ppg_noise_enabled": {
+      "type": "bool",
+      "description": "Whether noise is added to the PPG channel. Wrapper-only switch: false sets the UTU noise_generator to None, so the PPG output is the clean min-max normalized signal in [0,1]. Upstream always adds noise; SensorSim's config.yaml path_split_ratios pins it true.",
+      "default": true,
+      "group": "ppg_noise",
+      "priority": "always_set",
+      "semantic_role": "noise_config",
+      "path_root": true
+    },
+    "ppg_noise_name": {
+      "type": "string",
+      "description": "Noise source for the PPG channel (UTU NoiseType.name). 'model' = synthetic PSD c/f^alpha + wn; 'walking' and 'hand_movement' = PSDs measured from PPG during walking / hand motion; 'muscle_artifact' and 'baseline_wander' = PSDs from MIT-BIH NSTDB ECG noise. Upstream allows any name for either channel and draws them with weights model 0.4 / others 0.15 each.",
+      "default": "model",
+      "options": [
+        "model",
+        "walking",
+        "hand_movement",
+        "muscle_artifact",
+        "baseline_wander"
+      ],
+      "group": "ppg_noise",
+      "priority": "always_set",
+      "semantic_role": "noise_config",
+      "path_root": true
+    },
+    "ppg_noise_amplitude": {
+      "type": "float",
+      "description": "Noise standard deviation on the PPG channel in units of the [0,1]-normalized clean signal (UTU NoiseType.amplitude: the noise realization is divided by its std and multiplied by this value).",
+      "default": 0.1,
+      "range": [
+        0.005,
+        0.25
+      ],
+      "unit": "normalized_std",
+      "group": "ppg_noise",
+      "priority": "always_set",
+      "semantic_role": "noise_config"
+    },
+    "ppg_noise_alpha": {
+      "type": "float",
+      "description": "Exponent of the 1/f^alpha model PSD for the PPG channel (UTU NoiseType.alpha; 0 = white, 1 = pink). Used only when ppg_noise_name='model'. Range = upstream alpha_rng.",
+      "default": 1.0,
+      "range": [
+        0.0,
+        1.0
+      ],
+      "unit": "exponent",
+      "group": "ppg_noise",
+      "priority": "always_set",
+      "semantic_role": "noise_config"
+    },
+    "ppg_noise_c": {
+      "type": "float",
+      "description": "Mean power of the 1/f^alpha component of the model PSD for the PPG channel (UTU NoiseType.c). Only its ratio to ppg_noise_wn matters after std normalization. Used only when ppg_noise_name='model'.",
+      "default": 0.04,
+      "range": [
+        0.0,
+        0.15
+      ],
+      "unit": "psd_scale",
+      "group": "ppg_noise",
+      "priority": "always_set",
+      "semantic_role": "noise_config"
+    },
+    "ppg_noise_wn": {
+      "type": "float",
+      "description": "White-noise floor added to the model PSD for the PPG channel (UTU NoiseType.wn). Used only when ppg_noise_name='model'.",
+      "default": 0.01,
+      "range": [
+        0.0,
+        0.1
+      ],
+      "unit": "psd_floor",
+      "group": "ppg_noise",
+      "priority": "always_set",
+      "semantic_role": "noise_config"
+    },
+    "ppg_noise_point_bool": {
+      "type": "bool",
+      "description": "Whether a single spectral line (e.g. powerline interference) is inserted into the PPG noise PSD (UTU NoiseType.point_bool). Upstream draws it with probability 0.25.",
+      "default": false,
+      "group": "ppg_noise",
+      "priority": "always_set",
+      "semantic_role": "noise_config",
+      "path_root": true
+    },
+    "ppg_noise_point_freq": {
+      "type": "float",
+      "description": "Spectral-line frequency for the PPG channel as a fraction of the noise source's own Nyquist frequency (UTU NoiseType.point_freq): fs/2 for 'model', 100 Hz for muscle_artifact/baseline_wander, ~50 Hz for walking/hand_movement. Used only when ppg_noise_point_bool=true.",
+      "default": 0.5,
+      "range": [
+        0.0001,
+        1.0
+      ],
+      "unit": "nyquist_fraction",
+      "group": "ppg_noise",
+      "priority": "always_set",
+      "semantic_role": "noise_config"
+    },
+    "ppg_noise_point_value": {
+      "type": "float",
+      "description": "PSD value written into the spectral-line bin for the PPG channel (UTU NoiseType.point_value; it replaces the bin rather than adding to it). Used only when ppg_noise_point_bool=true.",
+      "default": 1.0,
+      "range": [
+        0.1,
+        1.0
+      ],
+      "unit": "psd_power",
+      "group": "ppg_noise",
+      "priority": "always_set",
+      "semantic_role": "noise_config"
+    },
+    "ppg_artifact_bool": {
+      "type": "bool",
+      "description": "Whether a real MIT-BIH NSTDB artifact excerpt is added to the PPG noise stream (UTU NoiseGenerator.artifact_bool). Upstream draws it with probability 0.5. Ignored when ppg_noise_enabled=false.",
+      "default": false,
+      "group": "ppg_artifact",
+      "priority": "always_set",
+      "semantic_role": "artifact_config",
+      "path_root": true
+    },
+    "ppg_artifact_type": {
+      "type": "string",
+      "description": "Artifact source record for the PPG channel (UTU NoiseGenerator.artifact_type): 'ma' = muscle artifact, 'bw' = baseline wander, both from MIT-BIH NSTDB.",
+      "default": "ma",
+      "options": [
+        "ma",
+        "bw"
+      ],
+      "group": "ppg_artifact",
+      "priority": "always_set",
+      "semantic_role": "artifact_config"
+    },
+    "ppg_artifact_amp": {
+      "type": "float",
+      "description": "Peak-to-peak scale of the artifact excerpt on the PPG channel after [0,1] normalization and zero-meaning (UTU NoiseGenerator.artifact_amp). Used only when ppg_artifact_bool=true.",
+      "default": 1.0,
+      "range": [
+        0.1,
+        1.0
+      ],
+      "unit": "au",
+      "group": "ppg_artifact",
+      "priority": "always_set",
+      "semantic_role": "artifact_config"
+    },
+    "ppg_artifact_start": {
+      "type": "float",
+      "description": "Artifact start position on the PPG channel as a fraction of the allowed start positions (0 = signal start, 1 = flush with the end; UTU NoiseGenerator.artifact_start). Used only when ppg_artifact_bool=true.",
+      "default": 0.5,
+      "range": [
+        0.0,
+        1.0
+      ],
+      "unit": "signal_fraction",
+      "group": "ppg_artifact",
+      "priority": "always_set",
+      "semantic_role": "artifact_config"
+    },
+    "ppg_artifact_length": {
+      "type": "float",
+      "description": "Artifact duration on the PPG channel in seconds (UTU NoiseGenerator.artifact_length; upstream clamps it to the signal length). Used only when ppg_artifact_bool=true.",
+      "default": 3.0,
+      "range": [
+        1.0,
+        10.0
+      ],
+      "unit": "s",
+      "group": "ppg_artifact",
+      "priority": "always_set",
+      "semantic_role": "artifact_config"
+    },
+    "ppg_artifact_idx": {
+      "type": "float",
+      "description": "Which part of the NSTDB record to excerpt for the PPG channel, as a fraction of the record (UTU NoiseGenerator.artifact_idx). Used only when ppg_artifact_bool=true.",
+      "default": 0.5,
+      "range": [
+        0.0,
+        1.0
+      ],
+      "unit": "record_fraction",
+      "group": "ppg_artifact",
+      "priority": "always_set",
+      "semantic_role": "artifact_config"
+    }
+  }
+}

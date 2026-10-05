@@ -18,7 +18,10 @@ from typing import Any
 from agents.post_processor.agent.tools.base import Tool
 
 
-_ENGINE_NAMES = ("mgipsim", "neuromotion", "pulse", "virtualhome", "wimusim")
+_ENGINE_NAMES = (
+    "mgipsim", "neuromotion", "pulse", "virtualhome", "wimusim", "wimusim_auto", "wimusim_auto_addendum",
+    "utu_biosignal", "utu_biosignal_auto",
+)
 
 
 class ReadEngineParametersTool(Tool):

@@ -11,13 +11,17 @@ from pydantic import BaseModel, Field
 
 class AgentDefaults(BaseModel):
     workspace: str = "agents/post_processor/workspace"
-    model: str = "anthropic/claude-sonnet-4-20250514"
+    model: str = "anthropic/claude-sonnet-5"
     provider: str = "auto"
     max_tokens: int = 4096
     context_window_tokens: int = 65_536
     temperature: float = 0.3
     max_tool_iterations: int = 40
     reasoning_effort: str | None = None
+    # Anthropic direct API only: put 1-hour TTL cache breakpoints on the
+    # system prompt + tool definitions (default 5 minutes). Worth it when the
+    # same prefix is reused across many calls spread over a long job.
+    prompt_cache_long_ttl: bool = False
 
 
 class AgentsConfig(BaseModel):

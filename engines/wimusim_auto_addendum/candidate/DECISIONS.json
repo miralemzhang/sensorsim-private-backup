@@ -1,0 +1,149 @@
+{
+  "schema_version": 1,
+  "decisions": [
+    {
+      "claim_id": "CL-conv-quat-order",
+      "chosen": "scalar-first (w, x, y, z) ordering for all input quaternions",
+      "alternatives": ["scalar-first (w,x,y,z)", "scalar-last (x,y,z,w)"],
+      "reason": "AD-WIM-02 fixes scalar-first ordering; verified that (0.7071,0,0.7071,0) then rotates (0.26,0,0)->(0,0,-0.26), i.e. +90 deg about Y, matching Fig.3 world positions. Alternative selectable for callers using scalar-last data.",
+      "parameter": "quaternion_order"
+    },
+    {
+      "claim_id": "CL-conv-quat-product",
+      "chosen": "Hamilton product with active rotation q (0,v) q^-1",
+      "alternatives": ["Hamilton product with active rotation q (0,v) q^-1", "Hamilton product with passive rotation q^-1 (0,v) q", "JPL/other product convention"],
+      "reason": "AD-WIM-02 fixes the Hamilton product and active vector rotation. Composition Eq.(2)/(4) is qmul(q_parent, q_rel); Eqs.(1),(3) rotate relative vectors by the parent orientation actively; Eqs.(6),(8) rotate world vectors into the local frame via q^-1 (0,v) q.",
+      "parameter": "rotation_convention"
+    },
+    {
+      "claim_id": "CL-conv-placement-ori",
+      "chosen": "P_ro is a 3-component XYZ Euler-angle vector in radians, converted to a quaternion before composition; XYZ read as intrinsic R=Rx(a)Ry(b)Rz(c)",
+      "alternatives": ["3-component Euler-angle vector (radians), XYZ convention, converted to quaternion", "native quaternion (as the paper text and Table 2 note assert)", "intrinsic XYZ (R=Rx Ry Rz, default)", "extrinsic XYZ (R=Rz Ry Rx = intrinsic ZYX)"],
+      "reason": "AD-WIM-03 outranks the paper text and the Table 2 note: P_ro is a 3-vector of XYZ Euler radians converted to a quaternion; identity (0,0,0) reproduces the parent orientation (CL-eq4 verified). AD-WIM-03 does NOT disambiguate the intrinsic-vs-extrinsic axis-sequence sub-choice, so this is exposed as a separate switch placement_euler_convention (default 'intrinsic_xyz' = qx*qy*qz; 'extrinsic_xyz' = qz*qy*qx = intrinsic ZYX). Reviewer-measured sensitivity: the two coincide for single-axis/identity P_ro (all ledger default placements are single-axis or identity, so it is immaterial to every ledger claim), and differ only at second order for a multi-axis P_ro (up to ~4.85 m/s^2 on stationary accel for P_ro=(0.5,0.6,0.7)). A 'quaternion' format mode and a deg/rad unit switch are also provided.",
+      "parameter": "placement_orientation_format"
+    },
+    {
+      "claim_id": "CL-conv-gravity",
+      "chosen": "world-frame gravity g=(0,0,-9.8) m/s^2, subtracted before rotating into the local frame",
+      "alternatives": ["g=(0,0,-9.8) world-frame, subtracted before local-frame rotation", "g=(0,0,9.8) or 9.81 with a different sign/frame convention"],
+      "reason": "AD-WIM-04 fixes g=(0,0,-9.8) m/s^2 in the world frame; Eq.(6) computes (a_w - g) in world coordinates then rotates into the IMU local frame. Verified stationary identity IMU -> (0,0,9.8). Caller may inject any 3-vector.",
+      "parameter": "gravity"
+    },
+    {
+      "claim_id": "CL-conv-2ndderiv",
+      "chosen": "apply the centered/one-sided first-difference operator twice (double first difference)",
+      "alternatives": ["Apply centered first-difference twice with one-sided boundaries (AD-WIM-05)", "Direct centered second-difference (p[t+1]-2p[t]+p[t-1])/dt^2", "np.gradient twice"],
+      "reason": "AD-WIM-05 fixes the scheme: interior (x[t+1]-x[t-1])/(2dt), first (x[1]-x[0])/dt, last (x[-1]-x[-2])/dt, applied twice. Verified against p(t)=0.5 c t^2 -> interior a -> c. Two alternative schemes are selectable.",
+      "parameter": "second_derivative_scheme"
+    },
+    {
+      "claim_id": "CL-conv-angvel",
+      "chosen": "centered relative rotations mapped to XYZ Euler, interior x1/2, /dt, rotated world->local",
+      "alternatives": ["Centered relative rotations + XYZ Euler, interior x1/2, /dt, rotate to local (AD-WIM-06)", "Forward consecutive-sample as literally written in Eq.(7)", "2*log(q_t q_{t-1}^-1)/dt vector part"],
+      "reason": "AD-WIM-06 supersedes Eq.(7)'s consecutive-sample notation: first rel q[1]q[0]^-1, interior q[t+1]q[t-1]^-1, last q[-1]q[-2]^-1; map to XYZ Euler; interior x1/2; divide by dt; rotate into the contemporaneous IMU frame. Verified constant-rate rotation -> omega=w*axis interior. Forward-consecutive scheme is selectable.",
+      "parameter": "angular_velocity_scheme"
+    },
+    {
+      "claim_id": "CL-conv-dt",
+      "chosen": "dt = 1 / sampling_rate_hz from the request",
+      "alternatives": ["dt = 1/sampling_rate_hz from the request (AD-WIM-07)", "dt = 1/100 (in-house dataset preset)"],
+      "reason": "AD-WIM-07 fixes dt = 1/sampling_rate_hz from the benchmark request with no dataset preset. The default sampling_rate_hz=100 happens to match the in-house dataset, but any positive rate is accepted.",
+      "parameter": "sampling_rate_hz"
+    },
+    {
+      "claim_id": "CL-conv-io",
+      "chosen": "accelerometer in m/s^2, gyroscope in rad/s, x,y,z component order, IMU order from the placement mapping, on the input dynamics time grid",
+      "alternatives": ["accel m/s^2, gyro rad/s, x,y,z, placement-mapping IMU order, dynamics time grid (AD-WIM-01)", "gyro in deg/s or different component/IMU ordering"],
+      "reason": "AD-WIM-01 fixes units, ordering and time grid. IMU output order follows the placement 'imus' list; component order is x,y,z; signals are on the input dynamics grid (length T). Unit switches (gyro_unit, accel_unit) parameterize the alternative units.",
+      "parameter": "gyro_unit"
+    },
+    {
+      "claim_id": "CL-conv-noise-sampling",
+      "chosen": "independent zero-mean Gaussian N(0,sigma^2) per sample/channel from an injectable RNG; deterministic when disabled",
+      "alternatives": ["Independent zero-mean Gaussian per sample/channel from an injected RNG", "Deterministic (sigma=0) for pointwise comparison"],
+      "reason": "Sec.4.5 / addendum scope note: noise is drawn as N(0,sigma^2) per channel from a seeded numpy Generator (independent per-IMU/per-sensor streams). Setting noise_sampling='none' (or sigma=0) yields deterministic output for pointwise waveform comparison. Exact cross-PRNG stream equivalence is out of scope. The noise stream itself is also directly injectable via injected_noise.",
+      "parameter": "noise_sampling"
+    },
+    {
+      "claim_id": "CL-fig3-axis-inconsistency",
+      "chosen": "the quaternion (0.7071,0,0.7071,0) is a +90 deg rotation about the Y-axis (in-figure annotation), not the caption's Z-axis",
+      "alternatives": ["Rotation about Y-axis (in-figure annotation, consistent with scalar-first ordering and the printed world positions)", "Rotation about Z-axis (caption text)"],
+      "reason": "Under the scalar-first (w,x,y,z) ordering fixed by AD-WIM-02, the vector part is (0,0.7071,0) => rotation about Y; this reproduces the printed R_ELBOW (0,0,-0.26) and RWR (0.04,0,-0.46) world positions. The caption's 'Z-axis' wording is the error. This is governed by the quaternion_order parameter (wxyz vs xyzw changes the implied axis).",
+      "parameter": "quaternion_order"
+    }
+  ],
+  "injection_interface": {
+    "random_drivers": [
+      {
+        "name": "accelerometer measurement noise N(0, sigma_acc^2) (Eq. 6)",
+        "injected_via": "seed parameter (per-IMU/per-sensor numpy Generator derived from [seed, imu_index, 0]); or supply the exact [T,3] array via injected_noise[<imu>].acc; disabled with noise_sampling='none' or sigma_acc=0"
+      },
+      {
+        "name": "gyroscope measurement noise N(0, sigma_gyro^2) (Eq. 8)",
+        "injected_via": "seed parameter (per-IMU/per-sensor numpy Generator derived from [seed, imu_index, 1]); or supply the exact [T,3] array via injected_noise[<imu>].gyro; disabled with noise_sampling='none' or sigma_gyro=0"
+      },
+      {
+        "name": "Dynamics motion driver D (per-joint orientation quaternion series and BASE translation/orientation series)",
+        "injected_via": "dynamics parameter: joint_orientations[<joint>] = [[w,x,y,z] per step], base_translation = D_BASE_(xyz), base_orientation optional; supplied directly instead of being generated internally"
+      }
+    ],
+    "scientific_parameters": [
+      "sampling_rate_hz",
+      "gravity",
+      "body",
+      "dynamics",
+      "placement",
+      "hardware",
+      "injected_noise",
+      "seed",
+      "duration_s"
+    ]
+  },
+  "ledger_self_report": [
+    {"claim_id": "CL-f", "status": "implemented", "note": "simulate() computes 3-axis accel (m/s^2) + 3-axis gyro (rad/s) per placed IMU as a deterministic (plus optional noise) function of B,D,P,H. Verified: default request returns 18 signals (3 IMUs x 6) of length T."},
+    {"claim_id": "CL-eq1", "status": "implemented", "note": "Eq.(1) p_jc = p_jp + q_jp B_rp q_jp^-1. Verified rotate_active((0.7071,0,0.7071,0),(0.26,0,0)) = (0,0,-0.26)."},
+    {"claim_id": "CL-eq2", "status": "implemented", "note": "Eq.(2) q_jc = q_jp * D_jc via Hamilton product; D=(1,0,0,0) reproduces parent. Verified."},
+    {"claim_id": "CL-eq3", "status": "implemented", "note": "Eq.(3) IMU position. Verified parent (0,0,-0.26) with P_rp=(0.20,0,0.04) -> (0.04,0,-0.46)."},
+    {"claim_id": "CL-eq4", "status": "implemented", "note": "Eq.(4) q_ui = q_jp * P_ro (Euler XYZ->quat). Identity Euler reproduces parent orientation. Verified."},
+    {"claim_id": "CL-eq5", "status": "implemented", "note": "Eq.(5) a_w = d^2 p/dt^2 via AD-WIM-05 double first difference. Verified p=0.5 c t^2 -> interior a = c."},
+    {"claim_id": "CL-eq6", "status": "implemented", "note": "Eq.(6) a = q^-1 (a_w - g) q + b_acc + noise. Verified stationary identity IMU -> (0,0,9.8); rotated +90Y -> (-9.8,0,0)."},
+    {"claim_id": "CL-eq7", "status": "implemented", "note": "Eq.(7)/AD-WIM-06 world angular velocity from centered relative rotations. Verified constant-rate Z rotation -> omega_z=w interior."},
+    {"claim_id": "CL-eq8", "status": "implemented", "note": "Eq.(8) omega = q^-1 omega_w q + b_gyro + noise; local-frame rotation folded into AD-WIM-06. Verified identity -> omega=omega_w."},
+    {"claim_id": "CL-fig3-static", "status": "implemented", "note": "Forward chain reproduces Fig.3 t0: R_ELBOW (0,0,-0.26), RWR (0.04,0,-0.46), RWR orientation (0.7071,0,0.7071,0). Verified via include_kinematics diagnostic."},
+    {"claim_id": "CL-fig3-transition", "status": "implemented", "note": "Matches the corrected v2 ledger statement: R_ELBOW 0->90 deg about local Z gives RWR position (0.04,0,-0.46)->(0.04,0.20,-0.26) and orientation (0.7071,0,0.7071,0)->(0.5,0.5,0.5,0.5), i.e. RWR_Qw and RWR_Qy fall ~0.7->0.5 while BOTH RWR_Qx and RWR_Qz rise 0->0.5 (the two overlapping bottom curves in Fig.3b). Verified: probe /scratch/probes/CL-fig3-transition.py reports t1 orientation (0.5,0.5,0.5,0.5) and exact position endpoints. The round-1 fail was a ledger-prose defect ('RWR_Qx stays 0'), now fixed by the accepted v2 modify proposal; the code was correct under AD-WIM-02 throughout."},
+    {"claim_id": "CL-fig3-axis-inconsistency", "status": "implemented", "note": "Resolved via quaternion_order=wxyz (AD-WIM-02): +90 deg about Y matches in-figure annotation and printed positions; caption 'Z-axis' is the error. See decisions."},
+    {"claim_id": "CL-tab1-pos", "status": "implemented", "note": "Default body B_rp matches Table 1: (BASE,PELVIS)=(0,0,0); (PELVIS,R_CLAVICLE)=(0,0,0.43); (R_CLAVICLE,R_SHOULDER)=(0.22,0,0); (R_SHOULDER,R_ELBOW)=(0.27,0,0)."},
+    {"claim_id": "CL-tab1-range", "status": "not_applicable", "note": "Per-axis B ranges are regularization bounds for the out-of-scope optimizer (addendum scope_exclusion); not used by the forward model. Transcribed values are in Table 1; not exposed as forward-model parameters."},
+    {"claim_id": "CL-tab2-pos", "status": "implemented", "note": "Default placement P_rp matches Table 2: (PELVIS,TRS)=(0,0.10,0.24); (R_SHOULDER,RUA)=(0.24,0,0.06); (R_ELBOW,RWR)=(0.23,0,0.04)."},
+    {"claim_id": "CL-tab2-ori", "status": "implemented", "note": "Default placement P_ro (radians, XYZ Euler per AD-WIM-03): TRS=(-pi/2,0,0) [= -90 deg], RUA=(0,0,0), RWR=(0,0,0). placement_orientation_unit='deg' also accepts degrees."},
+    {"claim_id": "CL-tab2-range", "status": "not_applicable", "note": "Per-axis P ranges are optimizer-only regularization bounds (addendum scope_exclusion); not used by the forward model."},
+    {"claim_id": "CL-Hdefault", "status": "implemented", "note": "Default H per IMU: b_acc=b_gyro=(0,0,0), sigma_acc=sigma_gyro=(0.05,0.05,0.05). Verified stationary identity IMU with defaults+noise off -> accel (0,0,9.8)."},
+    {"claim_id": "CL-Ddefault", "status": "implemented", "note": "Joints without a supplied D take the unit quaternion (1,0,0,0) per step (Eq.2 reproduces parent); BASE position = D_BASE_(xyz) (base_translation), BASE orientation defaults to (1,0,0,0)."},
+    {"claim_id": "CL-samplerate", "status": "not_applicable", "note": "In-house dataset loading is out of scope; per AD-WIM-07 dt comes from the request. The default sampling_rate_hz=100 matches the paper's 100 Hz, but no dataset is loaded."},
+    {"claim_id": "CL-noisegen", "status": "implemented", "note": "Generation-phase noise uses only sigma to draw N(0,sigma^2); bias and noise add per Eqs.(6),(8). Verified: sigma=0 -> deterministic; sigma=0.05 over T=400 -> sample std within 0.01 of 0.05."},
+    {"claim_id": "CL-conv-quat-order", "status": "implemented", "note": "quaternion_order parameter, default 'wxyz' (AD-WIM-02). See decisions."},
+    {"claim_id": "CL-conv-quat-product", "status": "implemented", "note": "rotation_convention parameter, default 'hamilton_active' (AD-WIM-02). See decisions."},
+    {"claim_id": "CL-conv-placement-ori", "status": "implemented", "note": "placement_orientation_format parameter, default 'euler_xyz' radians (AD-WIM-03); the addendum-silent intrinsic-vs-extrinsic axis-sequence sub-choice is now a separate switch placement_euler_convention (default 'intrinsic_xyz'). See decisions."},
+    {"claim_id": "CL-conv-gravity", "status": "implemented", "note": "gravity parameter, default (0,0,-9.8) world-frame (AD-WIM-04). See decisions."},
+    {"claim_id": "CL-conv-2ndderiv", "status": "implemented", "note": "second_derivative_scheme parameter, default 'double_first_difference' (AD-WIM-05). See decisions."},
+    {"claim_id": "CL-conv-angvel", "status": "implemented", "note": "angular_velocity_scheme parameter, default 'centered_euler_xyz' (AD-WIM-06). See decisions."},
+    {"claim_id": "CL-conv-dt", "status": "implemented", "note": "sampling_rate_hz parameter -> dt=1/rate (AD-WIM-07). See decisions."},
+    {"claim_id": "CL-conv-io", "status": "implemented", "note": "gyro_unit/accel_unit parameters + placement-mapping IMU order + x,y,z component order + dynamics time grid (AD-WIM-01). See decisions."},
+    {"claim_id": "CL-conv-noise-sampling", "status": "implemented", "note": "noise_sampling parameter + seed + injected_noise (AD scope note). See decisions."},
+    {"claim_id": "CL-eq9", "status": "not_applicable", "note": "Total optimization loss (optimizer) is out of scope per the addendum; the forward model does not run identification. Transcribed only."},
+    {"claim_id": "CL-eq10", "status": "not_applicable", "note": "RMSE loss (optimizer) out of scope per the addendum. Transcribed only."},
+    {"claim_id": "CL-eq11-15", "status": "not_applicable", "note": "Regularization terms (ROM/range/symmetry/temporal/noise-distribution) are optimizer-only, out of scope per the addendum. Transcribed only."},
+    {"claim_id": "CL-fig1", "status": "not_applicable", "note": "Qualitative visualization with no independently checkable numeric value."},
+    {"claim_id": "CL-fig2", "status": "implemented", "note": "B is represented as a directed tree of parent->child relative-position edges aligned to the world frame at default posture, exactly the schematic in Fig.2 (numeric values from Table 1)."},
+    {"claim_id": "CL-fig5-placement", "status": "implemented", "note": "Placement changes render corresponding output changes. Verified: rotating RWR P_ro by 10 deg and shifting P_rp by 0.03 m each alter the RWR signals (max abs diff ~0.37 and ~0.17 respectively) as a rigid placement change should."},
+    {"claim_id": "CL-eval-outofscope", "status": "not_applicable", "note": "CPM/PDG augmentation, real-vs-sim visual comparison, HAR/fidelity tables, optimizer config, and dataset preprocessing are evaluation artifacts outside the forward-model PoC scope per the addendum."},
+    {"claim_id": "CL-AD-WIM-01", "status": "implemented", "note": "Per IMU accel [T,3] m/s^2 and gyro [T,3] rad/s; IMU order = placement order; component order x,y,z; T = dynamics steps. Verified with a 2-IMU mapping preserving order [B,A]."},
+    {"claim_id": "CL-AD-WIM-02", "status": "implemented", "note": "Scalar-first Hamilton active rotation. Verified (0.7071,0,0.7071,0) maps (0.26,0,0)->(0,0,-0.26) (Y-axis)."},
+    {"claim_id": "CL-AD-WIM-03", "status": "implemented", "note": "P_ro is XYZ Euler radians converted to quaternion before composition; identity (0,0,0) reproduces the parent orientation. Verified. The intrinsic-vs-extrinsic XYZ sub-choice (which AD-WIM-03 does not fix) is exposed via placement_euler_convention, default intrinsic; immaterial to all single-axis/identity ledger placements."},
+    {"claim_id": "CL-AD-WIM-04", "status": "implemented", "note": "Default world-frame g=(0,0,-9.8); (a_w - g) subtracted in world frame before local rotation. Verified stationary identity IMU -> (0,0,9.8)."},
+    {"claim_id": "CL-AD-WIM-05", "status": "implemented", "note": "Second derivative = centered/one-sided first-difference operator applied twice. Verified against analytic double difference."},
+    {"claim_id": "CL-AD-WIM-06", "status": "implemented", "note": "Centered relative rotations, XYZ Euler mapping, interior x1/2, /dt, rotate world->local. Verified constant-rate rotation."},
+    {"claim_id": "CL-AD-WIM-07", "status": "implemented", "note": "dt = 1/sampling_rate_hz from the request; no dataset preset. Verified simulation_config reports dt=1/rate."}
+  ],
+  "notes": "Implements the WIMUSim forward model f(B,D,P,H) (Eqs. 1-8) directly from the paper and evaluation addendum (v2), written from the mathematics; no released implementation was consulted. engine.py holds the science, runner.py the JSON file RPC, PARAMETERS.json the public parameter surface. Internally quaternions are scalar-first Hamilton; Euler XYZ is intrinsic R=Rx(a)Ry(b)Rz(c) (euler_xyz_to_quat / quat_to_euler_xyz are exact inverses, verified). Output signals are named <IMU>_acc_{x,y,z} and <IMU>_gyro_{x,y,z} on the dynamics time grid, IMU order following the placement mapping (AD-WIM-01). Every paper-silent convention is a switchable public parameter with a labelled addendum-backed default (see decisions). Random drivers (accel/gyro Gaussian noise) are injectable via seed or explicit injected_noise arrays and disabled with noise_sampling='none'; the Dynamics motion driver and all scientific parameters (gravity, body, dynamics, placement, hardware, sampling_rate_hz) are caller-supplied. VERIFIED BY RUNNING: 18/18 unit tests pass (Eqs.1-8, Fig.3 static/transition, defaults Table1/2 & H, I/O shapes/order, seed determinism+injection, quaternion-order switch, Euler round-trip); static layout validator -> valid (engine external.wimusim, 7 required files); PARAMETERS.json validator -> valid (19 params); runner end-to-end on the default request and on seed=7 (noise makes them differ, showing seed injection); smoke_candidate.py -> passed. Reproduced ledger numbers: R_ELBOW world (0,0,-0.26), RWR world (0.04,0,-0.46) and orientation (0.7071,0,0.7071,0) at Fig.3 t0; stationary accelerometer (0,0,9.8); Table 1/Table 2 defaults; H default sigma 0.05; Fig.5 10-deg rotation and 3-cm shift both alter the RWR output. REMAINING UNCERTAINTY: (1) the XYZ-Euler sub-convention (intrinsic vs extrinsic) is genuinely addendum-silent; it is now a labelled public parameter placement_euler_convention (default intrinsic X-Y-Z), immaterial to every ledger claim (all default placements single-axis/identity) and moving only a multi-axis P_ro's stationary accel by up to ~4.85 m/s^2. (2) The Fig.3 panel-B 'RWR_Qx stays 0' prose was a ledger transcription artifact; it has been corrected in the frozen v2 ledger to endpoint (0.5,0.5,0.5,0.5) with both Qx and Qz rising, which the code already reproduces. ROUND-2 CHANGES (in response to the executing review, verdict approve): added placement_euler_convention switch (finding F2, non-blocking) with recorded sensitivity; updated CL-fig3-transition self-report for the corrected v2 ledger (finding F1, resolved on the ledger side). Reviewer-measured convention sensitivities on the default request (noise off): quaternion_order xyzw ~19.6 m/s^2; rotation_convention hamilton_passive ~19.6; gravity sign flip ~19.6; placement_orientation_unit deg ~9.8; second_derivative central ~1.08 (gradient_twice ~0); angular_velocity forward_consecutive ~0.047 rad/s; gyro_unit deg_s ~134; accel_unit g ~8.8; placement_euler_convention extrinsic 0 for the (single-axis) default placements, up to ~4.85 for multi-axis P_ro. Optimizer/identification, dataset loading, and HAR evaluation are out of scope per the addendum and are catalogued (not_applicable) rather than implemented."
+}

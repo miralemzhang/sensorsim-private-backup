@@ -1,0 +1,172 @@
+{
+  "engine": "external.wimusim",
+  "version": "1.0.0",
+  "modality": "wearable_imu",
+  "description": "WIMUSim forward simulator: generates 6-axis virtual wearable IMU data (3-axis accelerometer in m/s^2 and 3-axis gyroscope in rad/s) for each IMU as X_hat_IMU = f(B,D,P,H) from Oishi et al. (2025). Body defines a skeletal tree, Dynamics animates it with per-joint quaternions and a BASE translation, Placement positions/orients each IMU, and Hardware adds bias and Gaussian noise. Kinematics use Eqs (1)-(4); accelerometer/gyroscope use Eqs (5)-(8).",
+  "modality_description": "Per-IMU inertial time series: accelerometer (acc_x/y/z, m/s^2) and gyroscope (gyro_x/y/z, rad/s), sampled uniformly at fs and indexed by a shared time axis.",
+  "routing_hints": {
+    "keywords": ["wearable", "IMU", "accelerometer", "gyroscope", "human activity recognition", "physics simulation", "virtual IMU", "WIMUSim"],
+    "signal_types": ["accelerometer", "gyroscope", "inertial"],
+    "patient_context": ["body_morphology", "sensor_placement", "hardware_characteristics"]
+  },
+  "parameters": {
+    "dataset_preset": {
+      "type": "string",
+      "description": "Selects the paper's experiment configuration for defaults (sampling rate, Hardware noise-std initialization, and loss coefficients). 'digit' = in-house digit-drawing (100 Hz, noise std 0.05); 'realdisp' = REALDISP (25 Hz, zero init noise); 'realworld' = REALWORLD (30 Hz, zero init noise).",
+      "default": "digit",
+      "options": ["digit", "realdisp", "realworld"],
+      "priority": "always_set",
+      "semantic_role": "model_selector",
+      "path_root": true
+    },
+    "duration_s": {
+      "type": "float",
+      "description": "Duration in seconds of the built-in synthetic default motion (ignored when an explicit 'dynamics' driver is injected).",
+      "default": 2.0,
+      "range": [0.03, 600.0],
+      "unit": "s",
+      "priority": "always_set",
+      "semantic_role": "duration",
+      "ignored_when": {"dynamics": "__set__"}
+    },
+    "fs": {
+      "type": "float",
+      "description": "Sampling rate in Hz; sets the finite-difference timestep dt = 1/fs used by Eqs (5),(7). If omitted, the dataset_preset default is used (digit 100, realdisp 25, realworld 30).",
+      "default": 100.0,
+      "range": [1.0, 2000.0],
+      "unit": "Hz",
+      "priority": "always_set",
+      "semantic_role": "sample_rate"
+    },
+    "seed": {
+      "type": "int",
+      "description": "Seed for the Gaussian sensor-noise RNG (numpy default_rng). Fixing the seed makes the whole simulation reproducible.",
+      "default": 0,
+      "range": [0, 2147483647],
+      "priority": "always_set",
+      "semantic_role": "seed"
+    },
+    "gravity": {
+      "type": "array[float]",
+      "description": "Gravitational acceleration vector g (m/s^2) subtracted in the world frame in Eq (6). Default world up-axis is +Z with |g| = 9.81 (CL-accel-gravity). A stationary, level, identity-oriented IMU then reads -g.",
+      "default": [0.0, 0.0, -9.81],
+      "unit": "m/s^2",
+      "priority": "advanced",
+      "semantic_role": "physical_constant"
+    },
+    "quaternion_order": {
+      "type": "string",
+      "description": "Component order used to read caller-supplied quaternions. 'scalar_first' = (w,x,y,z), the paper's convention reproducing Fig. 3 (CL-param-quat-scalarfirst); 'scalar_last' = (x,y,z,w).",
+      "default": "scalar_first",
+      "options": ["scalar_first", "scalar_last"],
+      "priority": "advanced",
+      "semantic_role": "convention"
+    },
+    "quaternion_product": {
+      "type": "string",
+      "description": "Quaternion multiplication handedness (CL-conv-quatmul). 'hamilton' (default) reproduces Fig. 3; 'jpl' flips the sign of the vector cross term.",
+      "default": "hamilton",
+      "options": ["hamilton", "jpl"],
+      "priority": "advanced",
+      "semantic_role": "convention"
+    },
+    "rotation_operator": {
+      "type": "string",
+      "description": "Active vs passive rotation convention (CL-conv-quatmul). 'active' uses v'=q v q^{-1} for Eqs (1),(3) and q^{-1} v q for Eqs (6),(8), reproducing Fig. 3; 'passive' swaps them.",
+      "default": "active",
+      "options": ["active", "passive"],
+      "priority": "advanced",
+      "semantic_role": "convention"
+    },
+    "accel_diff_scheme": {
+      "type": "string",
+      "description": "Numerical scheme for the second time-derivative in Eq (5) and (via one differentiation) the finite differences generally (CL-conv-diff). 'gradient' = numpy.gradient twice (central interior, one-sided 2nd-order edges, default); 'diff' = numpy.diff twice with edge padding; 'forward' = forward differences.",
+      "default": "gradient",
+      "options": ["gradient", "diff", "forward"],
+      "priority": "advanced",
+      "semantic_role": "numerical_method"
+    },
+    "angvel_extraction": {
+      "type": "string",
+      "description": "How the 3-vector angular velocity is extracted from the delta quaternion dq=q_t q_{t-1}^{-1} in Eq (7) (CL-conv-angvel). 'small_angle_2x' = 2*vec(dq)/dt (default); 'quat_log' = 2*log(dq)/dt (exact axis-angle); 'vec_no_factor' = vec(dq)/dt (literal, no factor of 2).",
+      "default": "small_angle_2x",
+      "options": ["small_angle_2x", "quat_log", "vec_no_factor"],
+      "priority": "advanced",
+      "semantic_role": "numerical_method"
+    },
+    "euler_order": {
+      "type": "string",
+      "description": "Intrinsic Tait-Bryan Euler order (degrees) for quat2euler in the ROM regularizer Eq (11) and for parsing Table 2 orientations (CL-conv-euler). 'XYZ' applies the X rotation first (default).",
+      "default": "XYZ",
+      "options": ["XYZ", "ZYX"],
+      "priority": "advanced",
+      "semantic_role": "convention"
+    },
+    "noise_independent_streams": {
+      "type": "bool",
+      "description": "Sensor-noise RNG streaming (CL-conv-noise-seed). false (default) draws all noise from a single seeded RNG; true gives the accelerometer and gyroscope separate independent streams.",
+      "default": false,
+      "priority": "advanced",
+      "semantic_role": "convention"
+    },
+    "temporal_diff_order": {
+      "type": "int",
+      "description": "Order n of the temporal difference operator Delta^n in the temporal regularizer L_D-temp, Eq (14) (paper example n=3).",
+      "default": 3,
+      "range": [1, 6],
+      "priority": "advanced",
+      "semantic_role": "regularizer_setting"
+    },
+    "alpha": {
+      "type": "float",
+      "description": "Accelerometer weighting coefficient alpha in the RMSE loss Eq (10) (paper leaves the numeric value unstated; default 1.0).",
+      "default": 1.0,
+      "range": [0.0, 1000000.0],
+      "priority": "advanced",
+      "semantic_role": "loss_weight"
+    },
+    "beta": {
+      "type": "float",
+      "description": "Gyroscope weighting coefficient beta in the RMSE loss Eq (10) (paper leaves the numeric value unstated; default 1.0).",
+      "default": 1.0,
+      "range": [0.0, 1000000.0],
+      "priority": "advanced",
+      "semantic_role": "loss_weight"
+    },
+    "body": {
+      "type": "object",
+      "description": "Injected Body B: {\"joints\": {name: {\"parent\": str|null, \"rel_pos\": [x,y,z], optional \"rom_min\"/\"rom_max\"/\"pos_min\"/\"pos_max\"}}}. If null, the Table 1 five-joint right-arm default is used.",
+      "default": null,
+      "priority": "set_if_mentioned",
+      "semantic_role": "scientific_parameter"
+    },
+    "dynamics": {
+      "type": "object",
+      "description": "Injected Dynamics D (the motion driver): {\"joint_quaternions\": {joint: [[w,x,y,z] per t]}, \"base_translation\": [[x,y,z] per t], optional \"base_orientation\": [[w,x,y,z] per t]}. If null, a deterministic synthetic default motion of length duration_s*fs is generated.",
+      "default": null,
+      "priority": "set_if_mentioned",
+      "semantic_role": "driver"
+    },
+    "placement": {
+      "type": "object",
+      "description": "Injected Placement P: {\"imus\": {name: {\"parent\": joint, \"rel_pos\": [x,y,z], \"rel_ori\": [w,x,y,z]}}}. If null, the Table 2 TRS/RUA/RWR default is used.",
+      "default": null,
+      "priority": "set_if_mentioned",
+      "semantic_role": "scientific_parameter"
+    },
+    "hardware": {
+      "type": "object",
+      "description": "Injected Hardware H: {\"imus\": {name: {\"acc_bias\":[3], \"gyro_bias\":[3], \"acc_noise_std\":[3], \"gyro_noise_std\":[3]}}}. If null, the dataset_preset default is used.",
+      "default": null,
+      "priority": "set_if_mentioned",
+      "semantic_role": "scientific_parameter"
+    },
+    "noise_override": {
+      "type": "object",
+      "description": "Directly injected noise driver: {imu_name: {\"acc\": [[T,3] array], \"gyro\": [[T,3] array]}}. When present for a sensor, that explicit noise realization is used instead of drawing N(0,sigma^2) internally.",
+      "default": null,
+      "priority": "set_if_mentioned",
+      "semantic_role": "driver"
+    }
+  }
+}

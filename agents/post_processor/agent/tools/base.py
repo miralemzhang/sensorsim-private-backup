@@ -68,9 +68,11 @@ class Tool(ABC):
         """Basic parameter validation. Returns list of error strings."""
         errors = []
         required = self.parameters.get("required", [])
+        props = self.parameters.get("properties", {}) if isinstance(self.parameters, dict) else {}
         for r in required:
             if r not in params:
-                errors.append(f"Missing required parameter: {r}")
+                desc = (props.get(r) or {}).get("description") if isinstance(props.get(r), dict) else None
+                errors.append(f"Missing required parameter: {r}" + (f" — {desc}" if desc else ""))
         return errors
 
     def to_schema(self) -> dict[str, Any]:

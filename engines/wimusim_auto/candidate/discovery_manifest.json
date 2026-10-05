@@ -1,0 +1,40 @@
+{
+  "schema_version": 1,
+  "engine_id": "external.wimusim",
+  "source_manifest_digest": "b981873e0e54b3abfb13d3a124f5ba2a4389174f40cf5dd57212b5c425315290",
+  "evidence_graph_digest": "d0e8702445b490396826eaf63c06256ea257301d236b3b1b3c02f409b1a5e4c6",
+  "onboarding_spec_digest": "01d63dac9c57c9e124dbaa7d432a153aea5949dc2efa8c8308c00687abe51990",
+  "decisions": [
+    {
+      "id": "quaternion-convention",
+      "summary": "Scalar-first (w,x,y,z) unit quaternions, Hamilton product, active rotation v'=q v q^{-1}; reproduces Fig. 3 (elbow (0,0,-0.26), RWR (0.04,0,-0.46)).",
+      "parameters": ["quaternion_order", "quaternion_product", "rotation_operator"],
+      "evidence": ["CL-param-quat-scalarfirst", "CL-conv-quatmul", "CL-fig3-exec"]
+    },
+    {
+      "id": "gravity-vector",
+      "summary": "g=(0,0,-9.81) m/s^2, world up=+Z (from Fig. 3 axes); injectable via the gravity parameter.",
+      "parameters": ["gravity"],
+      "evidence": ["CL-accel-gravity", "CL-eq6-accel", "CL-units"]
+    },
+    {
+      "id": "differentiation",
+      "summary": "numpy.gradient twice (central interior, one-sided 2nd-order edges) for Eq (5); delta-quaternion small-angle 2*vec(dq)/dt for Eq (7).",
+      "parameters": ["accel_diff_scheme", "angvel_extraction"],
+      "evidence": ["CL-conv-diff", "CL-conv-angvel"]
+    },
+    {
+      "id": "euler-order",
+      "summary": "Intrinsic Tait-Bryan XYZ in degrees for quat2euler (Eq 11) and Table 2 parsing; (-90,0,0) round-trips.",
+      "parameters": ["euler_order"],
+      "evidence": ["CL-conv-euler", "CL-tab2-Pvalues"]
+    },
+    {
+      "id": "noise-driver",
+      "summary": "Zero-mean white Gaussian N(0,sigma^2) per timestep/channel/sensor from a single seeded numpy default_rng; seed and explicit noise arrays are injectable.",
+      "parameters": ["seed", "noise_independent_streams", "noise_override"],
+      "evidence": ["CL-conv-noise-seed"]
+    }
+  ],
+  "unresolved_uncertainties": []
+}

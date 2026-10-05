@@ -27,6 +27,17 @@ from pathlib import Path
 logger = logging.getLogger(__name__)
 
 
+QUERY_CONSTRAINTS_DIR = "query_constraints"   # memory/<engine>/query_constraints/<fingerprint>.md
+
+
+def query_fingerprint(user_query: str) -> str:
+    """Whitespace- and case-insensitive fingerprint of a scenario query
+    (also keys the ``primed/`` markers)."""
+    import hashlib
+    norm = " ".join((user_query or "").split()).casefold()
+    return hashlib.sha256(norm.encode("utf-8")).hexdigest()[:16]
+
+
 _H1_RE = re.compile(r"^#\s+.*$", re.MULTILINE)
 _H2_RE = re.compile(r"^##\s+(.+?)\s*$", re.MULTILINE)
 
@@ -52,6 +63,25 @@ class GlobalMemory:
     def file(self) -> Path:
         return self.dir / "MEMORY.md"
 
+    # ── Query-scoped constraints (scenario requirements; see tools/memory_tools.py) ──
+
+    @property
+    def query_constraints_dir(self) -> Path:
+        return self.dir / QUERY_CONSTRAINTS_DIR
+
+    def query_constraints_file(self, user_query: str) -> Path:
+        return self.query_constraints_dir / f"{query_fingerprint(user_query)}.md"
+
+    def query_constraints_verified_file(self, user_query: str) -> Path:
+        return self.query_constraints_dir / f"{query_fingerprint(user_query)}.verified.md"
+
+    def read_query_constraints(self, user_query: str) -> str:
+        """Verified query-constraint view when it exists, else the raw file, else ''."""
+        for path in (self.query_constraints_verified_file(user_query), self.query_constraints_file(user_query)):
+            if path.exists():
+                return path.read_text(encoding="utf-8")
+        return ""
+
     # ── Reads ──────────────────────────────────────────────────────
 
     def exists(self) -> bool:
@@ -67,6 +97,24 @@ class GlobalMemory:
         """Parse MEMORY.md into {section_title: section_body} (H2 level)."""
         text = self.read()
         return _parse_sections(text)
+
+    # ── Compiled view (see memory/compiled.py) ─────────────────────
+
+    @property
+    def compiled_file(self) -> Path:
+        return self.dir / "MEMORY.compiled.md"
+
+    @property
+    def compiled_meta_file(self) -> Path:
+        return self.dir / "MEMORY.compiled.meta.json"
+
+    def read_compiled(self) -> str:
+        if not self.compiled_file.exists():
+            return ""
+        return self.compiled_file.read_text(encoding="utf-8")
+
+    def write_compiled(self, text: str) -> None:
+        _atomic_write_text(self.compiled_file, text)
 
     # ── Writes ─────────────────────────────────────────────────────
 
@@ -89,16 +137,25 @@ class GlobalMemory:
         if not content:
             return
 
+        self.append_to(self.file, section, content, citation)
+
+    def append_to(self, file: Path, section: str, content: str, citation: str | None = None) -> None:
+        """Same as :meth:`append` but into ``file`` (a query-constraint file)."""
+        if not section or not section.strip():
+            raise ValueError("section title must be non-empty")
+        content = content.strip()
+        if not content:
+            return
         section = section.strip()
         suffix = f"\n\n<cite:{citation.strip()}>" if citation and citation.strip() else ""
         new_block = content + suffix
 
         with self._lock:
-            self.dir.mkdir(parents=True, exist_ok=True)
-            current = self.read()
+            file.parent.mkdir(parents=True, exist_ok=True)
+            current = file.read_text(encoding="utf-8") if file.exists() else ""
             merged = _merge_section(current, self.engine_name, section, new_block)
-            _atomic_write_text(self.file, merged)
-            logger.debug("Appended to memory %s::%s (%d chars)", self.engine_name, section, len(new_block))
+            _atomic_write_text(file, merged)
+            logger.debug("Appended to %s::%s (%d chars)", file.name, section, len(new_block))
 
 
 # ════════════════════════════════════════════════════════════════════
@@ -108,6 +165,11 @@ class GlobalMemory:
 
 def _default_title(engine_name: str) -> str:
     return f"# {engine_name} domain knowledge"
+
+
+def parse_sections(text: str) -> dict[str, str]:
+    """Public alias of :func:`_parse_sections` (H2 title -> body)."""
+    return _parse_sections(text)
 
 
 def _parse_sections(text: str) -> dict[str, str]:
@@ -164,7 +226,8 @@ def _merge_section(current: str, engine_name: str, section: str, new_block: str)
 
     merged_body = f"{body_existing}\n\n{new_block}" if body_existing.strip() else new_block
     sep_after = "\n\n" if tail and not tail.startswith("\n") else ""
-    return f"{head}\n\n{merged_body}\n{sep_after}{tail.lstrip('\n') if tail else ''}"
+    tail_clean = tail.lstrip("\n") if tail else ""
+    return f"{head}\n\n{merged_body}\n{sep_after}{tail_clean}"
 
 
 def _atomic_write_text(path: Path, text: str) -> None:

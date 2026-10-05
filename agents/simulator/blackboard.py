@@ -28,6 +28,7 @@ _CANDIDATE_STATUS = {
     "sampled",        # Stage 4 complete
     "invalid",        # failed engine.validate_params in Stage 4/5
     "pruned_local",   # dedup in Stage 5 (within pool or vs history)
+    "constraint_rejected",  # Stage 5: violates an executable HARD memory constraint
     "filter_passed",  # LLM filter PASS in Stage 6
     "filter_rejected",
     "finalize_failed",
@@ -76,8 +77,11 @@ class BatchBlackboard:
         default_factory=lambda: datetime.now(timezone.utc).isoformat()
     )
 
-    # Stage 2 output (snapshot of MEMORY.md at batch start + any appended text)
+    # Stage 2 output: the memory text this batch reads from. Compiled
+    # MEMORY.compiled.md when available, else raw MEMORY.md (see
+    # ``memory_source``: "compiled" | "raw" | "none").
     memory_snapshot: str = ""
+    memory_source: str = ""
 
     # Stage 2 coverage map: H2 section titles present in memory after stage 2
     # completes. Lets downstream stages do constraint-coverage checks without
@@ -92,6 +96,11 @@ class BatchBlackboard:
 
     # Rolling stage stats for dashboarding / the final summary.
     stats: dict[str, Any] = field(default_factory=dict)
+
+    # Stage 5 cache: params hashes already on disk (params_history). Loaded
+    # once per batch and reused by Stage 7's post-revise dedup gate. NOT
+    # persisted (transient, potentially large).
+    history_hashes: set[str] | None = field(default=None, repr=False)
 
     # ── Serialization ───────────────────────────────────────────────
 
@@ -113,6 +122,7 @@ class BatchBlackboard:
             "modality": self.modality,
             "created_at": self.created_at,
             "memory_snapshot": self.memory_snapshot,
+            "memory_source": self.memory_source,
             "memory_section_titles": self.memory_section_titles,
             "param_bank": self.param_bank,
             "candidates": [c.to_dict() for c in self.candidates],

@@ -1,0 +1,20 @@
+{
+  "modality": "ecg",
+  "fs": 250.0,
+  "duration_s": 10.0,
+  "seed": 12345,
+  "beat": {"mu": 0.8, "beta": 0.1, "f_b": 0.28},
+  "gamma": {"a": 1.02, "b": 0.075, "sigma": 0.5, "scale": 0.05, "pareto_scale": 6.0},
+  "hr_step": {"enabled": false},
+  "noise": {
+    "enabled": true,
+    "alpha": 0.1275,
+    "c": 0.075,
+    "sigma2": 0.05,
+    "amplitude_rel": 0.1,
+    "mains": {"enabled": false}
+  },
+  "artifact": {"enabled": false},
+  "af_intervals": {"enabled": false},
+  "return_arrays": {"clean": true, "noise": true}
+}

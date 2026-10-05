@@ -1,0 +1,9 @@
+# Large regenerable IMU outputs (npz), ~570 MB — reproducible via gen_from_params.py
+generated/
+
+# Pre-LLM (built-in sampler) figures — superseded by figures_llm/
+figures/
+
+# Python caches
+__pycache__/
+*.pyc

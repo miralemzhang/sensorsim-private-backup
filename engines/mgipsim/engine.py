@@ -205,6 +205,9 @@ def _apply_demographic_overrides(scenario_instance, params: dict[str, Any]) -> N
 class MGIPSimEngine(BaseEngine):
     """MGIPSim glucose-insulin metabolism simulation engine."""
 
+    # Pure-Python ODE loop: threads are GIL-serial, processes scale.
+    execute_in_process_pool = True
+
     @property
     def name(self) -> str:
         return "mgipsim"

@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import functools
 import json
+import os
 import sys
 from copy import deepcopy
 from pathlib import Path
@@ -27,6 +28,66 @@ from engines.registry import EngineRegistry
 
 ENGINE_DIR = Path(__file__).resolve().parent
 MANIFEST_PATH = ENGINE_DIR / "clips" / "manifest.json"
+
+
+# ---------------------------------------------------------------------------
+# 22-link (SMPL-topology) schema patch — applied to the in-memory PARAMETERS.json
+# only when PPDA_SKELETON=22lk. This keeps the on-disk PARAMETERS.json as the
+# single 19-link source of truth (no duplicate JSON to drift) while letting the
+# 22-link pipeline (UniMTS_22lk / ppda.*_22lk) present the LLM a 22-link body
+# schema. Mirrors dataset_configs/realdisp/consts_22lk.B_DEFAULT (20 override
+# keys; zero-length BASE__SPINE1 excluded; two new foot bones added).
+# ---------------------------------------------------------------------------
+_BODY_SCALE_DESC_22LK = (
+    "Uniform scale factor applied to the unified 22-link SMPL-topology default "
+    "skeleton. 1.0 is ~1.7 m adult. Mutually exclusive with custom_B_overrides — "
+    "if non-empty custom_B_overrides is provided, the sampler nullifies "
+    "body_scale and the engine uses the override skeleton verbatim."
+)
+_CUSTOM_B_DESC_22LK = (
+    "Manual non-uniform skeleton override. Maps 'PARENT__CHILD' (double-"
+    "underscore) string keys to [x,y,z] meter arrays for individual 22-link "
+    "SMPL body segments. Mutually exclusive with body_scale: when this dict is "
+    "non-empty, the sampler nullifies body_scale and the engine uses these "
+    "segment vectors directly (without any further scaling). Empty dict "
+    "(default) means fall back to the body_scale path."
+)
+_CUSTOM_B_AGENT_HINT_22LK = (
+    "Use this ONLY when the user query invokes anthropometric diversity that "
+    "uniform body_scale cannot express (e.g. 'children and tall adults in one "
+    "cohort', 'long-limbed athletes vs petite frames', 'broad-shouldered'). "
+    "Unified 22-link SMPL-topology skeleton (realdisp/realworld/mmfit share it). "
+    "The 20 valid keys + B_DEFAULT [x,y,z] (meters) are: "
+    "SPINE1__SPINE2 [0.0,0.0,0.17]; SPINE2__SPINE3 [0.0,0.0,0.17]; "
+    "SPINE3__NECK [0.0,0.0,0.31]; NECK__HEAD [0.0,0.0,0.25]; "
+    "SPINE3__R_COLLAR [0.0,0.0,0.29]; R_COLLAR__R_SHOULDER [0.20,-0.01,0.0]; "
+    "R_SHOULDER__R_ELBOW [0.30,0.0,0.0]; R_ELBOW__R_WRIST [0.25,0.0,0.0]; "
+    "SPINE3__L_COLLAR [0.0,0.0,0.29]; L_COLLAR__L_SHOULDER [-0.20,-0.01,0.0]; "
+    "L_SHOULDER__L_ELBOW [-0.30,0.0,0.0]; L_ELBOW__L_WRIST [-0.25,0.0,0.0]; "
+    "BASE__R_HIP [0.13,0.0,0.0]; R_HIP__R_KNEE [0.0,0.0,-0.44]; "
+    "R_KNEE__R_ANKLE [0.0,0.0,-0.36]; R_ANKLE__R_FOOT [0.0,0.12,-0.04]; "
+    "BASE__L_HIP [-0.13,0.0,0.0]; L_HIP__L_KNEE [0.0,0.0,-0.44]; "
+    "L_KNEE__L_ANKLE [0.0,0.0,-0.36]; L_ANKLE__L_FOOT [0.0,0.12,-0.04]. "
+    "The zero-length BASE__SPINE1 is NOT overridable. Each non-zero component "
+    "must stay within [0.6x, 1.5x] of its default (matching body_scale's allowed "
+    "[0.6, 1.5] range). Components that are 0.0 in B_DEFAULT MUST stay exactly "
+    "0.0 (the two foot bones keep non-zero y and z but x=0.0). Keep L/R "
+    "symmetric: every right-side key needs its mirrored left-side key "
+    "(R_ANKLE__R_FOOT ↔ L_ANKLE__L_FOOT included)."
+)
+
+
+def _patch_schema_22lk(schema: dict) -> dict:
+    """In-place swap the two body-morphology fields to the 22-link schema."""
+    params = schema.get("parameters", {})
+    bs = params.get("body_scale")
+    if isinstance(bs, dict):
+        bs["description"] = _BODY_SCALE_DESC_22LK
+    cb = params.get("custom_B_overrides")
+    if isinstance(cb, dict):
+        cb["description"] = _CUSTOM_B_DESC_22LK
+        cb["agent_hint"] = _CUSTOM_B_AGENT_HINT_22LK
+    return schema
 
 
 def _ensure_wimusim_imports():
@@ -94,6 +155,18 @@ class WIMUSimEngine(BaseEngine):
     @property
     def description(self) -> str:
         return "WIMUSim -- IMU simulation from REALDISP motion clip library (B/D/P/H/E)"
+
+    def get_parameters_schema(self) -> dict:
+        """Load PARAMETERS.json; apply the 22-link body schema when requested.
+
+        The on-disk PARAMETERS.json stays the 19-link source of truth. Under
+        ``PPDA_SKELETON=22lk`` we patch the in-memory copy so the LLM sampler
+        (bank_synth / filter / finalize) sees the 22-link body-override schema.
+        """
+        schema = super().get_parameters_schema()
+        if os.environ.get("PPDA_SKELETON") == "22lk":
+            _patch_schema_22lk(schema)
+        return schema
 
     # ------------------------------------------------------------------
     # Parameter -> (B, D, P, H, E) builders

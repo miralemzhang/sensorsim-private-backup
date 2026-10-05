@@ -20,12 +20,14 @@ The agent reads ``read_memory`` for realism constraints but never
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 
 from agents.post_processor.agent.tools.registry import ToolRegistry
 
 from agents.simulator.deps import AgentDeps
 from agents.simulator.sub_agents.base import CommitTool, SubAgentBase
+from agents.simulator.sub_agents.critic import memory_system_block
 from agents.simulator.tools.engine_tools import format_engine_schema
 from agents.simulator.tools.memory_tools import ReadMemoryTool
 
@@ -148,15 +150,15 @@ BANK_TARGETS: dict[str, list[tuple[str, str]]] = {
             "Patient_*.json files. Use 'T1DM.IVP' (~2/15) ONLY if the user "
             "query mentions IV glucose tolerance tests or short parametric "
             "simulations. CRITICAL coupling: T1DM.IVP supports only the "
-            "OpenLoop and SAPT controllers (HCL0/StochasticOpenLoop fail).",
+            "OpenLoop and SAPT controllers (StochasticOpenLoop fails).",
         ),
         (
             "controller_name",
-            "Insulin delivery controller. Each bank entry is one of "
-            "'OpenLoop', 'SAPT', 'HCL0', 'StochasticOpenLoop'. Suggested "
-            "pool distribution: ~7/15 'OpenLoop' (universal-safe MDI), "
-            "~3/15 'SAPT' (sensor-augmented, both models), ~3/15 'HCL0' "
-            "(hybrid closed-loop, ExtHovorka only), ~2/15 "
+            "Insulin delivery controller. Each bank entry MUST be one of the "
+            "schema's `controller_name` options EXACTLY as listed there (no "
+            "other controller exists in this build). Suggested pool "
+            "distribution: ~8/15 'OpenLoop' (universal-safe MDI), ~4/15 'SAPT' "
+            "(sensor-augmented, both models), ~3/15 "
             "'StochasticOpenLoop' (noisy adherence, ExtHovorka only). "
             "Skew toward OpenLoop/SAPT to reduce risk of an "
             "(IVP × HCL0) sample-time mismatch.",
@@ -286,18 +288,25 @@ BANK_TARGETS: dict[str, list[tuple[str, str]]] = {
             "entry). "
             "ENTRY SHAPE: each bank entry is a dict mapping the EXACT "
             "'PARENT__CHILD' string keys (double underscore) to [x, y, z] "
-            "meter arrays. The 11 valid keys with their B_DEFAULT [x,y,z]: "
-            "  BASE__PELVIS [0.0, 0.0, 0.0]; "
-            "  PELVIS__R_CLAVICLE [0.0, 0.0, 0.46]; "
-            "  R_CLAVICLE__R_SHOULDER [0.22, -0.09, 0.0]; "
-            "  R_SHOULDER__R_ELBOW [0.27, 0.0, 0.0]; "
-            "  PELVIS__L_CLAVICLE [0.0, 0.0, 0.46]; "
-            "  L_CLAVICLE__L_SHOULDER [-0.22, -0.09, 0.0]; "
-            "  L_SHOULDER__L_ELBOW [-0.27, 0.0, 0.0]; "
-            "  BASE__R_HIP [0.14, 0.0, 0.0]; "
-            "  R_HIP__R_KNEE [0.0, 0.0, -0.4]; "
-            "  BASE__L_HIP [-0.14, 0.0, 0.0]; "
-            "  L_HIP__L_KNEE [0.0, 0.0, -0.4]. "
+            "meter arrays. The 17 valid keys with their B_DEFAULT [x,y,z] "
+            "(unified 19-link skeleton — realdisp/realworld/mmfit all share it): "
+            "  PELVIS__BELLY [0.0, 0.0, 0.34]; "
+            "  BELLY__NECK [0.0, 0.0, 0.31]; "
+            "  NECK__HEAD [0.0, 0.0, 0.25]; "
+            "  BELLY__R_CLAVICLE [0.0, 0.0, 0.29]; "
+            "  R_CLAVICLE__R_SHOULDER [0.20, -0.01, 0.0]; "
+            "  R_SHOULDER__R_ELBOW [0.30, 0.0, 0.0]; "
+            "  R_ELBOW__R_WRIST [0.25, 0.0, 0.0]; "
+            "  BELLY__L_CLAVICLE [0.0, 0.0, 0.29]; "
+            "  L_CLAVICLE__L_SHOULDER [-0.20, -0.01, 0.0]; "
+            "  L_SHOULDER__L_ELBOW [-0.30, 0.0, 0.0]; "
+            "  L_ELBOW__L_WRIST [-0.25, 0.0, 0.0]; "
+            "  BASE__R_HIP [0.13, 0.0, 0.0]; "
+            "  R_HIP__R_KNEE [0.0, 0.0, -0.44]; "
+            "  R_KNEE__R_ANKLE [0.0, 0.0, -0.36]; "
+            "  BASE__L_HIP [-0.13, 0.0, 0.0]; "
+            "  L_HIP__L_KNEE [0.0, 0.0, -0.44]; "
+            "  L_KNEE__L_ANKLE [0.0, 0.0, -0.36]. "
             "RANGE CONSTRAINT (HARD): each non-zero component must stay "
             "within [0.6x, 1.5x] of its default (matching body_scale's "
             "allowed [0.6, 1.5] range). Components that are zero in "
@@ -306,17 +315,21 @@ BANK_TARGETS: dict[str, list[tuple[str, str]]] = {
             "perturbing them produces non-physiological skeletons. "
             "L/R SYMMETRY (HARD): for every right-side key in an entry there "
             "must be a matching left-side key with mirrored values: "
+            "  BELLY__R_CLAVICLE ↔ BELLY__L_CLAVICLE (z equal); "
             "  R_CLAVICLE__R_SHOULDER ↔ L_CLAVICLE__L_SHOULDER (x flips sign, y/z equal); "
             "  R_SHOULDER__R_ELBOW ↔ L_SHOULDER__L_ELBOW (x flips sign); "
+            "  R_ELBOW__R_WRIST ↔ L_ELBOW__L_WRIST (x flips sign); "
             "  BASE__R_HIP ↔ BASE__L_HIP (x flips sign); "
-            "  R_HIP__R_KNEE ↔ L_HIP__L_KNEE (z equal — both legs same length). "
-            "  PELVIS__R_CLAVICLE ↔ PELVIS__L_CLAVICLE (z equal). "
-            "  An entry with only one side is INVALID and will be rejected. "
+            "  R_HIP__R_KNEE ↔ L_HIP__L_KNEE (z equal — both legs same length); "
+            "  R_KNEE__R_ANKLE ↔ L_KNEE__L_ANKLE (z equal). "
+            "  Midline keys (PELVIS__BELLY, BELLY__NECK, NECK__HEAD) have no "
+            "  mirror — they scale their z component alone. "
+            "  An entry with only one side of a mirrored pair is INVALID and will be rejected. "
             "PHENOTYPE-CLUSTERED POOL (suggested 15 entries when bank fires): "
             "  • ~3 'child / petite' — every segment scaled 0.65-0.8x of default, "
             "    keeping zero components zero (e.g. R_SHOULDER__R_ELBOW = "
-            "    [0.20, 0.0, 0.0], L_SHOULDER__L_ELBOW = [-0.20, 0.0, 0.0], "
-            "    R_HIP__R_KNEE = [0.0, 0.0, -0.30], etc.); "
+            "    [0.21, 0.0, 0.0], L_SHOULDER__L_ELBOW = [-0.21, 0.0, 0.0], "
+            "    R_HIP__R_KNEE = [0.0, 0.0, -0.31], etc.); "
             "  • ~3 'tall slim' — limbs 1.25-1.4x, torso 1.15-1.25x, hip-width "
             "    near baseline (1.0-1.05x); "
             "  • ~3 'broad-shouldered athlete' — clavicle/shoulder x 1.20-1.35x, "
@@ -327,9 +340,10 @@ BANK_TARGETS: dict[str, list[tuple[str, str]]] = {
             "    hip-width 1.05-1.15x. "
             "HARD NON-UNIFORM CONSTRAINT (≥60% of pool): an entry is "
             "considered 'uniform' when its three segment groups — "
-            "UPPER-BODY (PELVIS__*_CLAVICLE z, *_CLAVICLE__*_SHOULDER x, "
-            "*_SHOULDER__*_ELBOW x), TORSO/HIP-WIDTH (BASE__*_HIP x), and "
-            "LOWER-BODY (*_HIP__*_KNEE z) — all use ratios within ±0.05 of "
+            "UPPER-BODY (BELLY__*_CLAVICLE z, *_CLAVICLE__*_SHOULDER x, "
+            "*_SHOULDER__*_ELBOW x, *_ELBOW__*_WRIST x), TRUNK (PELVIS__BELLY z, "
+            "BELLY__NECK z), HIP-WIDTH (BASE__*_HIP x), and "
+            "LOWER-BODY (*_HIP__*_KNEE z, *_KNEE__*_ANKLE z) — all use ratios within ±0.05 of "
             "each other vs B_DEFAULT (e.g. all three groups at 1.25× ±0.05 "
             "is uniform; arms 1.25× + legs 1.0× is non-uniform). At LEAST "
             "60% of the pool entries (≥9 of 15) MUST be non-uniform — i.e. "
@@ -357,6 +371,132 @@ BANK_TARGETS: dict[str, list[tuple[str, str]]] = {
 }
 
 
+# ---------------------------------------------------------------------------
+# 22-link (SMPL-topology) custom_B_overrides schema — gated by PPDA_SKELETON=22lk.
+#
+# The default BANK_TARGETS above encodes the unified 19-link skeleton. When the
+# 22-link pipeline (UniMTS_22lk / ppda.*_22lk) drives bank_synth, we swap ONLY
+# the ``custom_B_overrides`` field hint to the 22-link 20-key schema (mirrors
+# consts_22lk.B_DEFAULT; the zero-length BASE__SPINE1 is NOT overridable, and the
+# two new foot bones are added). Nothing else in the sampling machinery is
+# skeleton-specific — validate_params / adapter / samplers forward keys verbatim.
+# 19-link runs (no env var) keep the original text untouched.
+# ---------------------------------------------------------------------------
+_CUSTOM_B_22LK = (
+    "Manual non-uniform skeleton override. **Most queries should "
+    "leave this bank EMPTY** — when empty, every candidate falls back "
+    "to the `body_scale` (uniform isotropic) path which already covers "
+    "child→tall adult via a single scalar. ONLY populate this bank "
+    "when the user query EXPLICITLY invokes anthropometric diversity "
+    "that uniform scaling cannot express, e.g. 'diverse body types', "
+    "'children and tall adults in one cohort', 'long-limbed athletes "
+    "vs petite frames', 'broad-shouldered', 'pediatric vs adult'. "
+    "When you do populate it, every entry MUST be non-empty (an empty "
+    "dict in the pool is wasted — empty pool == empty bank entry "
+    "behavior). `body_scale` is mutually exclusive with this field "
+    "via `conflicts_with` — when a candidate gets a non-empty "
+    "override here, the sampler force-nullifies body_scale "
+    "automatically (you do NOT need to set body_scale=null in the "
+    "entry). "
+    "ENTRY SHAPE: each bank entry is a dict mapping the EXACT "
+    "'PARENT__CHILD' string keys (double underscore) to [x, y, z] "
+    "meter arrays. The 20 valid keys with their B_DEFAULT [x,y,z] "
+    "(unified 22-link SMPL-topology skeleton — realdisp/realworld/mmfit "
+    "all share it; the zero-length BASE__SPINE1 is NOT overridable): "
+    "  SPINE1__SPINE2 [0.0, 0.0, 0.17]; "
+    "  SPINE2__SPINE3 [0.0, 0.0, 0.17]; "
+    "  SPINE3__NECK [0.0, 0.0, 0.31]; "
+    "  NECK__HEAD [0.0, 0.0, 0.25]; "
+    "  SPINE3__R_COLLAR [0.0, 0.0, 0.29]; "
+    "  R_COLLAR__R_SHOULDER [0.20, -0.01, 0.0]; "
+    "  R_SHOULDER__R_ELBOW [0.30, 0.0, 0.0]; "
+    "  R_ELBOW__R_WRIST [0.25, 0.0, 0.0]; "
+    "  SPINE3__L_COLLAR [0.0, 0.0, 0.29]; "
+    "  L_COLLAR__L_SHOULDER [-0.20, -0.01, 0.0]; "
+    "  L_SHOULDER__L_ELBOW [-0.30, 0.0, 0.0]; "
+    "  L_ELBOW__L_WRIST [-0.25, 0.0, 0.0]; "
+    "  BASE__R_HIP [0.13, 0.0, 0.0]; "
+    "  R_HIP__R_KNEE [0.0, 0.0, -0.44]; "
+    "  R_KNEE__R_ANKLE [0.0, 0.0, -0.36]; "
+    "  R_ANKLE__R_FOOT [0.0, 0.12, -0.04]; "
+    "  BASE__L_HIP [-0.13, 0.0, 0.0]; "
+    "  L_HIP__L_KNEE [0.0, 0.0, -0.44]; "
+    "  L_KNEE__L_ANKLE [0.0, 0.0, -0.36]; "
+    "  L_ANKLE__L_FOOT [0.0, 0.12, -0.04]. "
+    "RANGE CONSTRAINT (HARD): each non-zero component must stay "
+    "within [0.6x, 1.5x] of its default (matching body_scale's "
+    "allowed [0.6, 1.5] range). Components that are zero in "
+    "B_DEFAULT (most x/y axes for vertical-dominant segments) MUST "
+    "remain exactly 0.0 — they encode anatomical orthogonality and "
+    "perturbing them produces non-physiological skeletons. NOTE the "
+    "two foot bones (R_ANKLE__R_FOOT, L_ANKLE__L_FOOT) have BOTH a "
+    "non-zero y (0.12, forward) and z (-0.04, down) — scale each "
+    "within [0.6x, 1.5x] and keep x at exactly 0.0. "
+    "L/R SYMMETRY (HARD): for every right-side key in an entry there "
+    "must be a matching left-side key with mirrored values: "
+    "  SPINE3__R_COLLAR ↔ SPINE3__L_COLLAR (z equal); "
+    "  R_COLLAR__R_SHOULDER ↔ L_COLLAR__L_SHOULDER (x flips sign, y/z equal); "
+    "  R_SHOULDER__R_ELBOW ↔ L_SHOULDER__L_ELBOW (x flips sign); "
+    "  R_ELBOW__R_WRIST ↔ L_ELBOW__L_WRIST (x flips sign); "
+    "  BASE__R_HIP ↔ BASE__L_HIP (x flips sign); "
+    "  R_HIP__R_KNEE ↔ L_HIP__L_KNEE (z equal — both legs same length); "
+    "  R_KNEE__R_ANKLE ↔ L_KNEE__L_ANKLE (z equal); "
+    "  R_ANKLE__R_FOOT ↔ L_ANKLE__L_FOOT (y/z equal — feet identical, no x). "
+    "  Midline keys (SPINE1__SPINE2, SPINE2__SPINE3, SPINE3__NECK, "
+    "  NECK__HEAD) have no mirror — they scale their z component alone. "
+    "  An entry with only one side of a mirrored pair is INVALID and will be rejected. "
+    "PHENOTYPE-CLUSTERED POOL (suggested 15 entries when bank fires): "
+    "  • ~3 'child / petite' — every segment scaled 0.65-0.8x of default, "
+    "    keeping zero components zero (e.g. R_SHOULDER__R_ELBOW = "
+    "    [0.21, 0.0, 0.0], L_SHOULDER__L_ELBOW = [-0.21, 0.0, 0.0], "
+    "    R_HIP__R_KNEE = [0.0, 0.0, -0.31], etc.); "
+    "  • ~3 'tall slim' — limbs 1.25-1.4x, torso 1.15-1.25x, hip-width "
+    "    near baseline (1.0-1.05x); "
+    "  • ~3 'broad-shouldered athlete' — collar/shoulder x 1.20-1.35x, "
+    "    limbs 1.05-1.15x, torso z 1.0-1.1x; "
+    "  • ~3 'long-limbed' — arms (R_SHOULDER__R_ELBOW etc.) 1.30-1.45x "
+    "    AND legs (R_HIP__R_KNEE) 1.25-1.40x, but torso/collar 1.0x; "
+    "  • ~3 'stocky / short' — torso 0.9-1.0x, limbs 0.70-0.85x, "
+    "    hip-width 1.05-1.15x. "
+    "HARD NON-UNIFORM CONSTRAINT (≥60% of pool): an entry is "
+    "considered 'uniform' when its four segment groups — "
+    "UPPER-BODY (SPINE3__*_COLLAR z, *_COLLAR__*_SHOULDER x, "
+    "*_SHOULDER__*_ELBOW x, *_ELBOW__*_WRIST x), TRUNK (SPINE1__SPINE2 z, "
+    "SPINE2__SPINE3 z, SPINE3__NECK z), HIP-WIDTH (BASE__*_HIP x), and "
+    "LOWER-BODY (*_HIP__*_KNEE z, *_KNEE__*_ANKLE z) — all use ratios within ±0.05 of "
+    "each other vs B_DEFAULT (e.g. all four groups at 1.25× ±0.05 "
+    "is uniform; arms 1.25× + legs 1.0× is non-uniform). The foot "
+    "bones (R/L_ANKLE__*_FOOT) follow their LOWER-BODY leg group and "
+    "are exempt from the uniform test. At LEAST "
+    "60% of the pool entries (≥9 of 15) MUST be non-uniform — i.e. "
+    "at least one group's ratio differs from another group's ratio "
+    "by ≥0.10. Uniform-scaled entries are wasteful here: they "
+    "duplicate what `body_scale` alone already covers. The five "
+    "phenotypes above already enforce this: 'broad-shouldered' "
+    "diverges torso/shoulder from limbs; 'long-limbed' diverges "
+    "limbs from torso; 'stocky' diverges torso from limbs. The "
+    "'child' and 'tall slim' phenotypes are the uniform-leaning "
+    "tier — keep them to ≤6 entries combined. "
+    "HARD REJECTIONS: do NOT emit entries that (a) include only one "
+    "side of a mirrored pair, (b) push any component outside [0.6x, "
+    "1.5x] of its default, (c) make a zero-default component nonzero, "
+    "(d) leave the entry empty {} (use empty pool instead), (e) make "
+    "the pool more than 40% uniform (every group at the same ratio). "
+    "QUERY ROUTING: 'standard adult / typical / lab-grade / single "
+    "subject' → leave pool EMPTY. 'diverse cohort / different body "
+    "types / inter-subject variability' → use the full 15-entry "
+    "phenotype pool above. 'children only' / 'tall athletes only' → "
+    "skew the pool to 12-15 entries from that single phenotype "
+    "cluster (vary ±5% around the cluster centroid)."
+)
+
+if os.environ.get("PPDA_SKELETON") == "22lk":
+    BANK_TARGETS["wimusim"] = [
+        (name, _CUSTOM_B_22LK if name == "custom_B_overrides" else desc)
+        for (name, desc) in BANK_TARGETS["wimusim"]
+    ]
+
+
 _SYSTEM_PROMPT = """\
 You are the **bank_synth** sub-agent for a physiological / sensor simulation system.
 
@@ -369,9 +509,14 @@ Workflow
 1. Treat the ENGINE SCHEMA block in the user prompt as authoritative.
    Study the item_schema / per_type_fields carefully — every value you
    emit must satisfy those constraints.
-2. Call `read_memory` ONCE to see the domain knowledge collected by the
-   primer (severity mappings, safe combinations, etc.).
-3. Produce a pool of ``bank_pool_size`` entries per target parameter.
+2. The DOMAIN MEMORY block (knowledge collected by the primer: severity
+   mappings, safe combinations, constraints) is in this system prompt.
+   Only when it is absent and a `read_memory` tool is offered, call it
+   ONCE.
+3. Produce a pool of ``bank_pool_size`` entries per target parameter —
+   ONLY for the targets the user prompt assigns to you (other targets'
+   pools are produced by parallel calls; keys outside your assignment
+   are discarded).
 4. Call `commit_param_bank` with the pool.
 
 Rules
@@ -405,6 +550,19 @@ Rules
 - If a target param has no sensible bank entries for this engine
   (e.g. mgipsim multi-day schedules when user asked for 1 day), return
   an empty array for that key.
+- CONSTRAINTS: the user prompt may list executable constraints for this
+  batch (sourced physiology and the scenario's own requirements). Python
+  enforces the HARD ones on every candidate AFTER sampling and discards
+  violators, so a pool that ignores them wastes the batch. (a) Every
+  entry of a pool must satisfy each HARD constraint that involves only
+  that parameter. (b) Python draws each parameter's pool INDEPENDENTLY,
+  so a constraint tying two or more target parameters cannot be met by
+  separate pools: emit ONE JOINT POOL instead, under the key
+  "<p1>+<p2>" (exact parameter names joined by "+"), each entry a dict
+  {"<p1>": value, "<p2>": value} that satisfies the constraint, and do
+  NOT also emit separate pools for those parameters. (c) SOFT
+  constraints are norms: keep most entries inside them, a few outside
+  for diversity.
 - Finish by calling `commit_param_bank`. Without that call the pipeline
   stalls.
 """
@@ -421,7 +579,9 @@ _COMMIT_SCHEMA = {
                 "an object (dict). For script-style array[string] params "
                 "each entry is a list of strings. For the neuromotion "
                 "special key 'poses_and_durations' each entry is "
-                "{poses: [...], durations: [...]}."
+                "{poses: [...], durations: [...]}. A JOINT pool for "
+                "parameters tied by a constraint uses the key "
+                "'<p1>+<p2>' and entries {'<p1>': value, '<p2>': value}."
             ),
         },
         "notes": {
@@ -443,11 +603,21 @@ class BankSynthAgent(SubAgentBase):
         engine_name: str,
         user_query: str,
         bank_pool_size: int,
+        constraints_text: str = "",
+        memory_text: str | None = None,
+        targets_subset: list[str] | None = None,
     ) -> None:
         super().__init__(deps)
         self._engine_name = engine_name
         self._user_query = user_query
         self._bank_pool_size = bank_pool_size
+        self._constraints_text = constraints_text
+        # Memory injected as a cached system block (no read_memory round
+        # trip). None = legacy behaviour: offer the read_memory tool.
+        self._memory_text = memory_text
+        # Targets this call must produce (parallel per-group generation);
+        # None = all targets of the engine.
+        self._targets_subset = list(targets_subset) if targets_subset else None
 
     @property
     def targets(self) -> list[tuple[str, str]]:
@@ -455,25 +625,46 @@ class BankSynthAgent(SubAgentBase):
 
     # ── Prompts ────────────────────────────────────────────────────
 
-    def build_system_prompt(self) -> str:
-        return _SYSTEM_PROMPT
-
-    def build_user_prompt(self) -> str:
+    def _context_block(self) -> str:
+        """Engine schema + every target's description + the batch's
+        constraints: identical for every call of a batch (and across the
+        batches of a job), so it lives in a cached system block."""
         target_lines: list[str] = []
         for name, desc in self.targets:
             target_lines.append(f"- **{name}** — {desc}")
         targets_block = "\n".join(target_lines) if target_lines else (
             "(no complex params for this engine — commit an empty param_bank)"
         )
-        schema_block = format_engine_schema(self._engine_name)
+        return (
+            f"ENGINE SCHEMA (authoritative — every emitted value must satisfy these constraints):\n"
+            f"{format_engine_schema(self._engine_name)}\n\n"
+            f"Target parameters for this engine (all of them, for context; the user prompt says "
+            f"which ones THIS call produces):\n{targets_block}\n\n"
+            + (f"CONSTRAINTS ON THIS BATCH (HARD = Python discards violating candidates after "
+               f"sampling; SOFT = advisory norm). A constraint tying two or more target "
+               f"parameters needs a JOINT pool ('<p1>+<p2>'):\n{self._constraints_text}\n"
+               if self._constraints_text.strip() else "")
+        )
+
+    def build_system_prompt(self) -> list[str]:
+        blocks = [_SYSTEM_PROMPT, self._context_block()]
+        if self._memory_text is not None:
+            blocks.append(memory_system_block(self._memory_text))
+        return blocks
+
+    def build_user_prompt(self) -> str:
+        names = self._targets_subset or [n for n, _ in self.targets]
+        assignment = (
+            f"Produce pools ONLY for these targets: {', '.join(names)}\n"
+            if names else "No targets: commit an empty param_bank.\n"
+        )
         return (
             f"Engine: {self._engine_name}\n"
             f"User scenario query: {self._user_query!r}\n"
-            f"Bank pool size per target: {self._bank_pool_size}\n\n"
-            f"ENGINE SCHEMA (authoritative — every emitted value must satisfy these constraints):\n"
-            f"{schema_block}\n\n"
-            f"Target parameters for this engine:\n{targets_block}\n\n"
-            f"Next: call `read_memory`, then `commit_param_bank`."
+            f"Bank pool size per target: {self._bank_pool_size}\n"
+            f"{assignment}"
+            + ("Next: call `read_memory`, then `commit_param_bank`." if self._memory_text is None
+               else "Call `commit_param_bank` now.")
         )
 
     # ── Tools ──────────────────────────────────────────────────────
@@ -481,7 +672,8 @@ class BankSynthAgent(SubAgentBase):
     def build_tools(self):
         workspace = Path(self._deps.workspace)
         registry = ToolRegistry()
-        registry.register(ReadMemoryTool(workspace=workspace, engine_name=self._engine_name))
+        if self._memory_text is None:
+            registry.register(ReadMemoryTool(workspace=workspace, engine_name=self._engine_name))
 
         commit = CommitTool(
             name="commit_param_bank",

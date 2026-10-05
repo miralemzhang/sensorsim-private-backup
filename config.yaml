@@ -16,7 +16,7 @@ agents:
     # Model selection — set `provider: auto` to auto-detect from prefix.
     # Credentials loaded from .env → environment variables.
     #
-    # Anthropic direct:  anthropic/claude-sonnet-4-6
+    # Anthropic direct:  anthropic/claude-sonnet-5
     # AWS Bedrock:       bedrock/us.anthropic.claude-sonnet-4-5-20250929-v1:0
     # GCP Vertex AI:     vertex_ai/claude-sonnet-4-5-20250929
     # OpenAI:            openai/gpt-4o
@@ -24,6 +24,11 @@ agents:
     provider: auto
     max_tokens: 4096
     context_window_tokens: 65536
+    # Anthropic direct API: 1-hour TTL on the cached system prompt + tools.
+    # The simulator injects engine schema + memory into system blocks that
+    # are identical for every candidate of a batch (and across batches of
+    # a job), so the long TTL keeps the prefix warm between batches.
+    prompt_cache_long_ttl: true
 
   # ── Simulator agent overrides ─────────────────────────────────────
   simulator:
@@ -52,13 +57,44 @@ agents:
     batch:
       n_candidates: 10                 # N candidates per invocation (overridden by demo script)
       bank_pool_size: 15               # per-param pool from bank_synth
+      bank_synth_parallel: true        # one LLM call per group of bank targets, in parallel (memory injected, no read_memory turn)
+      bank_synth_concurrency: 8
       filter_chunk_size: 10            # candidates per FilterAgent prompt
-      filter_concurrency: 8            # parallel FilterAgent chunks (added for large-N batches)
+      filter_concurrency: 16           # parallel FilterAgent chunks (cached prefix: no 429 seen at 32)
       max_revisions: 2                 # critic ⇄ reviser cap
-      finalize_concurrency: 8          # parallel critic/reviser/narrator chains
+      finalize_concurrency: 32         # parallel critic ⇄ reviser chains (32 vs 96 measured 2026-09-17: finalize 15.5 s -> 10.6 s on mgipsim, 25.3 s -> 14.0 s on utu; 32 keeps per-call latency low and stays well clear of rate limits)
       execute_concurrency: 16           # parallel engine.simulate calls (mgipsim is fast)
+      execute_process_pool: true       # mgipsim (pure Python): persistent spawned pool; threads are GIL-serial
       resample_on_collision: false
       on_execute_failure: continue     # continue (default) | abort
+
+      # Stage 7b — optional batched narration (free-text description).
+      # Off by default; `generate --narrator` turns it on for a run.
+      narrator_enabled: false
+      narrator_chunk_size: 10          # candidates per narrator LLM call
+
+      # Memory injection (filter / critic / reviser read NO memory tools;
+      # the pipeline selects sections in Python and injects them as a
+      # cached system block). Budget in chars (~4 chars per token).
+      memory_max_chars: 200000      # ~50k tokens; served from prompt cache after the 1st call
+      # `prime` consolidates MEMORY.md -> MEMORY.compiled.md once per job
+      # (LLM, per-group cached; MEMORY.md itself is never modified).
+      memory_consolidation: true
+      # verify each primer bullet against its cited source before consolidation
+      memory_verification: true
+      enforce_constraints: true       # Python evaluates executable HARD memory constraints (Stage 5 + after reviser patches)
+      consolidation_concurrency: 4
+      consolidation_group_max_chars: 24000
+
+    # Primer research budgets (per `prime` run; enforced by the tools, not the
+    # prompt). One literature/web query = 1 search unit; one fetch_source = 1.
+    primer_search_budget: 40         # literature_search / web_search queries + web_research server searches
+    primer_fetch_budget: 100
+    web_research_model: claude-sonnet-5   # Anthropic server-side web search + web_fetch (reads PDFs) with verbatim cited_text
+    web_fetch_max_content_tokens: 60000   # document tokens the server may read per fetch (~15 pages = 45k)
+    unpaywall_email: ""                   # contact e-mail for Unpaywall open-access PDF lookup; empty = skip
+    verifier_web_fetch: true              # verifier may open the cited source (PDF ok) before judging
+    primer_plan_max: 12                   # constraint planner: planned cross-parameter constraints handed to the primer (0 = off)
 
     # Path-split allocation for mutually-exclusive gate params.
     # Keys are engine name → gate_param → { gate_value: weight }.
@@ -67,14 +103,59 @@ agents:
         use_custom_patient:
           true: 0.5
           false: 0.5
+      # utu_biosignal: reproduce the upstream randomize() probabilities.
+      # hrv_method1 and noise-enabled are never randomized upstream, so they
+      # are pinned (weight 0 on the other value). Each gate is a path_root in
+      # PARAMETERS.json; samplers.py shuffles per-root assignments so these
+      # gates are not block-correlated across candidates.
+      utu_biosignal:
+        bi_hrv_method1:
+          true: 1.0
+          false: 0.0
+        bi_step:
+          true: 0.5
+          false: 0.5
+        ecg_noise_enabled:
+          true: 1.0
+          false: 0.0
+        ppg_noise_enabled:
+          true: 1.0
+          false: 0.0
+        ecg_noise_name:
+          model: 0.4
+          walking: 0.15
+          hand_movement: 0.15
+          muscle_artifact: 0.15
+          baseline_wander: 0.15
+        ppg_noise_name:
+          model: 0.4
+          walking: 0.15
+          hand_movement: 0.15
+          muscle_artifact: 0.15
+          baseline_wander: 0.15
+        ecg_noise_point_bool:
+          true: 0.25
+          false: 0.75
+        ppg_noise_point_bool:
+          true: 0.25
+          false: 0.75
+        ecg_artifact_bool:
+          true: 0.5
+          false: 0.5
+        ppg_artifact_bool:
+          true: 0.5
+          false: 0.5
 
     models:
-      primer:     anthropic/claude-haiku-4-5-20251001
-      bank_synth: anthropic/claude-sonnet-4-6
-      filter:     anthropic/claude-haiku-4-5-20251001
-      critic:     anthropic/claude-sonnet-4-6
+      primer:     anthropic/claude-sonnet-5   # constraint protocol: haiku exhausted 30 turns on utu without writing
+      bank_synth: anthropic/claude-sonnet-5
+      filter:     anthropic/claude-sonnet-5   # haiku mis-read numeric ranges on mgipsim (half of its rejects were wrong)
+      critic:     anthropic/claude-sonnet-5
       reviser:    anthropic/claude-haiku-4-5-20251001
       narrator:   anthropic/claude-haiku-4-5-20251001
+      consolidator: anthropic/claude-sonnet-5
+      verifier:   anthropic/claude-sonnet-5   # per-bullet source check after the primer
+      planner:    anthropic/claude-sonnet-5
 
     temperatures:
       primer:     0.2
@@ -83,21 +164,45 @@ agents:
       critic:     0.2
       reviser:    0.2
       narrator:   0.3
+      consolidator: 0.1
+      verifier:   0.1
+      planner:    0.2
 
     max_iterations:
-      primer:     10
+      # primer is a multi-turn research loop (search -> fetch -> append);
+      # the driver nudges it to wrap up 3 turns before this cap.
+      primer:     30
       bank_synth: 6
       filter:     4
       critic:     4
       reviser:    4
       narrator:   3
+      consolidator: 2
+      verifier:   4     # up to 2 web_fetch turns, then the commit is forced
+      planner:    2
 
     # Per-agent token budget. bank_synth must enumerate 4 wimusim banks
     # in a single tool_call (motion_activity_id, loose_strap,
-    # placement_perturbation_pair, custom_B_overrides — the last alone
-    # is 15 phenotype dicts × 11 segments). 4096 truncates the JSON arg.
+    # placement_perturbation_pair, custom_B_overrides). With the unified
+    # 19-link skeleton the override alone is up to bank_pool_size (30) dicts
+    # × 17 L/R-symmetric segments ≈ 6-7k tokens of pure JSON args; the old
+    # 12288 budget truncated the tool_call arg -> the model could never emit
+    # a parseable commit_param_bank -> "exhausted N iterations" (empty banks).
+    # 32768 gives ~4x headroom for pool=30 while staying well under the
+    # sonnet-5 output cap (128k).
     max_tokens:
-      bank_synth: 12288
+      # critic / filter / reviser outputs are capped hard: latency ≈ 1.2 s +
+      # output_tokens / ~100 per second, so a 600-token critique costs ~7 s.
+      critic:     1024
+      filter:     2048
+      reviser:    1536
+      bank_synth: 32768
+      # consolidator rewrites a ≤24k-char group into merged sections in
+      # one tool call; 16k output tokens leaves headroom.
+      consolidator: 16384
+      verifier:   1024
+      planner:    4096
+      primer:     16384   # sonnet primer: one research turn with several tool calls exceeded 4096
 
   # ── Post-processor agent overrides ────────────────────────────────
   post_processor:
@@ -112,17 +217,17 @@ agents:
     max_dispatches: 30        # total orchestrator decisions per run
     runs_retention: 100
 
-    default_model: anthropic/claude-sonnet-4-6
+    default_model: anthropic/claude-sonnet-5
     default_temperature: 0.3
     default_max_tokens: 4096
     default_max_iterations: 10
 
     models:
-      orchestrator:    anthropic/claude-sonnet-4-6
+      orchestrator:    anthropic/claude-sonnet-5
       profiler:        anthropic/claude-haiku-4-5-20251001
-      diagnostician:   anthropic/claude-sonnet-4-6
+      diagnostician:   anthropic/claude-sonnet-5
       modifier:        anthropic/claude-haiku-4-5-20251001
-      validator:       anthropic/claude-sonnet-4-6
+      validator:       anthropic/claude-sonnet-5
       reporter:        anthropic/claude-haiku-4-5-20251001
 
     temperatures:
@@ -168,6 +273,7 @@ agents:
       nan_pct_threshold:          0.01   # S1 — NaN fraction tolerance per continuous signal
       modifier_priority:          severity   # R10/R12b deficiency selection: "severity" | "fifo"
 
+      primer:     16384   # sonnet primer: a research turn with several tool calls exceeded 4096
 # ── LLM providers ──────────────────────────────────────────────────
 # API keys are read from .env (see .env.example).
 # Only set values below to OVERRIDE what is in .env.

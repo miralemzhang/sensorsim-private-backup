@@ -1,0 +1,167 @@
+{
+  "schema_version": 1,
+  "decisions": [
+    {
+      "claim_id": "CL-conv-quatmul",
+      "chosen": "Scalar-first unit quaternions with the Hamilton product and the active rotation operator v' = q v q^{-1} for Eqs (1),(3) (and its inverse q^{-1} v q for the sensor-frame projection in Eqs 6,8). This exactly reproduces Fig. 3: R_ELBOW (0,0,-0.26) m, RWR (0.04,0,-0.46) m, RWR orientation (0.7071,0,0.7071,0).",
+      "alternatives": [
+        "JPL product (vector cross-term sign flipped) via quaternion_product='jpl'",
+        "Passive rotation q^{-1} v q for Eqs (1),(3) via rotation_operator='passive'"
+      ],
+      "reason": "The paper writes products q_p D_c and rotations q v q^{-1} but never fixes the handedness. Only Hamilton+active reproduces the worked Fig. 3 geometry (a +90 deg rotation about Y maps (0.26,0,0)->(0,0,-0.26)); the alternatives fail that check. Both the product handedness (quaternion_product) and the operator (rotation_operator) are exposed as switches.",
+      "parameter": "rotation_operator"
+    },
+    {
+      "claim_id": "CL-accel-gravity",
+      "chosen": "g = (0.0, 0.0, -9.81) m/s^2 with world up-axis = +Z, so a stationary, level, identity-oriented IMU reads (0,0,+9.81) = -g.",
+      "alternatives": [
+        "g = (0,0,-9.80665) m/s^2 (standard gravity)",
+        "g = (0,-9.81,0) m/s^2 (world up = +Y)",
+        "g expressed in units of 1 g (magnitude 1)"
+      ],
+      "reason": "Eq (6) subtracts g in the world frame but never gives its magnitude, direction or units. Fig. 3 shows Z as the vertical axis and the Conclusion reports accelerometer error in m/s^2, so (0,0,-9.81) m/s^2 is the most faithful default. The full 3-vector is injectable via the 'gravity' parameter, covering all listed alternatives.",
+      "parameter": "gravity"
+    },
+    {
+      "claim_id": "CL-conv-diff",
+      "chosen": "numpy.gradient applied twice for the Eq (5) second derivative: central differences on the interior and second-order one-sided stencils at the first/last samples. Recovers c exactly on interior samples of p(t)=0.5*c*t^2.",
+      "alternatives": [
+        "numpy.diff twice (length shrinks by 2) with edge padding via accel_diff_scheme='diff'",
+        "Forward differences with the last sample repeated via accel_diff_scheme='forward'"
+      ],
+      "reason": "Eqs (5),(7) give continuous derivatives with no discrete stencil, order of accuracy, or boundary rule. Central/one-sided (numpy.gradient) preserves length |T| and is second-order accurate on the interior; it is the labelled default, with the other stencils selectable via accel_diff_scheme.",
+      "parameter": "accel_diff_scheme"
+    },
+    {
+      "claim_id": "CL-conv-angvel",
+      "chosen": "omega_world = 2*vec(dq)/dt with dq = q_t q_{t-1}^{-1} (small-angle map, canonicalised to the +w hemisphere). Recovers a constant rotation rate to within <1% at >=100 Hz.",
+      "alternatives": [
+        "omega = 2*log(dq)/dt (exact axis-angle) via angvel_extraction='quat_log'",
+        "omega = vec(dq)/dt (literal Eq 7, no factor of 2) via angvel_extraction='vec_no_factor'"
+      ],
+      "reason": "Eq (7) yields a delta quaternion but Eq (8) needs a 3-vector; the extraction and whether a factor of 2 applies are unspecified. The factor-2 small-angle map is the standard first-order relation between quaternion rate and angular velocity and is the labelled default; the exact log map and the literal no-factor reading are switchable via angvel_extraction.",
+      "parameter": "angvel_extraction"
+    },
+    {
+      "claim_id": "CL-conv-noise-seed",
+      "chosen": "Independent i.i.d. N(0, sigma^2) drawn per timestep, per channel, per sensor from a single seeded numpy.random.default_rng(seed). Fixed seed => bitwise-reproducible output; empirical per-channel std ~ sigma, mean ~ 0, near-flat magnitude spectrum.",
+      "alternatives": [
+        "Separate independent RNG streams for accelerometer and gyroscope via noise_independent_streams=true",
+        "An externally supplied noise realization injected directly via noise_override"
+      ],
+      "reason": "The paper states the generation-phase noise is zero-mean white Gaussian using only the estimated std (Sec 4.5), but leaves the RNG, seeding and stream layout silent. A single seeded stream is the simplest reproducible default; the seed is injectable and an explicit noise array can be supplied via noise_override, and per-sensor stream separation is switchable via noise_independent_streams.",
+      "parameter": "noise_independent_streams"
+    },
+    {
+      "claim_id": "CL-conv-euler",
+      "chosen": "Intrinsic Tait-Bryan order XYZ in degrees for quat2euler (Eq 11 ROM) and for parsing Table 2 orientations. Table 2's (-90,0,0) round-trips to its stored quaternion under this convention.",
+      "alternatives": [
+        "Intrinsic/extrinsic ZYX in degrees via euler_order='ZYX'",
+        "Other axis orders (extrinsic XYZ) [not exposed; XYZ/ZYX cover the Tait-Bryan cases relevant to Table 2]"
+      ],
+      "reason": "The Euler order for quat2euler and Table 2 is unstated; angles are clearly in degrees (Table 2, ROM limits). Intrinsic XYZ is a common roll-pitch-yaw default and reproduces the single-axis Table 2 orientations exactly; ZYX is provided as the alternate via euler_order.",
+      "parameter": "euler_order"
+    },
+    {
+      "claim_id": "CL-inconsistency-fig3-axis",
+      "chosen": "Honor the numeric quaternion literally: under the scalar-first (w,x,y,z) reading, (0.7071,0,0.7071,0) is a +90 deg rotation about the world Y axis, which is what the figure's panel labels state and what reproduces the computed R_ELBOW (0,0,-0.26) and RWR (0.04,0,-0.46) positions. The caption's 'along the Z-axis' wording is treated as a documentation typo.",
+      "alternatives": [
+        "Follow the caption text and treat the rotation as about the world Z axis (would give R_ELBOW (0,0.26,0), contradicting Fig. 3's own annotations and computed positions)"
+      ],
+      "reason": "The rotation axis is fully encoded in the caller-supplied quaternion, not a separate knob; there is no component-order choice that turns (0.7071,0,0.7071,0) into a Z-axis rotation, so the caption/figure contradiction cannot be reconciled by a switch. The governing convention is quaternion_order: under its default (scalar_first) the example is a Y rotation, matching the figure's own panel labels and computed positions. This matches the ledger v2 resolution (Y-axis reading; caption 'along the Z-axis', paper line 1151, is a documentation error); a reviewer still executes CL-fig3-exec, which confirms elbow (0,0,-0.26) and RWR (0.04,0,-0.46) only under the Y reading.",
+      "parameter": "quaternion_order"
+    },
+    {
+      "claim_id": "CL-conv-alphabeta",
+      "chosen": "alpha = beta = 1.0 (equal weighting of accelerometer and gyroscope error in the RMSE loss Eq 10); both are injectable public parameters. Their effect is confined to the identification loss scalar and does not alter the forward-simulated acc/gyro signals of Eqs (1)-(8).",
+      "alternatives": [
+        "alpha, beta set to dataset-specific values that normalize the differing scales of accelerometer (m/s^2) and gyroscope (rad/s) data (injectable via alpha/beta)"
+      ],
+      "reason": "Eq (10) (paper p.7, line 1190) calls alpha and beta 'weighting coefficients to account for the different scales of acceleration and gyroscopic data' but never gives numeric values. Equal weighting (1.0) is the neutral, faithful default; the paper's own suggestion of scale-normalizing weights is achievable by injecting other alpha/beta. Both are exposed as the public parameters alpha and beta, and a sensitivity probe confirms they move only the loss scalar, never the forward signals.",
+      "parameter": "alpha"
+    },
+    {
+      "claim_id": "CL-param-quat-scalarfirst",
+      "chosen": "Quaternions are scalar-first (w,x,y,z): identity (1,0,0,0), and (0.7071,0,0.7071,0) is a 90 deg (scalar part cos45) rotation.",
+      "alternatives": [
+        "Scalar-last (x,y,z,w) interpretation via quaternion_order='scalar_last' (would make (0.7071,0,0.7071,0) a 180 deg rotation, contradicting the stated 90 deg)"
+      ],
+      "reason": "Fig. 3 (p.7) and the unit quaternion (1,0,0,0) on p.10 imply scalar-first ordering; scalar-last would misread the example angle. Caller-supplied quaternion component order is switchable via quaternion_order, defaulting to scalar_first.",
+      "parameter": "quaternion_order"
+    }
+  ],
+  "injection_interface": {
+    "random_drivers": [
+      {
+        "name": "Accelerometer additive Gaussian noise N(0, sigma_acc_ui^2), shape [T,3] per IMU (Eq 6)",
+        "injected_via": "seed parameter (numpy.random.default_rng), or an explicit array supplied as noise_override[imu]['acc']; std set by hardware.imus[imu].acc_noise_std"
+      },
+      {
+        "name": "Gyroscope additive Gaussian noise N(0, sigma_gyro_ui^2), shape [T,3] per IMU (Eq 8)",
+        "injected_via": "seed parameter (numpy.random.default_rng), or an explicit array supplied as noise_override[imu]['gyro']; std set by hardware.imus[imu].gyro_noise_std; stream separation via noise_independent_streams"
+      }
+    ],
+    "scientific_parameters": [
+      "gravity",
+      "body",
+      "dynamics",
+      "placement",
+      "hardware",
+      "fs",
+      "duration_s",
+      "alpha",
+      "beta",
+      "temporal_diff_order",
+      "dataset_preset"
+    ]
+  },
+  "ledger_self_report": [
+    {"claim_id": "CL-forward", "status": "implemented", "note": "simulate(B,D,P,H) returns per-IMU acc[T,3] and gyro[T,3] finite arrays via Eqs (1)-(8); deterministic for a fixed seed (verified two identical runs)."},
+    {"claim_id": "CL-eq1-position", "status": "implemented", "note": "forward_kinematics: p_c = p_p + rotate(q_p, B_rp); BASE position taken from D_BASE_(xyz). Unit test gives (0,0,-0.26) for the ledger input."},
+    {"claim_id": "CL-eq2-orientation", "status": "implemented", "note": "quat_mul(q_p, D_c) Hamilton product; identity D_c returns q_p (verified)."},
+    {"claim_id": "CL-eq3-imupos", "status": "implemented", "note": "place_imu: p_ui = p_jp + rotate(q_jp, P_rp). Reproduces RWR (0.04,0,-0.46)."},
+    {"claim_id": "CL-eq4-imuori", "status": "implemented", "note": "q_ui = quat_mul(q_jp, P_ro); P_ro=identity returns q_jp (verified RWR orientation (0.7071,0,0.7071,0))."},
+    {"claim_id": "CL-eq5-worldacc", "status": "implemented", "note": "world_acceleration = d^2 p/dt^2 via numpy.gradient twice; recovers c on p=0.5*c*t^2 to <1e-3 on interior."},
+    {"claim_id": "CL-eq6-accel", "status": "implemented", "note": "accelerometer: rotate(q^{-1}, a_world-g)+bias+noise. Stationary identity-oriented sensor reads (0,0,9.81)=-g (verified)."},
+    {"claim_id": "CL-eq7-worldangvel", "status": "implemented", "note": "world_angular_velocity from dq=q_t q_{t-1}^{-1}; constant-rate 1.7 rad/s recovered to <1% at 200 Hz."},
+    {"claim_id": "CL-eq8-gyro", "status": "implemented", "note": "gyroscope: rotate(q^{-1}, omega_world)+bias+noise; identity orientation returns omega_world (verified)."},
+    {"claim_id": "CL-fig3-exec", "status": "implemented", "note": "Reproduced exactly: R_ELBOW (0,0,-0.26), RWR (0.04,0,-0.46), RWR orientation (0.7071,0,0.7071,0) using scalar-first Hamilton active rotation."},
+    {"claim_id": "CL-inconsistency-fig3-axis", "status": "implemented", "note": "Resolved to the Y-axis reading (figure labels + computed geometry); caption 'Z-axis' treated as a typo. See decisions[CL-inconsistency-fig3-axis]."},
+    {"claim_id": "CL-param-quat-scalarfirst", "status": "implemented", "note": "Scalar-first (w,x,y,z) default; switchable via quaternion_order."},
+    {"claim_id": "CL-conv-quatmul", "status": "implemented", "note": "Hamilton + active default; parameters quaternion_product and rotation_operator."},
+    {"claim_id": "CL-accel-gravity", "status": "implemented", "note": "g=(0,0,-9.81) m/s^2 default; injectable via gravity."},
+    {"claim_id": "CL-conv-diff", "status": "implemented", "note": "numpy.gradient-twice default; parameter accel_diff_scheme."},
+    {"claim_id": "CL-conv-angvel", "status": "implemented", "note": "2*vec(dq)/dt default; parameter angvel_extraction."},
+    {"claim_id": "CL-conv-noise-seed", "status": "implemented", "note": "Single seeded default_rng; seed + noise_override injectable; noise_independent_streams switch. Empirical std~0.05, mean~1e-4, spectral CoV~0.52 (white)."},
+    {"claim_id": "CL-eq9-loss", "status": "implemented", "note": "loss_total = L_RMSE + sum lambda_k L_k; all lambda=0 collapses to L_RMSE (verified)."},
+    {"claim_id": "CL-eq10-rmse", "status": "implemented", "note": "loss_rmse with single 1/|T| under one sqrt and alpha/beta weights; matches an independent transcription to 1e-9."},
+    {"claim_id": "CL-eq11-rom", "status": "implemented", "note": "loss_rom: two-sided hinge on quat_to_euler(D) vs per-joint ROM (degrees); zero inside limits, positive outside (verified)."},
+    {"claim_id": "CL-eq12-brange", "status": "implemented", "note": "loss_b_range hinge; loss_p_range/loss_h_range share the same form."},
+    {"claim_id": "CL-eq13-sym", "status": "implemented", "note": "loss_b_sym with sagittal-plane mirror (flip mediolateral Y axis, configurable); zero for mirror-symmetric pairs."},
+    {"claim_id": "CL-eq14-temp", "status": "implemented", "note": "loss_d_temp = (1/|T|) sum ||Delta^n D||^2 via numpy.diff order n (default n=3, param temporal_diff_order); ~0 for linear trajectories."},
+    {"claim_id": "CL-eq15-noisedist", "status": "implemented", "note": "loss_h_dist = ||mu||^2 + std(|FFT|)/mean(|FFT|) per (u,s,c); smaller for white than brown noise and penalizes nonzero mean (verified)."},
+    {"claim_id": "CL-tab1-Bvalues", "status": "implemented", "note": "default_body() matches Table 1 relative positions and per-axis ranges exactly."},
+    {"claim_id": "CL-tab2-Pvalues", "status": "implemented", "note": "default_placement() matches Table 2 positions/ranges; Euler (-90,0,0) etc. round-trip to the stored quaternions under euler_order=XYZ."},
+    {"claim_id": "CL-conv-euler", "status": "implemented", "note": "Intrinsic XYZ degrees default; parameter euler_order."},
+    {"claim_id": "CL-conv-alphabeta", "status": "implemented", "note": "RMSE weights alpha=beta=1.0 default (Eq 10), both injectable public parameters. Effect confined to loss_rmse/loss_total scalar; forward acc/gyro signals unchanged (verified they do not appear in Eqs 1-8)."},
+    {"claim_id": "CL-Hinit", "status": "implemented", "note": "default_hardware: zero bias/mean, noise std 0.05 for digit preset; realdisp/realworld presets initialise noise std to 0."},
+    {"claim_id": "CL-lambda-digit", "status": "implemented", "note": "LAMBDA_PRESETS['digit'] = {l1=1e-3,l2=1e2,l3=1e3,l4=1e0,l6=1e2,l7=1e-2}, l5 disabled (0)."},
+    {"claim_id": "CL-lambda-realdisp", "status": "implemented", "note": "LAMBDA_PRESETS['realdisp'] = {l1=l4=l7=1e0,l2=1e2,l3=1e3,l5=1e1,l6=1e-2}."},
+    {"claim_id": "CL-lambda-realworld", "status": "implemented", "note": "LAMBDA_PRESETS['realworld'] all 1e0; 'realworld_dynamic' sets l6=1e-2 for non-stationary activities."},
+    {"claim_id": "CL-adam-lr", "status": "implemented", "note": "Recorded as inspectable configuration constants OPTIMIZER='adam', ADAM_LR=1e-4. The gradient-descent identification loop itself is out of scope for the forward NumPy simulator (needs autograd + the authors' data)."},
+    {"claim_id": "CL-fs", "status": "implemented", "note": "fs parameter sets dt=1/fs in Eqs (5),(7); FS_PRESETS digit=100, realdisp=25, realworld=30 Hz. Changing fs rescales recovered accel/rate."},
+    {"claim_id": "CL-units", "status": "implemented", "note": "Accelerometer in m/s^2 (stationary ~9.81), gyroscope in rad/s; reported in simulation_config."},
+    {"claim_id": "CL-rigidbody", "status": "implemented", "note": "Pure P_rp shift leaves gyro unchanged (max diff 0.0) and changes accel (max diff ~0.345 m/s^2) with noise disabled (verified)."},
+    {"claim_id": "CL-n4", "status": "implemented", "note": "cpm_combinations(n)=n^4; n=3 -> 81 (verified)."},
+    {"claim_id": "CL-fig5-placement", "status": "implemented", "note": "shift_placement_position(RWR,0.03,[-1,0,0]) -> (0.20,0,0.04) (3 cm toward elbow); rotate_placement_orientation applies the 10 deg-about-Z modification. Both executable transforms."},
+    {"claim_id": "CL-fig7-rotation", "status": "implemented", "note": "rotate_placement_orientation(P_ro,-10,axis='z') applies the sim-to-real modification (executable). The exact RMSE reduction (0.635->0.392 Acc, 0.246->0.132 Gyro) requires the authors' in-house RWR2 data, which is unavailable to the sandbox."},
+    {"claim_id": "CL-fig2-skeleton", "status": "implemented", "note": "At default (identity) posture, joint world positions are cumulative sums of relative vectors from BASE; R_ELBOW=(0.49,0,0.43), R_SHOULDER=(0.22,0,0.43) (verified)."},
+    {"claim_id": "CL-tab3-errors", "status": "not_applicable", "note": "Post-optimization RMSE/MAE on the authors' in-house digit-drawing dataset; requires the full identification pipeline and unavailable real IMU data. Out of scope for the forward NumPy simulator."},
+    {"claim_id": "CL-tab4-modifications", "status": "not_applicable", "note": "Exact RMSE/MAE numbers need the authors' in-house data. The executable content (gyro invariance under a pure P_rp shift) is covered and verified by CL-rigidbody."},
+    {"claim_id": "CL-tab5-har", "status": "not_applicable", "note": "DeepConvLSTM HAR macro-F1 results; downstream deep-model training, out of scope for the NumPy forward-simulator sandbox."},
+    {"claim_id": "CL-tab6-pdg", "status": "not_applicable", "note": "PDG fine-tuning HAR F1 results; downstream deep-model training, out of scope."},
+    {"claim_id": "CL-tab7-crossmethod", "status": "not_applicable", "note": "Cross-method HAR F1 comparison (IMUTube/CROMOSim/WIMUSim); requires the HAR pipeline and other methods, out of scope."},
+    {"claim_id": "CL-fig8-cpmtrend", "status": "not_applicable", "note": "HAR macro-F1 vs subject-count trend; downstream deep-model result, out of scope for the forward simulator."}
+  ],
+  "notes": "WIMUSim forward simulator X_hat_IMU=f(B,D,P,H) implemented in pure NumPy from the paper text and Fig. 3, with no reference to any released implementation. engine.py holds the science: quaternion algebra (quat_mul/quat_rotate/quat_from_euler/quat_to_euler), kinematics (forward_kinematics Eqs 1-2, place_imu Eqs 3-4), differentiation (world_acceleration Eq 5, world_angular_velocity Eq 7), sensor models (accelerometer Eq 6, gyroscope Eq 8), the identification objective (loss_rmse/loss_rom/loss_b_range/loss_p_range/loss_h_range/loss_b_sym/loss_d_temp/loss_h_dist/loss_total, Eqs 9-15), the Table 1-2 defaults, and CPM/placement helpers. runner.py is the unchanged JSON file RPC. Verification performed this turn: (1) 30/30 unit tests pass (executed directly; the frozen runtime bundles pytest). (2) validate_candidate_layout.py and validate_parameters.py both report valid (engine external.wimusim, 20 parameters). (3) runner.py runs end-to-end on the default request and on seed=11; same seed => identical output, different seed => different noise, structure stable. Reproduced ledger numbers: Fig. 3 R_ELBOW (0,0,-0.26) m and RWR (0.04,0,-0.46) m with orientation (0.7071,0,0.7071,0); stationary accelerometer reads (0,0,9.81) m/s^2 = -g; constant 1.7 rad/s rate recovered to <1%; second derivative of 0.5*c*t^2 recovers c to <1e-3; RMSE Eq (10) matches an independent transcription to 1e-9; default noise std~0.05, mean~1e-4, spectral coefficient-of-variation~0.52 (white); rigid-body P_rp shift leaves gyro bitwise-unchanged while acc changes by ~0.345 m/s^2; CPM n=3 -> 81; default-posture skeleton R_ELBOW at (0.49,0,0.43). Every paper-silent convention (quaternion order/product/operator, gravity, differentiation stencil, angular-velocity extraction, Euler order, noise RNG/streams, and the RMSE weights alpha/beta) is a switchable public parameter with a labelled default that reproduces Fig. 3. Random drivers (acc & gyro noise) are seed- and array-injectable; B/D/P/H, gravity, fs and the loss settings are all injectable. Revision for ledger v2 (46 claims): added a decision + self-report entry for the new convention_unresolved claim CL-conv-alphabeta (RMSE weights alpha=beta=1.0 default, injectable, loss-only effect), and aligned the CL-inconsistency-fig3-axis decision with the ledger's now-grounded Y-axis resolution (caption 'Z-axis' is a documentation error; CL-fig3-exec confirms the Y reading). All 36 mounted feedback probes pass, the review verdict was approve (39/39 executable claims pass, 0 fail), and no code defect was reported, so engine.py/PARAMETERS.json are unchanged this turn. Remaining out-of-scope items: the gradient-descent identification loop and all downstream HAR/deep-learning results (Tables 3-7, Figs 6-8) need the authors' datasets and training pipeline and are marked not_applicable for this forward-simulator sandbox."
+}

@@ -1,0 +1,18 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "properties": {
+    "time": {"type": ["array", "null"], "items": {"type": "number"}},
+    "signals": {
+      "type": "object",
+      "minProperties": 1,
+      "additionalProperties": {"type": "array", "minItems": 1, "items": {"type": "number"}}
+    },
+    "metadata": {"type": "object"},
+    "patient_config": {"type": "object"},
+    "simulation_config": {"type": "object"},
+    "statistics": {"type": "object"}
+  },
+  "required": ["signals"],
+  "additionalProperties": false
+}

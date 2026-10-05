@@ -4,7 +4,9 @@ Exposes :func:`sample_candidates` which is the single entry point called by
 ``pipeline/sample.py``. It orchestrates:
 
   1. Path-root value allocation (path-split across N candidates) via
-     :func:`allocate_path_split`.
+     :func:`allocate_path_split`, then a per-root shuffle (seeded from
+     ``plan.seed``) so that several roots are not block-correlated across
+     candidate indices.
   2. Topological walk of the dependency graph.
   3. Per-param dispatch to the appropriate leaf sampler.
   4. conflicts_with cascade (nullify mutually-exclusive siblings).
@@ -280,6 +282,11 @@ class SamplingPlan:
     path_split_ratios: dict[str, dict[Any, float]] | None = None
     # ``{param_name: [{...}, ...]}`` from bank_synth Stage 3.
     param_bank: dict[str, list[dict]] | None = None
+    # Joint pools: ``{"p1+p2": [{"p1": v, "p2": v}, ...]}``. One entry is
+    # drawn per candidate and ALL its parameters are set together, so a
+    # constraint tying them (exactly one exercise session; ISF vs ICR) can
+    # be honoured — independent per-parameter draws cannot.
+    joint_bank: dict[str, list[dict]] | None = None
     # Pre-seeded RNG for reproducibility. If None, a fresh Random() is created.
     seed: int | None = None
 
@@ -315,6 +322,13 @@ def sample_candidates(
     order = graph.topo_order()
 
     # ── Per-root path-split assignments ──────────────────────────────
+    # allocate_path_split returns contiguous blocks ([v1]*k1 + [v2]*k2 ...).
+    # With several roots, candidate i would land on the first value of every
+    # root simultaneously (block correlation). Each root's list is therefore
+    # shuffled with a dedicated RNG derived from plan.seed: the per-root value
+    # counts are unchanged, the leaf-sampling stream (``rng`` above) is not
+    # consumed, and a fixed seed still yields a deterministic assignment.
+    split_rng = random.Random(None if plan.seed is None else f"path_split:{plan.seed}")
     root_assignments: dict[str, list[Any]] = {}
     for root in graph.path_roots:
         spec = schema.parameters[root]
@@ -323,19 +337,36 @@ def sample_candidates(
         if plan.path_split_ratios:
             engine_ratios = plan.path_split_ratios.get(schema.engine, {})
             ratios = engine_ratios.get(root)
-        root_assignments[root] = allocate_path_split(n, values, ratios)
+        assignment = allocate_path_split(n, values, ratios)
+        split_rng.shuffle(assignment)
+        root_assignments[root] = assignment
 
     # ── Build each candidate ─────────────────────────────────────────
     candidates: list[dict[str, Any]] = []
     for i in range(n):
         assigned: dict[str, Any] = {}
         forced_null: set[str] = set()
+        # Joint pools: pre-draw one entry per pool; its values override the
+        # per-parameter draw below (gates / conflicts still apply).
+        preset: dict[str, Any] = {}
+        for entries in (plan.joint_bank or {}).values():
+            if entries:
+                entry = rng.choice(entries)
+                if isinstance(entry, dict):
+                    preset.update(entry)
 
         for name in order:
             spec = schema.parameters[name]
 
             # Skip if conflicts-cascaded to null by a previously-set root.
             if name in forced_null:
+                continue
+
+            if name in preset:
+                if name in root_assignments or graph.is_active(name, assigned):
+                    assigned[name] = preset[name]
+                    for nullified in graph.conflicts_nullified_by(name, preset[name]):
+                        forced_null.add(nullified)
                 continue
 
             # Path-root handling.

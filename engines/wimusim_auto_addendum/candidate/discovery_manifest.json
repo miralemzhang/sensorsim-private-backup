@@ -1,0 +1,20 @@
+{
+  "schema_version": 1,
+  "engine_id": "external.wimusim",
+  "source_manifest_digest": "ad90ca5dc900927ec038182e5a4088ebece2ab35d865f72f5e95fb73796e2f77",
+  "evidence_graph_digest": "8b352171fa6173a6e86419c5cb7d8343d40cc38cbb6b401b701609a0baf38472",
+  "onboarding_spec_digest": "7cb7d18d5e708caca52555ffd270492ef088f1f023610c6540968e1838bbd80e",
+  "decisions": [
+    {"claim_id": "CL-conv-quat-order", "file": "engine.py", "note": "quaternion_order parameter; scalar-first (wxyz) default per AD-WIM-02."},
+    {"claim_id": "CL-conv-quat-product", "file": "engine.py", "note": "rotation_convention parameter; Hamilton active default per AD-WIM-02."},
+    {"claim_id": "CL-conv-placement-ori", "file": "engine.py", "note": "placement_orientation_format parameter; euler_xyz radians default per AD-WIM-03."},
+    {"claim_id": "CL-conv-gravity", "file": "engine.py", "note": "gravity parameter; world-frame (0,0,-9.8) default per AD-WIM-04."},
+    {"claim_id": "CL-conv-2ndderiv", "file": "engine.py", "note": "second_derivative_scheme parameter; double first difference default per AD-WIM-05."},
+    {"claim_id": "CL-conv-angvel", "file": "engine.py", "note": "angular_velocity_scheme parameter; centered XYZ Euler default per AD-WIM-06."},
+    {"claim_id": "CL-conv-dt", "file": "engine.py", "note": "sampling_rate_hz parameter; dt=1/rate per AD-WIM-07."},
+    {"claim_id": "CL-conv-io", "file": "engine.py", "note": "gyro_unit/accel_unit parameters plus placement-mapping IMU ordering per AD-WIM-01."},
+    {"claim_id": "CL-conv-noise-sampling", "file": "engine.py", "note": "noise_sampling parameter + seed + injected_noise; deterministic when 'none'."},
+    {"claim_id": "CL-fig3-axis-inconsistency", "file": "engine.py", "note": "Settled by quaternion_order=wxyz => +90 deg about Y (AD-WIM-02)."}
+  ],
+  "unresolved_uncertainties": []
+}

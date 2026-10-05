@@ -25,7 +25,11 @@ from . import neuromotion  # noqa: F401
 from . import pulse  # noqa: F401
 from . import mgipsim  # noqa: F401
 from . import wimusim  # noqa: F401
+from . import wimusim_auto  # noqa: F401
+from . import wimusim_auto_addendum  # noqa: F401
 from . import virtualhome  # noqa: F401
+from . import utu_biosignal  # noqa: F401
+from . import utu_biosignal_auto  # noqa: F401
 
 __all__ = [
     "BaseEngine",
