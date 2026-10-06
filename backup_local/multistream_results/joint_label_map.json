@@ -1,0 +1,368 @@
+{
+ "COV": {
+  "walk": [
+   "walk",
+   "ID",
+   "walking"
+  ],
+  "walking": [
+   "walk",
+   "ID",
+   "walking"
+  ],
+  "walking slowly": [
+   "walk",
+   "SYN",
+   "walking"
+  ],
+  "walk forward": [
+   "walk",
+   "SYN",
+   "walking"
+  ],
+  "walking in place": [
+   "walk",
+   "SYN",
+   "walking"
+  ],
+  "walking on a treadmill in flat positions)": [
+   "walk",
+   "SYN",
+   "walking"
+  ],
+  "running": [
+   "run",
+   "ID",
+   "running"
+  ],
+  "run forward": [
+   "run",
+   "SYN",
+   "running"
+  ],
+  "running on a treadmill fast": [
+   "run",
+   "SYN",
+   "running"
+  ],
+  "jogging": [
+   "jog",
+   "ID",
+   "Jogging"
+  ],
+  "jogging in place": [
+   "jog",
+   "SYN",
+   "Jogging"
+  ],
+  "shuffling": [
+   "shuffle",
+   "SYN",
+   "hml:shuffle"
+  ],
+  "climbing up": [
+   "stairs_up",
+   "ID",
+   "climbingup"
+  ],
+  "ascending stairs": [
+   "stairs_up",
+   "SYN",
+   "climbingup"
+  ],
+  "stairs ascending": [
+   "stairs_up",
+   "SYN",
+   "climbingup"
+  ],
+  "upstairs": [
+   "stairs_up",
+   "SYN",
+   "climbingup"
+  ],
+  "walk upstairs": [
+   "stairs_up",
+   "SYN",
+   "climbingup"
+  ],
+  "climbing stairs": [
+   "stairs_up",
+   "SYN",
+   "climbingup"
+  ],
+  "climb stairs": [
+   "stairs_up",
+   "SYN",
+   "climbingup"
+  ],
+  "stairs up": [
+   "stairs_up",
+   "SYN",
+   "climbingup"
+  ],
+  "climbing down": [
+   "stairs_down",
+   "ID",
+   "climbingdown"
+  ],
+  "descending stairs": [
+   "stairs_down",
+   "SYN",
+   "climbingdown"
+  ],
+  "stairs descending": [
+   "stairs_down",
+   "SYN",
+   "climbingdown"
+  ],
+  "downstairs": [
+   "stairs_down",
+   "SYN",
+   "climbingdown"
+  ],
+  "walk downstairs": [
+   "stairs_down",
+   "SYN",
+   "climbingdown"
+  ],
+  "stairs down": [
+   "stairs_down",
+   "SYN",
+   "climbingdown"
+  ],
+  "descend stairs": [
+   "stairs_down",
+   "SYN",
+   "climbingdown"
+  ],
+  "stairs": [
+   "stairs_generic",
+   "SYN",
+   "climbingup/down"
+  ],
+  "stand": [
+   "stand",
+   "ID",
+   "standing"
+  ],
+  "standing": [
+   "stand",
+   "ID",
+   "standing"
+  ],
+  "standing still": [
+   "stand",
+   "ID",
+   "standing"
+  ],
+  "sit": [
+   "sit",
+   "ID",
+   "sitting"
+  ],
+  "sitting": [
+   "sit",
+   "ID",
+   "sitting"
+  ],
+  "sitting relaxing": [
+   "sit",
+   "SYN",
+   "sitting"
+  ],
+  "lie": [
+   "lie",
+   "ID",
+   "lying"
+  ],
+  "lying": [
+   "lie",
+   "ID",
+   "lying"
+  ],
+  "lying down": [
+   "lie",
+   "ID",
+   "lying"
+  ],
+  "lie down": [
+   "lie",
+   "ID",
+   "lying"
+  ],
+  "lay": [
+   "lie",
+   "ID",
+   "lying"
+  ],
+  "lying on back": [
+   "lie",
+   "SYN",
+   "lying"
+  ],
+  "jump": [
+   "jump",
+   "ID",
+   "jumping"
+  ],
+  "jumping": [
+   "jump",
+   "ID",
+   "jumping"
+  ],
+  "jump up": [
+   "jump",
+   "ID",
+   "Jump Up"
+  ],
+  "jump front and back": [
+   "jump",
+   "ID",
+   "Jump Front & Back"
+  ],
+  "rope jumping": [
+   "jump",
+   "SYN",
+   "Jump Rope"
+  ],
+  "cycling": [
+   "cycle",
+   "ID",
+   "Cycling"
+  ],
+  "biking": [
+   "cycle",
+   "SYN",
+   "Cycling"
+  ],
+  "knees bending crouching": [
+   "crouch",
+   "ID",
+   "Knees Bending (crouching)"
+  ],
+  "crouching": [
+   "crouch",
+   "SYN",
+   "Knees Bending (crouching)"
+  ],
+  "squat (two arms stretch out)": [
+   "squat",
+   "SYN",
+   "Squats"
+  ],
+  "forward lunge (left foot forward)": [
+   "lunge",
+   "SYN",
+   "Lunges"
+  ],
+  "rowing": [
+   "row",
+   "ID",
+   "Rowing"
+  ],
+  "waist bends forward": [
+   "waist_bend",
+   "ID",
+   "Waist Bends Forward"
+  ],
+  "frontal elevation of arms": [
+   "arms_raise",
+   "ID",
+   "Arms Frontal Elevation"
+  ],
+  "arm curl (two arms)": [
+   "arm_curl",
+   "SYN",
+   "Bicep curls"
+  ],
+  "exercising on a cross trainer": [
+   "elliptical",
+   "SYN?",
+   "Elliptic Bike"
+  ],
+  "clapping": [
+   "clap",
+   "SYN",
+   "Frontal Hand Claps"
+  ],
+  "two hand front clap": [
+   "clap",
+   "SYN",
+   "Frontal Hand Claps"
+  ],
+  "cross arms in the chest": [
+   "cross_arms",
+   "SYN",
+   "Arms Frontal Crossing"
+  ],
+  "waving hand": [
+   "wave",
+   "SYN",
+   "hml:wave"
+  ],
+  "right hand wave": [
+   "wave",
+   "SYN",
+   "hml:wave"
+  ],
+  "throwing": [
+   "throw",
+   "SYN",
+   "hml:throw"
+  ],
+  "right arm throw": [
+   "throw",
+   "SYN",
+   "hml:throw"
+  ],
+  "kicking": [
+   "kick",
+   "SYN",
+   "hml:kick"
+  ],
+  "kicking ball": [
+   "kick",
+   "SYN",
+   "hml:kick"
+  ],
+  "front boxing": [
+   "punch",
+   "SYN",
+   "hml:punch"
+  ],
+  "pointing": [
+   "point",
+   "SYN",
+   "hml:point"
+  ]
+ },
+ "CS": {
+  "walk": "B",
+  "run": "B",
+  "jog": "B",
+  "stand": "B",
+  "sit": "B",
+  "lie": "B",
+  "jump": "B",
+  "squat": "B",
+  "clap": "B",
+  "cross_arms": "B",
+  "crouch": "B",
+  "stairs_up": "P",
+  "stairs_down": "P",
+  "stairs_generic": "P",
+  "cycle": "P",
+  "row": "P",
+  "lunge": "P",
+  "waist_bend": "P",
+  "arms_raise": "P",
+  "arm_curl": "P",
+  "elliptical": "P",
+  "wave": "H",
+  "throw": "H",
+  "kick": "H",
+  "punch": "H",
+  "shuffle": "H",
+  "point": "H"
+ }
+}

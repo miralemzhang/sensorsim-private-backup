@@ -5,8 +5,8 @@ npz signals: every labelled segment of a recording is
 
   1. segmented by contiguous label (background / Null runs are KEPT, they become
      genuine low-motion clips), then
-  2. resampled from the native rate (25 Hz realdisp / 30 Hz realworld) to a
-     unified ``FS_TARGET`` (20 Hz) by proper SLERP on the per-joint LOCAL
+  2. resampled from the native rate (25 Hz realdisp / 30 Hz realworld & mmfit) to
+     a unified ``FS_TARGET`` (20 Hz) by proper SLERP on the per-joint LOCAL
      orientation quaternions (wxyz) and linear interp on the root translation,
      then
   3. cut into non-overlapping ``WIN_S``-second windows (``WIN`` frames). A tail
@@ -14,7 +14,9 @@ npz signals: every labelled segment of a recording is
 
 Each window is a :class:`DClip` carrying the 20 Hz orientation (and translation)
 that both the caption (kinematics at fs=20) and the WIMUSim IMU render are then
-grounded on. mmfit is excluded (its 3 IMUs do not map to the 12-link skeleton).
+grounded on. All three datasets (realdisp / realworld / mmfit) map onto the one
+unified 12-link skeleton; mmfit's per-frame exercise labels come from
+``mmfit_labels`` (frame-aligned to D).
 
 Quaternion convention: PPDA stores wxyz (see kinematics.py); scipy Slerp wants
 xyzw, so we roll on the way in/out.
@@ -33,7 +35,7 @@ FS_TARGET = 20.0
 WIN_S = 10.0
 WIN = int(round(FS_TARGET * WIN_S))          # 200 frames / clip
 
-DATASETS = ("realdisp", "realworld")          # mmfit excluded (no 12-link map)
+DATASETS = ("realdisp", "realworld", "mmfit")   # all on the unified 12-link map
 
 
 @dataclass
@@ -87,6 +89,14 @@ def _segments(pp: PPDAParams) -> list[tuple[int, int | None, str, int, int, bool
     if pp.dataset == "realworld":
         _, act, _ = parse_realworld_name(pp.member)
         return [(None, act, 0, pp.n_samples, False)]
+    if pp.dataset == "mmfit":
+        from .mmfit_labels import MMFIT_LABELS, mmfit_target
+        target, _ = mmfit_target(pp, pp.member)
+        segs = []
+        for aid, s, e in _runs(target):
+            name = MMFIT_LABELS.get(aid, f"activity_{aid}")
+            segs.append((aid, name, s, e, aid == 0))
+        return segs
     raise ValueError(f"unsupported dataset for preprocess: {pp.dataset}")
 
 
@@ -145,6 +155,9 @@ def _member_tag(pp: PPDAParams) -> str:
     if pp.dataset == "realdisp":
         scenario, subject = parse_realdisp_name(pp.member)
         return f"realdisp_{scenario}_{subject}"
+    if pp.dataset == "mmfit":
+        rec = Path(pp.member).stem.replace("_opt_best", "")   # e.g. w00_356
+        return f"mmfit_{rec}"
     subject, act, trial = parse_realworld_name(pp.member)
     return f"realworld_{subject}_{act}_{trial}"
 

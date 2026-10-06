@@ -1,0 +1,25 @@
+task_id,论文,arxiv,领域,是否原表「谁必报」,实际评测任务,数据/协议,论文里报的指标
+A,CLIP,2103.00020,图像,是,zero-shot 分类：把类名写成 prompt，与图像余弦匹配,ImageNet 等 30+ 视觉数据集；prompt templates,Acc（主），部分集报更细分类指标
+A,ImageBind,2305.05665,图像+多模态（含 IMU）,是,emergent zero-shot：文本 prompt 对齐到未与文本成对训练的模态,IMU：Ego4D scenario classification（108 类）；另有 audio/depth/thermal/video,IMU 报 Acc（文中 Table 2 Ego4D=25.0）；audio 等另报 Acc/mAP
+A,UniMTS,2410.19818,IMU/HAR,是,label-as-text zero-shot HAR：类名过 text encoder，IMU embedding 最近邻,仅 sim 预训练；18 个未见真实 HAR 集,Acc / macro-F1 / R@2（在该类名集合上）
+A,AnyMo,2605.22715,IMU/HAR,是,zero-shot activity recognition（类名/label branch）,14 个未见下游 wearable 数据集,Acc / F1 / R@2
+A,ZeroHAR,无 arXiv（AAAI 2025）,IMU/HAR,是,zero-shot HAR：活动描述 + sensor context 文本对齐 IMU,18 个 motion time-series 分类基准（与 UniMTS 同族协议）,Acc / macro-F1（主报；相对提升 +262% Acc / +392% macro-F1）
+A,IMU2CLIP,2210.14395,IMU,否（原表只放在 B/E）,zero-shot activity recognition：CLIP text 编码活动表面名，NN 分类,Ego4D；Aria 无文本旁白故不做 text zero-shot,Acc / F1
+A,HARGPT,2403.02727,IMU,否（原表放在 D）,把 raw IMU 数值塞进 LLM prompt，在给定活动集合里选类,两个公开 HAR 集（类间相似度一易一难）；unseen users,Acc（文称平均约 80%）——本质是 A，提示形式上像 QA
+B,CLIP,2103.00020,图像,是,image↔text retrieval,Flickr30k、MSCOCO captions,R@1/5/10 等 recall
+B,IMU2CLIP,2210.14395,IMU,是,Text↔IMU 与 Video↔IMU 双向检索,Ego4D 持出测试集（narration 作 query）；Aria 仅 Video↔IMU,R@1 / R@10 / R@50 / MRR（不报 MedR）
+B,TMR,2305.00976,3D motion（非 wearable IMU）,是,text↔motion 双向检索，作为独立任务,HumanML3D、KIT-ML；四协议：(a) 全测试库 (b) 近义阈值命中 (c) dissimilar subset (d) 32-gallery,R@1/2/3/5/10、MedR；text-to-motion 与 motion-to-text
+B,AnyMo,2605.22715,IMU,是,双向 IMU↔narration 检索,Nymeria held-out（sim→real）；EgoExo4D zero-shot；100-sample 与 all-sample,R@1 / R@5 / R@10 / MRR
+B,ImageBind,2305.05665,图像+音频/视频,是（但 IMU 不对）,emergent text→audio / text→video retrieval；IMU 无句级检索表,Clotho、AudioCaps、MSR-VTT 1K-A,R@1/5/10；IMU 不在此任务
+B,ECG-Chat,2408.08849,健康时序（ECG）,否（补全原表「ECG 报告」旁的检索）,zero-shot ECG↔free-text report retrieval,PTB-XL test，英译自由文本报告,R@1 / R@5 / R@10
+C,CLIP-benchmark + CoCa,CoCa=2205.01717；benchmark 无 arXiv,图像,是（需改名）,image captioning（生成字幕，不是 CLIP 对比检索）,MSCOCO captions；clip_benchmark --task=captioning,BLEU、METEOR、ROUGE-L、CIDEr、SPICE（pycocoevalcap）
+C,AnyMo,2605.22715,IMU,是,wearable IMU motion captioning（LM head 生成描述）,Nymeria held-out；EgoExo4D zero-shot,BLEU-1、BLEU-4、ROUGE-L、METEOR、BERT-F1（不报 CIDEr）
+C,HeartcareGPT / Heartcare-Bench,2506.05831,健康时序（ECG）,是,Report Generation（长文本临床报告）,Heartcare-Bench S/I；PTB-XL + 医院报告,ROUGE-L、F1-RadGraph、GPT-4 百分制评分（不是 BERTScore）
+C,ECG-Chat,2408.08849,健康时序（ECG）,否（原表写作「ECG 报告」）,ECG 报告生成；NLG + 临床效能,PTB-XL；参考为 GPT-4o 基于英译报告的答案,NLG：BLEU / METEOR / ROUGE-L；CE：P/R/F1
+D,ECG-QA,2306.15681,健康时序（ECG）,是,闭合/选择/查询 QA（70 个临床模板，含单条与两条 ECG 比较）,基于 PTB-XL 属性；题型 S-Verify/Choose/Query、CC/CI-Verify/Query,Exact Match Acc；AUROC（仅对 valid candidates 宏平均）
+D,Heartcare-Bench,2506.05831,健康时序（ECG）,是,Closed-QA、Open-QA、Comparison-QA（另有 Report 见 C、Signal Prediction）,Heartcare-Bench S/I/C；并入部分 ECG-QA 题,Closed/Comparison：Acc；Open-QA：F1-Bio + ROUGE-L
+D,HARGPT,2403.02727,IMU,是（需注明不是开放 QA）,LLM 提示：raw IMU + role-play/CoT → 输出活动类,与 A 同一套 HAR 分类评测,Acc；不是 EM/AUROC，也不是自由问答
+E,CLIP,2103.00020,图像,是,冻视觉骨干 + 线性分类头（linear probe）,ImageNet 等,Acc
+E,IMU2CLIP,2210.14395,IMU,是,冻 IMU encoder 的 linear probe，以及全参数 fine-tune,Ego4D / Aria activity recognition,Acc / F1；相对 from-scratch 同架构有大幅提升
+E,UniMTS,2410.19818,IMU/HAR,是,few-shot 与 full-shot 监督 HAR（接分类头）,同一 18 个真实 HAR 集,Acc / F1（及文中对应设置）
+E,ImageBind,2305.05665,图像+音频/深度,是（IMU 不对）,≥1-shot：固定特征上训线性分类器,audio、depth 分类；文中 Figure 3。IMU 未做 few-shot 表,Acc

@@ -1,0 +1,10 @@
+,Supervised Learning,CF Reasoning,Conditional-driven Modeling,Benchmark,Human Eval,World Modeling*
+CGM,- 1hr forecasting √,"- 2 conditionsmeal time / peak CGM √
+- unseen CF OOD √
+- real dataset OOD √",- Semantic2Signal Gen (editing) √,- Reasoning benchmark tasks √,,
+IMU,- multi-stream HAR √,,- retrieval,- Reasoning benchmark tasks,,
+EMG,"- joint angle regression
+- gesture classification",,,- Reasoning benchmark tasks,,
+Ambient Sensor (V-home),- HAR recognition,,,,,
+*PPG+ECG,,,- Signal Translation,,,
+ECG,,,,,,

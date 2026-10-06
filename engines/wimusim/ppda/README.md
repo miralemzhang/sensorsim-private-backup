@@ -14,7 +14,7 @@ streams (domain randomization).
 | File | Stage | Role |
 |------|-------|------|
 | `loader.py` | S1 | Load PPDA `wimusim_params/*.pkl` (dict layout for realdisp/realworld, `Optimizer.env` layout for mmfit). Installs the pybullet stub + CPU tensor map so the pickles load on any node. |
-| `index.py` | S2 | Segment recordings into labelled, **native-rate** clips. realdisp is split by its per-frame activity label (33 activities); realworld/mmfit are one clip each. No resampling / length unification (deferred to preprocessing). |
+| `index.py` | S2 | Segment recordings into labelled, **native-rate** clips. realdisp & mmfit are split by their per-frame activity label (33 realdisp activities; 10 mmfit exercises via `mmfit_labels`); realworld is one clip per file. No resampling / length unification (deferred to preprocessing). |
 | `clips.py` | S2 | **Single source of truth for the fixed representative clip per dataset** (`representative(ds)`), plus `motion_context_text()` — the authoritative MOTION CONTEXT block (real activity / native rate / full duration) that is injected into the agent so its validators + narrator judge/describe the actual motion. Both `run_agent` and `gen_from_params`/`viz` resolve their clip here, so the motion the agent reviewed == the motion generated. |
 | `sampler.py` | S3 | Built-in scalar sampler (body scale, placement perturbation, acc/gyro noise & bias, gravity tilt) inside `PARAMETERS.json` ranges. Reproducible per seed. Used when no external (LLM) params are supplied. |
 | `generator.py` | S4 | `WIMUSimPPDAEngine`: build B/P/H/E + PPDA-D → `WIMUSim.simulate()` → `SimulationResult`. `generate(..., params=...)` accepts externally-supplied (e.g. LLM) B/P/H/E. |
@@ -25,18 +25,25 @@ streams (domain randomization).
 | `viz_ppda_llm.py` | S7 | Figure set where each draw uses a distinct **LLM candidate** from `latest_<ds>.json` on the shared fixed clip. Output under `figures_llm/`. |
 | `full-batch-imu.slurm` | — | End-to-end SLURM job (repo root): run_agent (Stages 1-7) → gen_from_params (Stage 8) for all datasets, node-local scratch + auto-persist to the project tree. |
 
-## Per-dataset topology
+## One unified 12-link skeleton (all datasets)
 
-| Dataset | D joints | IMUs used | Source of B/P |
-|---------|----------|-----------|---------------|
-| realdisp | 12 (full body) | **9** (RLA,RUA,BACK,LUA,LLA,RC,RT,LT,LC) | SensorSim `realdisp.B_DEFAULT` / `P_DEFAULT` |
-| realworld | 20 | **7** (LHD,WST,LCH,LUA,LLA,LTH,LSH) | PPDA pickle |
-| mmfit | 20 | **2** (SWR,SWL wrist watches) | PPDA pickle |
+Every dataset is rendered on the SAME skeleton + placement: realdisp's
+`B_DEFAULT` (12-joint topology / segment lengths) + `P_DEFAULT` (12 sensors:
+BACK,RUA,RLA,LUA,LLA,RT,RC,LT,LC + ROOT,RCL,LCL). PPDA contributes ONLY the
+motion **D** — its fitted B/P are not used for realworld/mmfit.
 
-For **realdisp** we deliberately use SensorSim's own 9-IMU placement rather than
-PPDA's (PPDA realdisp only fit 2 wrist IMUs). PPDA realdisp D provides the full
-12-joint trajectory those 9 IMUs attach to, and its 12 joints exactly match
-`realdisp.B_DEFAULT`, so no approximation is needed.
+| Dataset | D joints (fit) | 12-link render | B / P source | D → skeleton |
+|---------|----------|-----------|--------------|--------------|
+| realdisp | 12 | **12** | `realdisp.B_DEFAULT`/`P_DEFAULT` | exact (D is 12-link) |
+| realworld | 20 | **12** | `realdisp.B_DEFAULT`/`P_DEFAULT` | direct map |
+| mmfit | 20 | **12** | `realdisp.B_DEFAULT`/`P_DEFAULT` | direct map |
+
+realworld/mmfit D carries all 12 link joints (incl. the right side PPDA infers
+even from left/2-sensor rigs). Legs/pelvis share the exact parent topology so the
+direct map is exact; the extra trunk `BELLY` node those datasets carry
+(`CLAVICLE←BELLY` vs `CLAVICLE←PELVIS` here) is folded out — a small
+near-constant arm-frame offset (~15–22°) that the per-joint SO(3) rotation aug
+washes out at pretraining (advisor: "one set is enough, no retarget").
 
 All datasets run with `dataset_name=None` (generic path): sampling rate is read
 from D (25 Hz realdisp, 30 Hz realworld/mmfit) and P joints are validated

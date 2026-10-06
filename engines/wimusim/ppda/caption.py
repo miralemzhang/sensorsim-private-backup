@@ -1,20 +1,27 @@
 """Assemble a layered, ground-truth caption for one PPDA clip.
 
-v1 layers (all computed EXACTLY from the clip's D / P — no signal, no noise, no
-event detection, no external cut-points):
+Layers:
 
   L0  semantic   : the activity label (given).
   L1a placement  : each IMU's body-part / offset / tilt, from Placement rp/ro.
-  L2  kinematics : per-region angular-speed magnitude (deg/s RMS), from D.
+  L2  kinematics : per-region angular-speed magnitude (deg/s RMS), rhythm (Hz),
+                   trunk posture.
   L4  relative   : dimensionless inter-region comparisons (upper vs lower,
                    left vs right, ranking) — the differentiating, threshold-free
                    layer the advisor asked for ("left arm moves more than right").
+  L3  signal     : per-IMU clean-signal stats (ENMO / jerk / |gyro|).
 
-Deliberately NOT in v1 (kept in kinematics.py but unused here): cadence / stride /
-gait-speed (not grounded on 12-link, no forward root displacement), absolute
-intensity (needs wrist/hip VO2-calibrated cut-points), and ROM / phase
-(orientation excursion of the fitted D is noisy / not clean anatomical angle —
-deferred until validated).
+MOTION source (advisor's requirement): the L2/L4 magnitudes (angular speed,
+rhythm, symmetry, dominance, coordination) are computed on the WIMUSim-rendered
+CLEAN gyro — the SAME signal the model trains on — via ``signal_stats``. D is
+used only as the real-joint mask (identity-filled leaf joints inherit their
+parent's gyro and would double-count a region). Trunk posture stays D-derived
+(absolute tilt is ill-posed from a single accelerometer). L1a is from Placement.
+
+Deliberately NOT computed: cadence / stride / gait-speed (no forward root
+displacement), absolute VO2 intensity (needs calibrated cut-points), and ROM /
+phase (a clean ROM needs the orientation excursion; from the rendered gyro it is
+drift-prone — dropped rather than reported unreliably).
 """
 from __future__ import annotations
 
@@ -38,8 +45,8 @@ _REALWORLD_PHRASE = {
 
 
 def activity_phrase(meta) -> str:
-    if meta.dataset == "mmfit":
-        return "a mixed workout session (multiple exercises concatenated)"
+    # mmfit now carries a real per-segment exercise name (Squats, Bicep curls,
+    # ...) via mmfit_labels, so it uses the same label path as realdisp.
     if meta.dataset == "realworld":
         return _REALWORLD_PHRASE.get(meta.label.lower(), meta.label.lower())
     return meta.label.lower()
@@ -76,7 +83,9 @@ class CaptionFeatures:
     upper: float
     lower: float
     trunk: float
-    # L2 structural (per-region), all computed on the ACTIVITY SLICE
+    # L2 structural (per-region). Motion magnitudes are signal-derived (gyro).
+    # joint_rom / region_rom are DEPRECATED (ROM dropped) — kept as empty dicts
+    # only so older demo/inspection callers don't KeyError.
     joint_rom: dict[str, float] = field(default_factory=dict)
     joint_rhythm: dict[str, dict] = field(default_factory=dict)
     region_rom: dict[str, float] = field(default_factory=dict)
@@ -123,32 +132,32 @@ def _caption_placement(pp):
     """The Placement the IMU generator actually uses (clean, no perturbation),
     so L1a and L3 describe the SAME sensors as the generated training data.
 
-    Mirrors ``generator._build_P`` clean path: realdisp uses SensorSim's 9-IMU
-    ``P_DEFAULT`` (BACK/RUA/RLA/LUA/LLA/RT/RC/LT/LC), realworld/mmfit use the
-    pickle's own Placement. Cheap (no simulation)."""
+    Mirrors ``generator._build_P``: ALL datasets share realdisp's unified 19-IMU
+    ``P_DEFAULT`` (BACK/RUA/RLA/LUA/LLA/RT/RC/LT/LC + ROOT/RCL/LCL trunk), so the
+    caption's sensor list matches the actual rendered training signals for every
+    dataset. Cheap (no simulation)."""
     from wimusim.wimusim import WIMUSim
-    if pp.dataset == "realdisp":
-        from dataset_configs.realdisp import consts as realdisp
-        rp = {k: np.asarray(v, dtype=np.float64)
-              for k, v in realdisp.P_DEFAULT["rp"].items()}
-        ro = {k: np.asarray(v, dtype=np.float64)
-              for k, v in realdisp.P_DEFAULT["ro"].items()}
-    else:
-        rp = {k: _np(v).astype(np.float64) for k, v in pp.P.rp.items()}
-        ro = {k: _np(v).astype(np.float64) for k, v in pp.P.ro.items()}
+    from dataset_configs.realdisp import consts as realdisp
+    rp = {k: np.asarray(v, dtype=np.float64)
+          for k, v in realdisp.P_DEFAULT["rp"].items()}
+    ro = {k: np.asarray(v, dtype=np.float64)
+          for k, v in realdisp.P_DEFAULT["ro"].items()}
     return WIMUSim.Placement(rp=rp, ro=ro, device="cpu", requires_grad=False)
 
 
-def compute_l3(pp, seg) -> dict:
-    """Generate the CLEAN reference IMU signal for ``seg`` and return per-IMU L3
-    statistics keyed by IMU name. Runs one WIMUSim forward pass (lazy-imports the
-    generator, which pulls in ``engines``)."""
+def _render_clean(pp, seg):
+    """One WIMUSim forward pass on the CLEAN reference H/E (no noise/bias, std
+    gravity, no placement perturbation). The single rendered signal feeds BOTH
+    the L2/L4 motion descriptors and the L3 per-IMU stats, so every caption
+    number describes the same signal the model trains on."""
     from .generator import WIMUSimPPDAEngine
-    from . import signal_stats as ss
-
     eng = WIMUSimPPDAEngine(device="cpu")
-    res = eng.generate(pp, seg, seed=0, params=dict(CLEAN_PARAMS))
-    fs = float(seg.sample_rate)
+    return eng.generate(pp, seg, seed=0, params=dict(CLEAN_PARAMS))
+
+
+def _l3_from_res(res, fs: float) -> dict:
+    """Per-IMU L3 statistics keyed by IMU name, from a rendered SimulationResult."""
+    from . import signal_stats as ss
     joint_by_imu = {imu: j for (j, imu) in res.metadata["joint_imu_pairs"]}
     out: dict[str, dict] = {}
     for imu in res.metadata["imu_names"]:
@@ -158,6 +167,11 @@ def compute_l3(pp, seg) -> dict:
         st["part"] = parts.part_word(joint_by_imu.get(imu, ""))
         out[imu] = st
     return out
+
+
+def compute_l3(pp, seg) -> dict:
+    """Back-compat wrapper: render + per-IMU L3 stats (used by demos/tests)."""
+    return _l3_from_res(_render_clean(pp, seg), float(seg.sample_rate))
 
 
 def _slice_orient(pp, seg) -> dict:
@@ -175,36 +189,62 @@ def _slice_orient(pp, seg) -> dict:
 
 
 def compute_features(pp, meta, seg=None, with_l3: bool = False) -> CaptionFeatures:
+    """Layered caption features. MOTION magnitudes (angular speed, rhythm,
+    symmetry, dominance, coordination) are read from the WIMUSim-rendered CLEAN
+    gyro signal — the same signal the model trains on. D is used only to decide
+    WHICH joints are real (the mask): identity-filled leaf joints (wrist/ankle/
+    head) inherit their parent's gyro, so aggregating them would double-count a
+    region; they are dropped via the D-inactive mask. Trunk posture stays D-
+    derived (an absolute-tilt pose, ill-posed from a single accelerometer).
+    ROM is intentionally not computed (dropped from the caption)."""
+    from . import signal_stats as ss
     fs = float(pp.sample_rate)
     orient = _slice_orient(pp, seg)
     joints = list(orient.keys())
-    act = kin.joint_activity(orient, fs)
-    rom = kin.joint_rom(orient)
-    rhythm = kin.joint_rhythm(orient, fs)
     groups = parts.group_joints(joints)
 
-    def _active(js: list[str]) -> list[str]:
-        # drop the world-heading root and un-fitted leaf joints (const D)
-        return [j for j in js if j != "BASE" and act.get(j, 0.0) >= kin.INACTIVE_DEG_S]
+    # D-derived angular speed: used ONLY as the real-joint mask (structure), so
+    # dead / identity-follower leaves don't dilute or double-count a region.
+    act_D = kin.joint_activity(orient, fs)
+
+    # ---- render the clean signal ONCE; motion magnitudes come from the gyro ----
+    res = _render_clean(pp, seg) if seg is not None else None
+    imu_by_joint = {j: i for (j, i) in _caption_placement(pp).joint_imu_pairs}
+    act: dict[str, float] = {}
+    rhythm: dict[str, dict] = {}
+    gyro_by_joint: dict[str, np.ndarray] = {}
+    if res is not None:
+        for j in joints:
+            if j == "BASE" or act_D.get(j, 0.0) < kin.INACTIVE_DEG_S:
+                continue  # world-heading root, or dead/identity-follower joint
+            imu = imu_by_joint.get(j)
+            if imu is None:
+                continue
+            try:
+                _, gyro = ss.signals_of(res.signals, imu)
+            except KeyError:
+                continue
+            gyro_by_joint[j] = gyro
+            act[j] = ss.gyro_speed_rms(gyro)
+            rhythm[j] = ss.gyro_rhythm(gyro, fs)
+    else:  # seg-less fallback (no render possible): D-derived magnitudes
+        act = {j: v for j, v in act_D.items()
+               if j != "BASE" and v >= kin.INACTIVE_DEG_S}
+        rhythm = kin.joint_rhythm(orient, fs)
 
     def limb_mean(g: str) -> float:
-        js = groups.get(g, [])
+        js = [j for j in groups.get(g, []) if j in act]
         return float(np.mean([act[j] for j in js])) if js else float("nan")
-
-    def region_rom(g: str) -> float:
-        js = _active(groups.get(g, []))
-        return float(np.median([rom[j] for j in js])) if js else float("nan")
 
     def region_rhythm(g: str) -> dict:
         # rhythm of the region's MOST ACTIVE joint (the one that drives it)
-        js = _active(groups.get(g, []))
+        js = [j for j in groups.get(g, []) if j in act]
         if not js:
             return {"freq_hz": None, "concentration": 0.0}
         drive = max(js, key=lambda j: act[j])
-        return rhythm[drive]
+        return rhythm.get(drive, {"freq_hz": None, "concentration": 0.0})
 
     limb_act = {g: limb_mean(g) for g in parts.LIMB_GROUPS}
-    reg_rom = {g: region_rom(g) for g in parts.LIMB_GROUPS}
     reg_rhythm = {g: region_rhythm(g) for g in parts.LIMB_GROUPS}
     upper = float(np.nanmean([limb_act["left_arm"], limb_act["right_arm"]]))
     lower = float(np.nanmean([limb_act["left_leg"], limb_act["right_leg"]]))
@@ -235,8 +275,10 @@ def compute_features(pp, meta, seg=None, with_l3: bool = False) -> CaptionFeatur
     )
 
     def _coord(right_g: str, left_g: str) -> dict:
-        """L/R coordination from the most-active homologous joint pair present."""
-        rjs, ljs = _active(groups.get(right_g, [])), _active(groups.get(left_g, []))
+        """L/R coordination from the most-active homologous joint pair present,
+        on the rendered gyro envelopes (D fallback when no signal)."""
+        rjs = [j for j in groups.get(right_g, []) if j in act]
+        ljs = [j for j in groups.get(left_g, []) if j in act]
         best = None
         for rj in rjs:
             lj = parts.homologous(rj)
@@ -247,7 +289,10 @@ def compute_features(pp, meta, seg=None, with_l3: bool = False) -> CaptionFeatur
         if best is None:
             return {"pair": None, "word": "n/a", "corr0": None, "corr_half": None}
         _, rj, lj = best
-        c = kin.coordination(orient[rj], orient[lj], fs)
+        if rj in gyro_by_joint and lj in gyro_by_joint:
+            c = ss.gyro_coordination(gyro_by_joint[rj], gyro_by_joint[lj], fs)
+        else:
+            c = kin.coordination(orient[rj], orient[lj], fs)
         c["pair"] = f"{lj}/{rj}"
         return c
 
@@ -263,13 +308,13 @@ def compute_features(pp, meta, seg=None, with_l3: bool = False) -> CaptionFeatur
         "ranking": ranking,
     }
 
-    l3 = compute_l3(pp, seg) if (with_l3 and seg is not None) else {}
+    l3 = _l3_from_res(res, fs) if (with_l3 and res is not None) else {}
 
     return CaptionFeatures(
         dataset=meta.dataset, label=meta.label, activity=activity_phrase(meta),
         fs=fs, duration_s=float(meta.duration_s), joints=joints,
         joint_activity=act, limb_activity=limb_act, upper=upper, lower=lower,
-        trunk=trunk, joint_rom=rom, joint_rhythm=rhythm, region_rom=reg_rom,
+        trunk=trunk, joint_rom={}, joint_rhythm=rhythm, region_rom={},
         region_rhythm=reg_rhythm, trunk_posture=posture,
         sites=sites, comparisons=comparisons, l3=l3,
     )
@@ -300,9 +345,9 @@ def render_caption(f: CaptionFeatures) -> dict[str, str]:
 
     if f.sites:
         def _site_txt(s: dict) -> str:
-            jslot = (f"12-link joint {s['joint_index']}"
+            jslot = (f"19-link joint {s['joint_index']}"
                      if s["joint_index"] is not None
-                     else f"joint {s['joint']}, outside the 12-link set")
+                     else f"joint {s['joint']}, outside the 19-link set")
             return (f"the {s['imu']} sensor on the {s['part']} "
                     f"({jslot}, ~{s['offset_cm']:.0f} cm from the joint, "
                     f"tilted ~{s['tilt_deg']:.0f}\u00b0)")
@@ -315,18 +360,6 @@ def render_caption(f: CaptionFeatures) -> dict[str, str]:
     regions = ", ".join(f"{_PRETTY[g]} ~{v:.0f}" for g, v in rank)
     speed_txt = (f"Per-region angular speed (deg/s RMS), most to least active: "
                  f"{regions}.")
-
-    def _pair_mean(a: str, b: str) -> float:
-        return float(np.nanmean([f.region_rom.get(a, np.nan),
-                                 f.region_rom.get(b, np.nan)]))
-    arm_rom = _pair_mean("left_arm", "right_arm")
-    leg_rom = _pair_mean("left_leg", "right_leg")
-    trunk_rom = f.region_rom.get("trunk", float("nan"))
-    rom_bits = [f"{name} ~{v:.0f}\u00b0" for name, v in
-                (("legs", leg_rom), ("arms", arm_rom), ("trunk", trunk_rom))
-                if not np.isnan(v)]
-    rom_txt = ("Range of motion (principal-axis peak-to-peak): "
-               + ", ".join(rom_bits) + ".") if rom_bits else ""
 
     def _region_rhythm(a: str, b: str):
         best = None
@@ -363,7 +396,7 @@ def render_caption(f: CaptionFeatures) -> dict[str, str]:
         posture_txt = (f"Trunk posture: {pose} "
                        f"(tilt from vertical ~{m:.0f}\u00b0, up to ~{p95:.0f}\u00b0).")
 
-    l2 = " ".join(t for t in (speed_txt, rom_txt, rhythm_txt, posture_txt) if t)
+    l2 = " ".join(t for t in (speed_txt, rhythm_txt, posture_txt) if t)
 
     # ---- L4 : cross-region RELATIONAL scalars (dominance / symmetry / coord) --
     c = f.comparisons
@@ -420,11 +453,11 @@ def render_caption(f: CaptionFeatures) -> dict[str, str]:
 #   L3  per-sensor signal character                      (no numbers)
 #   L4  a few CONCRETE numeric anchors (most concrete)   (reduced numbers)
 #
-# All facts are re-rendered from the SAME ground-truth features already in
-# CaptionFeatures (D-derived speed / ROM / rhythm / posture, dimensionless
-# comparisons, and the clean-signal L3 stats). No new computation, no change
-# to compute_features / render_caption. Rhythm numbers/words are emitted only
-# when the spectral concentration passes the gate (never fabricated).
+# All facts are re-rendered from the SAME features already in CaptionFeatures
+# (signal-derived speed / rhythm, D-derived posture, dimensionless comparisons,
+# and the clean-signal L3 stats). No new computation, no change to
+# compute_features / render_caption. Rhythm numbers/words are emitted only when
+# the spectral concentration passes the gate (never fabricated).
 # ======================================================================
 
 # collapse the 5 limb groups to side-free super-regions for readable prose
@@ -454,21 +487,6 @@ def _region_rhythmic(f: CaptionFeatures, a: str, b: str):
             if best is None or r["concentration"] > best["concentration"]:
                 best = r
     return best
-
-
-def _widest_in_region(f: CaptionFeatures, super_region: str) -> str | None:
-    """Body-part word of the widest-ROM ACTIVE joint within one super-region
-    ('legs' / 'arms'). Kept region-scoped (not a global max) so the superlative
-    can never contradict the robust region-median ROM comparison, and so an
-    unconstrained fitted joint on the other region can't hijack the claim."""
-    want = "_leg" if super_region == "legs" else "_arm"
-    cands = [(j, v) for j, v in f.joint_rom.items()
-             if not np.isnan(v) and parts.limb_of(j).endswith(want)
-             and f.joint_activity.get(j, 0.0) >= kin.INACTIVE_DEG_S]
-    if not cands:
-        return None
-    j, _ = max(cands, key=lambda kv: kv[1])
-    return parts.part_word(j)
 
 
 def _deg_word(x: float) -> str:
@@ -532,27 +550,6 @@ def render_pool(f: CaptionFeatures) -> list[dict]:
     _sym_line("leg_symmetry", "leg")
     _sym_line("arm_symmetry", "arm")
 
-    # ROM comparison (legs vs arms) + the single widest-range joint
-    leg_rom = float(np.nanmean([f.region_rom.get("left_leg", np.nan),
-                                f.region_rom.get("right_leg", np.nan)]))
-    arm_rom = float(np.nanmean([f.region_rom.get("left_arm", np.nan),
-                                f.region_rom.get("right_arm", np.nan)]))
-    rom_winner = None  # 'legs' / 'arms' / None (similar); reused to scope 'widest'
-    if not np.isnan(leg_rom) and not np.isnan(arm_rom):
-        rr = leg_rom / arm_rom if arm_rom > 1e-9 else float("inf")
-        if 0.85 <= rr <= 1.18:
-            add("L2", "The arms and legs swing through a similar range of motion.")
-        elif rr > 1.18:
-            rom_winner = "legs"
-            add("L2", "The legs swing through a wider range than the arms.")
-        else:
-            rom_winner = "arms"
-            add("L2", "The arms swing through a wider range than the legs.")
-    if rom_winner:
-        widest = _widest_in_region(f, rom_winner)
-        if widest:
-            add("L2", f"The {widest} has the widest range of motion.")
-
     # rhythm (gated) — qualitative
     leg_r = _region_rhythmic(f, "left_leg", "right_leg")
     arm_r = _region_rhythmic(f, "left_arm", "right_arm")
@@ -611,15 +608,12 @@ def render_pool(f: CaptionFeatures) -> list[dict]:
         add("L4", f"The {dom} move around {_round_to(dom_speed, 10)} degrees per "
                   f"second, {_ratio_word(r)} the {oth}.")
 
-    # second concrete line: rhythm (gated) + dominant-region ROM (+ trunk tilt)
-    dom_rom = leg_rom if lo >= up else arm_rom
+    # second concrete line: rhythm (gated) (+ trunk tilt)
     dom_word = "legs" if lo >= up else "arms"
     rr = leg_r if lo >= up else arm_r
     bits: list[str] = []
     if rr:
         bits.append(f"cycle near {rr['freq_hz']:.1f} Hz")
-    if not np.isnan(dom_rom):
-        bits.append(f"swing through about {_round_to(dom_rom, 5)} degrees")
     trunk_bit = ""
     if p and p.get("mean") is not None:
         trunk_bit = f"the trunk tilts about {_deg_word(p['mean'])}"
@@ -643,9 +637,9 @@ def render_pool(f: CaptionFeatures) -> list[dict]:
 # truncate=True) to CLIP. Later, LLM paraphrasing (cf. text_aug.py) expands this
 # single seed into N equivalent rephrasings to fill the pool.
 #
-# Keeps exactly 4 grounded numbers: speed (deg/s), dominance ratio (x),
-# rhythm (Hz, gated), and the dominant region's ROM (deg). Everything else is
-# qualitative. L1 (coarse placement) and L3 (strongest sensor) are included but
+# Keeps exactly 3 grounded numbers: speed (deg/s), dominance ratio (x), and
+# rhythm (Hz, gated). Everything else is qualitative (ROM dropped). L1 (coarse
+# placement) and L3 (strongest sensor) are included but
 # low-priority: if the assembled text ever exceeds `limit` CLIP tokens (needs a
 # tokenizer via `ntok`), they are dropped first (graceful degradation).
 # ======================================================================
@@ -725,12 +719,6 @@ def render_caption_77(f: CaptionFeatures, ntok=None, limit: int = 77) -> str:
         core += f", cycling rhythmically near {rr['freq_hz']:.1f} Hz"
     elif "synchron" in coord:
         core += ", with the two sides moving together"
-
-    # --- L4 dominant-region ROM ---
-    dom_rom = float(np.nanmean([f.region_rom.get(f"left_{dom[:-1]}", np.nan),
-                                f.region_rom.get(f"right_{dom[:-1]}", np.nan)]))
-    if not np.isnan(dom_rom):
-        core += f", swinging through about {_round_to(dom_rom, 5)} degrees"
 
     # --- L2 posture ---
     pw = _posture_word(f)

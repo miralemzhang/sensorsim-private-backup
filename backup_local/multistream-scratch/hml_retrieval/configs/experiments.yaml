@@ -1,0 +1,11 @@
+experiments:
+  - {backbone: attend, modality: acc}
+  - {backbone: attend, modality: accgyro}
+  - {backbone: tinyhar, modality: acc}
+  - {backbone: tinyhar, modality: accgyro}
+  - {backbone: deepconvlstm, modality: acc}
+  - {backbone: deepconvlstm, modality: accgyro}
+  - {backbone: cnn1d, modality: acc}
+  - {backbone: cnn1d, modality: accgyro}
+  - {backbone: transformer, modality: acc}
+  - {backbone: transformer, modality: accgyro}

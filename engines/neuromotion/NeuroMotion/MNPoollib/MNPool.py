@@ -1,6 +1,4 @@
-import matplotlib
 import numpy as np
-import matplotlib.pyplot as plt
 from easydict import EasyDict as edict
 
 import sys
@@ -278,6 +276,7 @@ class MotoneuronPool:
         return mn
 
     def display_onion_skin_theory(self, spikes, duration, fs, pth):
+        import matplotlib.pyplot as plt
 
         # from spikes to n_spike_trains
         n_spike_trains = np.zeros((self.N, int(duration * fs)))

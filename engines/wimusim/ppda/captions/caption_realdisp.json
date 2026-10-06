@@ -1,0 +1,111 @@
+{
+  "dataset": "realdisp",
+  "label": "Walking",
+  "fs": 25.0,
+  "duration_s": 68.56,
+  "joints": [
+    "PELVIS",
+    "R_CLAVICLE",
+    "R_SHOULDER",
+    "R_ELBOW",
+    "L_CLAVICLE",
+    "L_SHOULDER",
+    "L_ELBOW",
+    "R_HIP",
+    "L_HIP",
+    "R_KNEE",
+    "L_KNEE",
+    "BASE"
+  ],
+  "caption": {
+    "L0": "A person is performing walking.",
+    "L1a": "Sensors: the RLA sensor on the right forearm (12-link joint 4, ~26 cm from the joint, tilted ~0\u00b0); the LLA sensor on the left forearm (12-link joint 7, ~27 cm from the joint, tilted ~180\u00b0).",
+    "L2": "The left leg is the most active region (~86\u00b0/s), the trunk the least (~34\u00b0/s).",
+    "L4": "Motion is lower-limb dominant (legs move 1.7\u00d7 the arms). The two arms move symmetrically (left \u2248 right). The two legs move symmetrically (left \u2248 right).",
+    "full": "A person is performing walking. Motion is lower-limb dominant (legs move 1.7\u00d7 the arms). The two arms move symmetrically (left \u2248 right). The two legs move symmetrically (left \u2248 right). The left leg is the most active region (~86\u00b0/s), the trunk the least (~34\u00b0/s). Sensors: the RLA sensor on the right forearm (12-link joint 4, ~26 cm from the joint, tilted ~0\u00b0); the LLA sensor on the left forearm (12-link joint 7, ~27 cm from the joint, tilted ~180\u00b0)."
+  },
+  "joint_activity": {
+    "PELVIS": 34.01287211502687,
+    "R_CLAVICLE": 7.444853568450883,
+    "R_SHOULDER": 71.3788145343144,
+    "R_ELBOW": 69.8430844983709,
+    "L_CLAVICLE": 8.189554595235316,
+    "L_SHOULDER": 65.9651016210827,
+    "L_ELBOW": 81.67395042961022,
+    "R_HIP": 68.16851786625804,
+    "L_HIP": 67.41079532886886,
+    "R_KNEE": 101.2589792510883,
+    "L_KNEE": 104.87533108456257,
+    "BASE": 34.745420412125924
+  },
+  "limb_activity": {
+    "right_arm": 49.555584200378725,
+    "left_arm": 51.942868881976075,
+    "right_leg": 84.71374855867317,
+    "left_leg": 86.14306320671571,
+    "trunk": 34.3791462635764
+  },
+  "upper": 50.7492265411774,
+  "lower": 85.42840588269445,
+  "trunk": 34.3791462635764,
+  "sites": [
+    {
+      "imu": "RLA",
+      "joint": "R_ELBOW",
+      "part": "right forearm",
+      "joint_index": 4,
+      "offset_cm": 25.789560937049576,
+      "tilt_deg": 0.40671318171824833
+    },
+    {
+      "imu": "LLA",
+      "joint": "L_ELBOW",
+      "part": "left forearm",
+      "joint_index": 7,
+      "offset_cm": 26.72256301054899,
+      "tilt_deg": 179.5010142469324
+    }
+  ],
+  "comparisons": {
+    "lower_vs_upper": {
+      "word": "more than",
+      "ratio": 1.6833439976346973,
+      "lower": 85.42840588269445,
+      "upper": 50.7492265411774
+    },
+    "arm_symmetry": {
+      "word": "symmetric",
+      "si": 0.023520404588204036,
+      "left": 51.942868881976075,
+      "right": 49.555584200378725
+    },
+    "leg_symmetry": {
+      "word": "symmetric",
+      "si": 0.008365570171102251,
+      "left": 86.14306320671571,
+      "right": 84.71374855867317
+    },
+    "ranking": [
+      [
+        "left_leg",
+        86.14306320671571
+      ],
+      [
+        "right_leg",
+        84.71374855867317
+      ],
+      [
+        "left_arm",
+        51.942868881976075
+      ],
+      [
+        "right_arm",
+        49.555584200378725
+      ],
+      [
+        "trunk",
+        34.3791462635764
+      ]
+    ]
+  }
+}

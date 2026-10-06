@@ -1,0 +1,21 @@
+# realdisp  |  label=Walking  |  fs=25 Hz  |  duration=68.6 s  |  joints=12
+
+----- Layered caption -----
+L0  (semantic)  : A person is performing walking.
+L1a (placement) : Sensors: the RLA sensor on the right forearm (12-link joint 4, ~26 cm from the joint, tilted ~0°); the LLA sensor on the left forearm (12-link joint 7, ~27 cm from the joint, tilted ~180°).
+L2  (kinematics): The left leg is the most active region (~86°/s), the trunk the least (~34°/s).
+L4  (relative)  : Motion is lower-limb dominant (legs move 1.7× the arms). The two arms move symmetrically (left ≈ right). The two legs move symmetrically (left ≈ right).
+
+FULL: A person is performing walking. Motion is lower-limb dominant (legs move 1.7× the arms). The two arms move symmetrically (left ≈ right). The two legs move symmetrically (left ≈ right). The left leg is the most active region (~86°/s), the trunk the least (~34°/s). Sensors: the RLA sensor on the right forearm (12-link joint 4, ~26 cm from the joint, tilted ~0°); the LLA sensor on the left forearm (12-link joint 7, ~27 cm from the joint, tilted ~180°).
+
+----- Per-limb angular-speed (deg/s RMS, exact from D) -----
+  left_leg  :   86.1
+  right_leg :   84.7
+  left_arm  :   51.9
+  right_arm :   49.6
+  trunk     :   34.4
+
+----- Relative comparisons (dimensionless) -----
+  lower vs upper : ratio=1.68
+  arm  L/R       : SI=+0.02 (symmetric)
+  leg  L/R       : SI=+0.01 (symmetric)

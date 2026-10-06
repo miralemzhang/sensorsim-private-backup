@@ -1,0 +1,26 @@
+model:
+  backbone: tinyhar
+  modality: acc
+
+data:
+  text_cache: /work/nvme/besp/miralemzhang/hml3d_clip_vitb32_text
+  limit_train: null
+  limit_val: null
+
+training:
+  seed: 1234
+  world_size: 2
+  batch_size_per_gpu: 32
+  max_epochs: 100
+  learning_rate: 2.0e-4
+  betas: [0.9, 0.999]
+  eps: 1.0e-8
+  weight_decay: 0.0
+  num_workers: 10
+  max_steps_per_epoch: null
+  allow_single_process: false
+
+evaluation:
+  batch_size: 128
+  num_workers: 10
+  chunk_size: 256

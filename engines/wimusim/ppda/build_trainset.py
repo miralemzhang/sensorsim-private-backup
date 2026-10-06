@@ -1,4 +1,4 @@
-"""S2 -- build the 12-link training set FRESH from preprocessed Dynamics.
+"""S2 -- build the 19-link training set FRESH from preprocessed Dynamics.
 
 For every 20 Hz, 200-frame :class:`preprocess.DClip`:
 
@@ -7,7 +7,7 @@ For every 20 Hz, 200-frame :class:`preprocess.DClip`:
      Claude) into 3 paraphrases. Rephrases are cached by exact seed string
      (byte-identical captions reuse one LLM call) and persisted (resumable).
   2. IMU      -- ``param_bank.draws_for_clip`` draws ``draws`` B/P/H/E sets and
-     ``WIMUSimPPDAEngine.generate`` renders each into a (200,12,6) 12-link tensor
+     ``WIMUSimPPDAEngine.generate`` renders each into a (200,19,6) 19-link tensor
      (IMU->joint via generator ``joint_imu_pairs`` -> ``parts.JOINT_INDEX``).
 
 Output ``<out>/{sim/{k}.npy, aug_texts/{k}.txt, manifest.json}`` -- the same
@@ -38,7 +38,7 @@ WIN = preprocess.WIN
 FS = preprocess.FS_TARGET
 CLIP_LIMIT = 77
 
-DEFAULT_OUT = Path("/projects/besp/miralemzhang/UniMTS_12lk/ppdaplus_12lk_v2")
+DEFAULT_OUT = Path("/projects/besp/miralemzhang/UniMTS_19lk/ppdaplus_19lk_v2")
 REPHRASE_N = 3
 
 
@@ -76,14 +76,15 @@ def _meta(dclip: preprocess.DClip) -> ClipMeta:
 
 
 # ---------------------------------------------------------------------------
-# IMU -> 12-link
+# IMU -> 19-link
 # ---------------------------------------------------------------------------
-def _to_12lk(res) -> tuple[np.ndarray, list[int]]:
-    """(200,12,6) float32 from a generate() result: each IMU's acc(0:3)+gyro(3:6)
-    placed at its joint's 12-link index (``parts.JOINT_INDEX``); joints outside
-    the 12-link set (realworld NECK/BELLY) are dropped."""
+def _to_19lk(res) -> tuple[np.ndarray, list[int]]:
+    """(200,19,6) float32 from a generate() result: each IMU's acc(0:3)+gyro(3:6)
+    placed at its joint's 19-link index (``parts.JOINT_INDEX``). Under the unified
+    skeleton all 19 rendered sensors map into a node; the ``idx is None`` guard is
+    only a safety net for any out-of-set name (e.g. NOSE)."""
     sig = res.signals
-    out = np.zeros((WIN, 12, 6), dtype=np.float32)
+    out = np.zeros((WIN, 19, 6), dtype=np.float32)
     active: list[int] = []
     for joint, imu in res.metadata["joint_imu_pairs"]:
         idx = parts.JOINT_INDEX.get(joint)
@@ -118,17 +119,37 @@ def caption_for(pp: PPDAParams, dclip: preprocess.DClip, ntok, with_l3=True) -> 
 # LLM rephrase (SensorSim agent provider) with on-disk cache
 # ---------------------------------------------------------------------------
 _REPHRASE_SYS = (
-    "You paraphrase one-sentence descriptions of human activity captured by "
-    "wearable IMUs. Keep EVERY fact (the activity, which body parts move, the "
-    "relative comparisons, and any numbers/units). Do not invent facts. Each "
-    "paraphrase must stay a single natural sentence under 60 words."
+    "You rewrite descriptions of human activity captured by wearable IMUs. "
+    "Every description follows a fixed coarse-to-fine structure, from most "
+    "general to most specific, written as a few short sentences (roughly one "
+    "idea per sentence):\n"
+    "  1. the activity;\n"
+    "  2. where the sensors are worn on the body;\n"
+    "  3. QUALITATIVE comparisons of how body regions move relative to each "
+    "other (which region moves more, rhythm, left/right coordination, trunk "
+    "posture);\n"
+    "  4. a few CONCRETE numeric anchors (angular speed in deg/s, the ratio, "
+    "rhythm in Hz, range of motion in degrees);\n"
+    "  5. which single sensor reads strongest.\n"
+    "When you rewrite, PRESERVE this general-to-specific order AND this layered, "
+    "multi-sentence style: keep it as a few short sentences (do NOT collapse "
+    "everything into one long run-on sentence). Keep EVERY fact, number and "
+    "unit exactly as given; never add, drop, merge away, or alter any fact. "
+    "Be terse: no filler openers like 'is occurring' or 'is performed', prefer "
+    "abbreviations like 'deg/s'. Always keep the literal activity word from the "
+    "original (e.g. 'walking', 'running', 'sitting', 'standing') near the start. "
+    "Keep it SHORT, no longer than the original and never more than 45 words "
+    "total (it must stay well under 77 CLIP tokens)."
 )
 
 
 def _rephrase_prompt(seed: str, n: int) -> str:
-    return (f"Description: {seed}\n\nWrite {n} distinct paraphrases that describe "
-            f"the same activity and keep all the same facts. Output exactly {n} "
-            f"lines, one paraphrase per line, plain text, no numbering, no bullets.")
+    return (f"Description: {seed}\n\nWrite {n} distinct paraphrases. Vary the "
+            f"vocabulary and phrasing, but keep the SAME facts, the SAME "
+            f"general-to-specific ordering, and a similar short multi-sentence "
+            f"layout. Output exactly {n} paraphrases, one paraphrase per line "
+            f"(each paraphrase may contain a few sentences but MUST stay on a "
+            f"single line), plain text, no numbering, no bullets.")
 
 
 def _load_env(path: Path) -> None:
@@ -243,7 +264,7 @@ def build(out_dir: Path, draws: int, datasets, members_limit=None, max_clips=Non
     # exists; such (clip, draw) pairs are skipped so an interrupted build (e.g.
     # login-node reaper) can be re-run and only fills the gaps. Stream index ``k``
     # is deterministic across runs (same clip order, same 30 draws).
-    _NPY_BYTES = WIN * 12 * 6 * 4 + 128
+    _NPY_BYTES = WIN * 19 * 6 * 4 + 128
     manifest: list[dict] = []
     k = 0
     n_gen = 0
@@ -265,7 +286,7 @@ def build(out_dir: Path, draws: int, datasets, members_limit=None, max_clips=Non
                     proxy = _proxy_pp(pp, dc)
                 res = eng.generate(proxy, seg, seed=int(prm.get("random_seed") or pi),
                                    params=prm)
-                arr, active = _to_12lk(res)
+                arr, active = _to_19lk(res)
                 np.save(npy_p, arr)
                 txt_p.write_text("\n".join(texts) + "\n", encoding="utf-8")
                 n_gen += 1

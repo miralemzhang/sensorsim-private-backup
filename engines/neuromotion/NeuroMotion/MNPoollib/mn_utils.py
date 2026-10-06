@@ -1,6 +1,5 @@
 import torch
 import numpy as np
-import matplotlib.pyplot as plt
 
 from BioMime.utils.params import coeff_r_a, coeff_r_b, coeff_fb_a, coeff_fb_b, coeff_a_a, coeff_a_b, coeff_iz_a, coeff_iz_b, coeff_cv_a, coeff_cv_b, coeff_len_a, coeff_len_b, w_amp
 
@@ -20,7 +19,8 @@ def generate_emg_mu(muaps, spikes, time_samples):
     emg = np.zeros((nrow, ncol, time_samples + time_length))
     for t in spikes:
         muap_time_id = get_cur_muap(muap_steps, t, time_samples)
-        emg[:, :, t:t + time_length] = muaps[muap_time_id]
+        # Overlapping spikes from the same motor unit add; assignment would erase the earlier MUAP.
+        emg[:, :, t:t + time_length] += muaps[muap_time_id]
 
     return emg
 
@@ -49,6 +49,7 @@ def plot_spike_trains(spikes, pth):
     spikes  list (index of spikes) in list (MUs)
     pth     figure save path
     """
+    import matplotlib.pyplot as plt
 
     fig = plt.figure()
     num_mu = len(spikes)

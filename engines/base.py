@@ -43,26 +43,57 @@ class SimulationResult:
     output_path: str | None = None
 
     def save_json(self, path: str | Path) -> Path:
-        """Save in post_processor-compatible JSON format."""
+        """Save in post_processor-compatible JSON format.
+
+        1-D overview channels stay inline. Arrays with ndim>1 or more than
+        250k elements are written to a sibling ``*.arrays.npz`` so HD grids
+        and joint-angle matrices do not explode the JSON.
+        """
         path = Path(path)
         path.parent.mkdir(parents=True, exist_ok=True)
 
+        json_signals: dict[str, Any] = {}
+        large_arrays: dict[str, np.ndarray] = {}
+        for name, arr in self.signals.items():
+            if (
+                isinstance(arr, np.ndarray)
+                and np.issubdtype(arr.dtype, np.number)
+                and (arr.ndim > 1 or arr.size > 250_000)
+            ):
+                large_arrays[name] = arr
+                json_signals[name] = {
+                    "__ref": "npz",
+                    "shape": list(arr.shape),
+                    "dtype": str(arr.dtype),
+                }
+            elif hasattr(arr, "tolist"):
+                json_signals[name] = arr.tolist()
+            else:
+                json_signals[name] = arr
+
+        arrays_npz = None
+        if large_arrays:
+            arrays_npz = path.with_suffix(".arrays.npz")
+            np.savez_compressed(str(arrays_npz), **large_arrays)
+
+        metadata = {
+            "engine_name": self.engine_name,
+            "engine_version": self.engine_version,
+            "simulation_timestamp": self.timestamp,
+            **self.metadata,
+        }
+        if arrays_npz is not None:
+            self.metadata["arrays_npz"] = arrays_npz.name
+            metadata["arrays_npz"] = arrays_npz.name
+
         output = {
-            "metadata": {
-                "engine_name": self.engine_name,
-                "engine_version": self.engine_version,
-                "simulation_timestamp": self.timestamp,
-                **self.metadata,
-            },
+            "metadata": metadata,
             "patient_config": self.patient_config,
             "simulation_config": self.simulation_config,
             "parameters_used": self.parameters_used,
             "results": {
                 "time_s": self.time.tolist() if self.time is not None else [],
-                "signals": {
-                    name: arr.tolist() if hasattr(arr, 'tolist') else arr
-                    for name, arr in self.signals.items()
-                },
+                "signals": json_signals,
             },
             "statistics": self.statistics or self._compute_statistics(),
         }

@@ -1,0 +1,14 @@
+# From-scratch 1D ResNet with GroupNorm (repo ResNet1DEncoder layout).
+# Does not replace cnn1d; new model name for har70plus / shoaib probes.
+multistream:
+  scratch:
+    model: resnet1d
+    params:
+      base_channels: 64
+      layers: [2, 2, 2]
+      emb_dim: 256
+      dropout: 0.5
+      num_groups: 8
+  training:
+    lr: 1.0e-3
+    weight_decay: 1.0e-4

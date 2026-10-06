@@ -1,0 +1,37 @@
+dataset,model,k,ro_mean,ro_std,vanilla_f1,best_probe_f1,best_probe_method,status,method_tags,notes,figure
+opp_g,attend,1,0.6368,0.0168,0.5251,0.7553,分层抽,已解决,分层抽,vanilla-RO=-0.1117；官方分层抽 0.7553；paper分层抽 0.6586；过黑：分层抽 0.7553 >= ro 0.6368,fig1-opp_g-mhealth-realworld
+opp_g,attend,2,0.6491,0.0654,0.4835,0.7063,分层抽,已解决,分层抽,vanilla-RO=-0.1656；官方分层抽 0.7063；paper分层抽 0.6499；过黑：分层抽 0.7063 >= ro 0.6491,fig1-opp_g-mhealth-realworld
+opp_g,attend,5,0.7165,0.0415,0.5104,0.7082,paper分层抽,已解决,分层抽,vanilla-RO=-0.2061；官方分层抽 0.7021；paper分层抽 0.7082；keep/disc 最高 paper-disc 0.6418 仍低于黑 0.7165±0.0415；按上一轮口径 attend 分层抽视为已解决（缺口 0.0083 在σ内）,fig1-opp_g-mhealth-realworld
+opp_g,attend,10,0.7097,0.0269,0.5899,0.7960,分层抽,已解决,分层抽,vanilla-RO=-0.1198；官方分层抽 0.7960；paper分层抽 0.7767；过黑：分层抽 0.7960 >= ro 0.7097,fig1-opp_g-mhealth-realworld
+opp_g,attend,full,0.8959,0.0159,0.8958,0.9137,分层抽,已解决,分层抽,vanilla-RO=-0.0001；官方分层抽 0.9137；paper分层抽 0.9099；过黑：分层抽 0.9137 >= ro 0.8959,fig1-opp_g-mhealth-realworld
+opp_g,deepconvlstm,5,0.6635,0.1228,0.6412,0.6947,paper分层抽,已解决,paper分层抽,vanilla-RO=-0.0223；官方分层抽 0.6011；paper分层抽 0.6947；过黑：paper分层抽 0.6947 >= ro 0.6635,fig1-opp_g-mhealth-realworld
+opp_g,cnn1d,10,0.7432,0.0680,0.7260,0.8412,分层抽,已解决,分层抽,vanilla-RO=-0.0172；官方分层抽 0.8412；paper分层抽 0.7639；过黑：分层抽 0.8412 >= ro 0.7432,fig1-opp_g-mhealth-realworld
+opp_g,cnn1d,20,0.7840,0.0465,0.7599,0.8133,分层抽,已解决,分层抽,vanilla-RO=-0.0241；官方分层抽 0.8133；paper分层抽 0.7886；过黑：分层抽 0.8133 >= ro 0.7840,fig1-opp_g-mhealth-realworld
+opp_g,cnn1d,full,0.9089,0.0106,0.9073,0.9050,paper分层抽,未解决,,vanilla-RO=-0.0016；官方分层抽 0.9015；paper分层抽 0.9050 均未过蓝/黑；缺口在σ内 / 疑似噪声（用户稍后人工确认，不改status）,fig1-opp_g-mhealth-realworld
+mhealth,tinyhar,5,0.9029,0.0339,0.8052,0.9107,分层抽,已解决,分层抽,vanilla-RO=-0.0977；官方分层抽 0.9107 >= ro 0.9029；超出 0.0078 在 σ=0.0339 内；按过均值标已解决,fig1-opp_g-mhealth-realworld
+mhealth,tinyhar,10,0.9434,0.0361,0.9233,,,未解决,,vanilla-RO=-0.0201；缺口在σ内 / 疑似噪声（用户稍后人工确认，不改status）,fig1-opp_g-mhealth-realworld
+mhealth,tinyhar,20,0.9244,0.0356,0.9114,0.9383,分层抽,已解决,分层抽,vanilla-RO=-0.0130；官方分层抽 0.9383 >= ro 0.9244；超出 0.0139 在 σ=0.0356 内；按过均值标已解决,fig1-opp_g-mhealth-realworld
+mhealth,cnn1d,5,0.9193,0.0446,0.9072,0.9383,paper-cnn1d-GN,已解决,paper-cnn1d-GN,vanilla-RO=-0.0121；官方GN 0.8883；paper-GN 0.9383；过黑：paper-cnn1d-GN 0.9383 >= ro 0.9193,fig1-opp_g-mhealth-realworld
+mhealth,cnn1d,10,0.9199,0.0178,0.9125,0.9383,paper-cnn1d-GN,已解决,paper-cnn1d-GN,vanilla-RO=-0.0074；官方GN 0.9355；paper-GN 0.9383；过黑：paper-cnn1d-GN 0.9383 >= ro 0.9199,fig1-opp_g-mhealth-realworld
+mhealth,cnn1d,20,0.9611,0.0236,0.9125,0.9383,cnn1d-GN,未解决,,vanilla-RO=-0.0486；官方GN=paper-GN 0.9383 过蓝未过黑 0.9611±0.0236；已有部分抬升,fig1-opp_g-mhealth-realworld
+mhealth,cnn1d,full,0.9566,0.0173,0.9125,0.9714,cnn1d-GN,已解决,cnn1d-GN,vanilla-RO=-0.0441；官方GN 0.9714；paper-GN 0.9390；过黑：cnn1d-GN 0.9714 >= ro 0.9566,fig1-opp_g-mhealth-realworld
+realworld,attend,full,0.6917,0.0138,0.6170,0.7722,paper-disc,已解决,paper-disc,vanilla-RO=-0.0747；paper-disc 0.7722；官方 B-senaug 0.7718；keep+disc 0.7076；柱状图绿柱口径，且 paper-disc 已过黑 0.6917,fig1-opp_g-mhealth-realworld
+realworld,cnn1d,5,0.6919,0.0491,0.5706,0.6630,paper-cnn1d-GN,已解决,paper-cnn1d-GN,vanilla-RO=-0.1213；官方GN 0.6605；paper-GN 0.6630；未过均值 0.6919，缺口 0.0289 在 σ=0.0491 内；按用户口径标已解决,fig1-opp_g-mhealth-realworld
+har70plus,deepconvlstm,1,0.4049,0.1070,0.3283,,,未解决,,vanilla-RO=-0.0766；缺口在σ内 / 疑似噪声（用户稍后人工确认，不改status）,fig2-har70plus-ucihar-whar
+har70plus,deepconvlstm,2,0.4778,0.0612,0.4090,,,未解决,,vanilla-RO=-0.0688；尚无过黑探针；缺口略超 σ=0.0612,fig2-har70plus-ucihar-whar
+har70plus,deepconvlstm,5,0.5471,0.0285,0.4435,,,未解决,,vanilla-RO=-0.1036,fig2-har70plus-ucihar-whar
+har70plus,cnn1d,1,0.3245,0.0253,0.2979,,,未解决,,vanilla-RO=-0.0266；尚无过黑探针；缺口略超 σ=0.0253,fig2-har70plus-ucihar-whar
+har70plus,cnn1d,5,0.5939,0.0688,0.4852,,,未解决,,vanilla-RO=-0.1087,fig2-har70plus-ucihar-whar
+har70plus,cnn1d,full,0.8671,0.0349,0.8439,,,未解决,,vanilla-RO=-0.0232；缺口在σ内 / 疑似噪声（用户稍后人工确认，不改status）,fig2-har70plus-ucihar-whar
+har70plus,transformer,1,0.3679,0.0608,0.3274,0.3548,keep-head,已解决,keep-head,vanilla-RO=-0.0405；off keep-head 0.3548 > vanilla 0.3274，仍低于黑 0.3679±0.0608；柱状图绿柱口径（过蓝即可）,fig2-har70plus-ucihar-whar
+har70plus,transformer,20,0.7731,0.0172,0.5727,0.8117,keep+disc,已解决,keep+disc,vanilla-RO=-0.2004；off keep+disc 0.8117；柱状图绿柱口径，且已过黑 0.7731,fig2-har70plus-ucihar-whar
+har70plus,transformer,full,0.8640,0.0954,0.7491,0.8755,disc-LR,已解决,disc-LR,vanilla-RO=-0.1149；off disc-LR/keep+disc 0.8755；柱状图绿柱口径，且已过黑 0.8640,fig2-har70plus-ucihar-whar
+whar,transformer,1,0.1922,0.0774,0.1843,0.4452,paper-keep,已解决,paper-keep,vanilla-RO=-0.0079；paper-keep 0.4452；柱状图绿柱口径，且已过黑 0.1922,fig2-har70plus-ucihar-whar
+whar,transformer,5,0.4060,0.0504,0.3557,0.3645,disc-LR,已解决,disc-LR,vanilla-RO=-0.0503；off disc-LR 0.3645 > vanilla 0.3557，仍低于黑 0.4060±0.0504；柱状图绿柱口径（过蓝即可）,fig2-har70plus-ucihar-whar
+whar,transformer,20,0.5717,0.1057,0.5608,0.4660,keep-head,未解决,,vanilla-RO=-0.0109；keep/disc/both 全部低于 vanilla（最优 keep-head 0.4660）；缺口在σ内 / 疑似噪声（用户稍后人工确认，不改status）,fig2-har70plus-ucihar-whar
+shoaib,cnn1d,1,0.6538,0.0630,0.5789,0.6166,cnn1d-GN,未解决,,vanilla-RO=-0.0749；官方GN 0.6166 过蓝未过黑 0.6538±0.0630；paper-GN 0.5021；已有部分抬升,fig3-shoaib
+shoaib,cnn1d,2,0.7176,0.0913,0.6292,0.5629,cnn1d-GN,未解决,,vanilla-RO=-0.0884；官方GN 0.5629 / paper-GN 0.4866 均低于 vanilla 0.6292；缺口在σ内 / 疑似噪声（用户稍后人工确认，不改status）,fig3-shoaib
+shoaib,cnn1d,5,0.7513,0.1174,0.6769,0.6185,cnn1d-GN,未解决,,vanilla-RO=-0.0744；官方GN 0.6185 / paper-GN 0.5797 均低于 vanilla 0.6769；缺口在σ内 / 疑似噪声（用户稍后人工确认，不改status）,fig3-shoaib
+shoaib,cnn1d,10,0.7806,0.0344,0.6836,0.8122,cnn1d-GN,已解决,cnn1d-GN,vanilla-RO=-0.0970；官方GN 0.8122；paper-GN 0.7170；过黑：cnn1d-GN 0.8122 >= ro 0.7806,fig3-shoaib
+shoaib,cnn1d,20,0.7494,0.0729,0.6876,0.7911,cnn1d-GN,已解决,cnn1d-GN,vanilla-RO=-0.0618；官方GN 0.7911；paper-GN 0.6787；过黑：cnn1d-GN 0.7911 >= ro 0.7494,fig3-shoaib
+shoaib,cnn1d,full,0.7362,0.0408,0.6897,0.8197,cnn1d-GN,已解决,cnn1d-GN,vanilla-RO=-0.0465；官方GN 0.8197；paper-GN 0.7283；过黑：cnn1d-GN 0.8197 >= ro 0.7362,fig3-shoaib

@@ -10,9 +10,11 @@ only apply to REALDISP topology:
   ``body_scale`` when this is non-empty).
 * ``loose_strap`` — RUA velcro slip flag (+3 cm / +45 deg on the RUA IMU).
 
-For realworld / mmfit the REALDISP-specific ``custom_B_overrides`` /
-``loose_strap`` do not apply (their keys reference the REALDISP skeleton and the
-RUA sensor), so they are dropped and only the generic scalars carry over.
+Unified skeleton: all three PPDA datasets (realdisp / realworld / mmfit) now
+render on realdisp's canonical 19-link skeleton + 19-sensor placement, so the
+``PARENT__CHILD`` override keys and the RUA sensor exist for every dataset. The
+structured extras therefore apply UNCONDITIONALLY (no per-dataset gating); only
+``D`` (motion) is dataset-specific.
 
 This keeps the LLM parameter path faithful to the registered ``wimusim`` engine:
 we sample the SAME parameter space, then apply it on top of PPDA's real Dynamics.
@@ -41,8 +43,8 @@ def agent_params_to_generator(final_params: dict[str, Any], dataset: str) -> dic
     """Convert one agent ``final_params`` dict into generator-ready ``params``.
 
     ``dataset`` is the PPDA dataset the params will be applied to
-    (``realdisp`` / ``realworld`` / ``mmfit``); it gates the REALDISP-only
-    structured overrides.
+    (``realdisp`` / ``realworld`` / ``mmfit``); retained for provenance/logging
+    only — the unified 19-link skeleton means the structured extras apply to all.
     """
     p: dict[str, Any] = {}
     for key, default in _SCALAR_DEFAULTS.items():
@@ -51,15 +53,12 @@ def agent_params_to_generator(final_params: dict[str, Any], dataset: str) -> dic
 
     p["random_seed"] = int(final_params.get("random_seed") or 0)
 
-    # REALDISP-only structured extras.
+    # Structured extras now apply to ALL datasets (unified 19-link skeleton +
+    # 19-sensor placement): custom_B_overrides 'PARENT__CHILD' keys and the RUA
+    # loose_strap sensor exist for realdisp/realworld/mmfit alike.
     overrides = final_params.get("custom_B_overrides") or {}
-    loose = bool(final_params.get("loose_strap") or False)
-    if dataset == "realdisp":
-        p["custom_B_overrides"] = dict(overrides) if isinstance(overrides, dict) else {}
-        p["loose_strap"] = loose
-    else:
-        p["custom_B_overrides"] = {}
-        p["loose_strap"] = False
+    p["custom_B_overrides"] = dict(overrides) if isinstance(overrides, dict) else {}
+    p["loose_strap"] = bool(final_params.get("loose_strap") or False)
 
     # When a non-empty custom_B_overrides is present the agent nullifies
     # body_scale; the generator treats a missing/None body_scale as 1.0, but we

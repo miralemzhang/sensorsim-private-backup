@@ -1,0 +1,332 @@
+[
+  {
+    "dataset": "har70plus",
+    "model": "attend",
+    "k": "1",
+    "method": "vanilla",
+    "stored_f1": 0.3708808912763645,
+    "recomputed_f1": 0.3711050012916462,
+    "cm_l1": 2,
+    "masked_f1": 0.543892676205708,
+    "delta": 0.17301178492934355,
+    "masked_classes": [
+      2,
+      3
+    ],
+    "pred_before": {
+      "2": 85,
+      "3": 7
+    }
+  },
+  {
+    "dataset": "har70plus",
+    "model": "attend",
+    "k": "2",
+    "method": "vanilla",
+    "stored_f1": 0.4433842858742915,
+    "recomputed_f1": 0.4433842858742915,
+    "cm_l1": 0,
+    "masked_f1": 0.6402347843077221,
+    "delta": 0.19685049843343055,
+    "masked_classes": [
+      2,
+      3
+    ],
+    "pred_before": {
+      "2": 3,
+      "3": 73
+    }
+  },
+  {
+    "dataset": "har70plus",
+    "model": "attend",
+    "k": "5",
+    "method": "vanilla",
+    "stored_f1": 0.5310510408343881,
+    "recomputed_f1": 0.5310510408343881,
+    "cm_l1": 0,
+    "masked_f1": 0.6427743614677948,
+    "delta": 0.11172332063340662,
+    "masked_classes": [
+      2,
+      3
+    ],
+    "pred_before": {
+      "2": 0,
+      "3": 41
+    }
+  },
+  {
+    "dataset": "har70plus",
+    "model": "attend",
+    "k": "10",
+    "method": "vanilla",
+    "stored_f1": 0.617886010076733,
+    "recomputed_f1": 0.617886010076733,
+    "cm_l1": 0,
+    "masked_f1": 0.742679486388432,
+    "delta": 0.1247934763116989,
+    "masked_classes": [
+      2,
+      3
+    ],
+    "pred_before": {
+      "2": 0,
+      "3": 19
+    }
+  },
+  {
+    "dataset": "har70plus",
+    "model": "attend",
+    "k": "20",
+    "method": "vanilla",
+    "stored_f1": 0.6640719087739219,
+    "recomputed_f1": 0.6640719087739219,
+    "cm_l1": 0,
+    "masked_f1": 0.800164273308534,
+    "delta": 0.13609236453461215,
+    "masked_classes": [
+      2,
+      3
+    ],
+    "pred_before": {
+      "2": 0,
+      "3": 13
+    }
+  },
+  {
+    "dataset": "har70plus",
+    "model": "attend",
+    "k": "full",
+    "method": "vanilla",
+    "stored_f1": 0.870820447671119,
+    "recomputed_f1": 0.870820447671119,
+    "cm_l1": 0,
+    "masked_f1": 0.870820447671119,
+    "delta": 0.0,
+    "masked_classes": [
+      2,
+      3
+    ],
+    "pred_before": {
+      "2": 0,
+      "3": 0
+    }
+  },
+  {
+    "dataset": "har70plus",
+    "model": "transformer",
+    "k": "1",
+    "method": "keep-head",
+    "stored_f1": 0.29559593557069797,
+    "recomputed_f1": 0.29559593557069797,
+    "cm_l1": 0,
+    "masked_f1": 0.45863046720280226,
+    "delta": 0.1630345316321043,
+    "masked_classes": [
+      2,
+      3
+    ],
+    "pred_before": {
+      "2": 42,
+      "3": 78
+    }
+  },
+  {
+    "dataset": "har70plus",
+    "model": "transformer",
+    "k": "2",
+    "method": "vanilla",
+    "stored_f1": 0.4032725611788897,
+    "recomputed_f1": 0.4032725611788897,
+    "cm_l1": 0,
+    "masked_f1": 0.5637219382466092,
+    "delta": 0.1604493770677195,
+    "masked_classes": [
+      2,
+      3
+    ],
+    "pred_before": {
+      "2": 14,
+      "3": 3
+    }
+  },
+  {
+    "dataset": "har70plus",
+    "model": "transformer",
+    "k": "5",
+    "method": "vanilla",
+    "stored_f1": 0.5914741617458713,
+    "recomputed_f1": 0.5914741617458713,
+    "cm_l1": 0,
+    "masked_f1": 0.7083268804010258,
+    "delta": 0.11685271865515445,
+    "masked_classes": [
+      2,
+      3
+    ],
+    "pred_before": {
+      "2": 10,
+      "3": 0
+    }
+  },
+  {
+    "dataset": "har70plus",
+    "model": "transformer",
+    "k": "10",
+    "method": "vanilla",
+    "stored_f1": 0.48753742562627084,
+    "recomputed_f1": 0.48753742562627084,
+    "cm_l1": 0,
+    "masked_f1": 0.6823185662755684,
+    "delta": 0.19478114064929758,
+    "masked_classes": [
+      2,
+      3
+    ],
+    "pred_before": {
+      "2": 2,
+      "3": 5
+    }
+  },
+  {
+    "dataset": "har70plus",
+    "model": "transformer",
+    "k": "20",
+    "method": "keep+disc",
+    "stored_f1": 0.5532290811727617,
+    "recomputed_f1": 0.5538503775687059,
+    "cm_l1": 2,
+    "masked_f1": 0.7731051123783359,
+    "delta": 0.2198760312055742,
+    "masked_classes": [
+      2,
+      3
+    ],
+    "pred_before": {
+      "2": 4,
+      "3": 1
+    }
+  },
+  {
+    "dataset": "har70plus",
+    "model": "transformer",
+    "k": "full",
+    "method": "disc-lr",
+    "stored_f1": 0.8374483578697027,
+    "recomputed_f1": 0.8374483578697027,
+    "cm_l1": 0,
+    "masked_f1": 0.8374483578697027,
+    "delta": 0.0,
+    "masked_classes": [
+      2,
+      3
+    ],
+    "pred_before": {
+      "2": 0,
+      "3": 0
+    }
+  },
+  {
+    "dataset": "shoaib",
+    "model": "resnet1d",
+    "k": "1",
+    "method": "vanilla",
+    "stored_f1": 0.5567099411994464,
+    "recomputed_f1": 0.5567099411994464,
+    "cm_l1": 0,
+    "masked_f1": 0.6497630036110329,
+    "delta": 0.0930530624115865,
+    "masked_classes": [
+      6
+    ],
+    "pred_before": {
+      "6": 21
+    }
+  },
+  {
+    "dataset": "shoaib",
+    "model": "resnet1d",
+    "k": "2",
+    "method": "vanilla",
+    "stored_f1": 0.6734399607524709,
+    "recomputed_f1": 0.6734399607524709,
+    "cm_l1": 0,
+    "masked_f1": 0.6734399607524709,
+    "delta": 0.0,
+    "masked_classes": [
+      6
+    ],
+    "pred_before": {
+      "6": 0
+    }
+  },
+  {
+    "dataset": "shoaib",
+    "model": "resnet1d",
+    "k": "5",
+    "method": "vanilla",
+    "stored_f1": 0.593060156595545,
+    "recomputed_f1": 0.593060156595545,
+    "cm_l1": 0,
+    "masked_f1": 0.6918201826948026,
+    "delta": 0.0987600260992576,
+    "masked_classes": [
+      6
+    ],
+    "pred_before": {
+      "6": 3
+    }
+  },
+  {
+    "dataset": "shoaib",
+    "model": "resnet1d",
+    "k": "10",
+    "method": "vanilla",
+    "stored_f1": 0.6820825725026678,
+    "recomputed_f1": 0.6820825725026678,
+    "cm_l1": 0,
+    "masked_f1": 0.6820825725026678,
+    "delta": 0.0,
+    "masked_classes": [
+      6
+    ],
+    "pred_before": {
+      "6": 0
+    }
+  },
+  {
+    "dataset": "shoaib",
+    "model": "resnet1d",
+    "k": "20",
+    "method": "vanilla",
+    "stored_f1": 0.6992586935221715,
+    "recomputed_f1": 0.6992586935221715,
+    "cm_l1": 0,
+    "masked_f1": 0.6992586935221715,
+    "delta": 0.0,
+    "masked_classes": [
+      6
+    ],
+    "pred_before": {
+      "6": 0
+    }
+  },
+  {
+    "dataset": "shoaib",
+    "model": "resnet1d",
+    "k": "full",
+    "method": "vanilla",
+    "stored_f1": 0.8130306851618326,
+    "recomputed_f1": 0.8130306851618326,
+    "cm_l1": 0,
+    "masked_f1": 0.8130306851618326,
+    "delta": 0.0,
+    "masked_classes": [
+      6
+    ],
+    "pred_before": {
+      "6": 0
+    }
+  }
+]
